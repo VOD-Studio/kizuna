@@ -413,6 +413,7 @@ func (e *Engine) runMaintenance(ctx context.Context) {
 			}); err != nil {
 				e.log.Warn("nonce purge failed", "error", err)
 			}
+			e.closeExpiredPollsStep(ctx)
 		}
 	}
 }

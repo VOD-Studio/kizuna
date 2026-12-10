@@ -375,6 +375,7 @@ type PollRepo interface {
 	ClosePoll(ctx context.Context, pollID string, closedAt time.Time) error
 	UpsertPollVote(ctx context.Context, v PollVote) error
 	ListPollVotes(ctx context.Context, pollID string) ([]PollVote, error)
+	ListExpiredOpenPolls(ctx context.Context, now time.Time) ([]Poll, error)
 }
 
 // GovernanceRepo 管理屏蔽列表与运行时白名单对端。

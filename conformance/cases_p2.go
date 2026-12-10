@@ -47,6 +47,13 @@ func p2Cases() []Case {
 			Capabilities: []string{adapterv1.CapabilityCoreText},
 			Run:          caseRichProfileRefresh,
 		},
+		{
+			ID:           "rich.media_endpoint_auth_and_not_found",
+			Group:        "rich-messages",
+			Description:  "GET /media/{media_id} 强制共享密钥鉴权且未知媒体返回 404 NOT_FOUND",
+			Capabilities: []string{adapterv1.CapabilityCoreMedia},
+			Run:          caseRichMediaEndpointAuthAndNotFound,
+		},
 	}
 }
 
@@ -346,6 +353,25 @@ func caseRichProfileRefresh(ctx context.Context, env *Env) error {
 	}
 	if updated.DisplayName != "New Nick" || updated.AvatarURL != "http://127.0.0.1:8449/local/v1/media/av2@site-b.example?exp=9999999999&sig=b" || updated.Bio != "v2" {
 		return fmt.Errorf("profile refresh did not update fields: %+v", updated)
+	}
+	return nil
+}
+
+func caseRichMediaEndpointAuthAndNotFound(ctx context.Context, env *Env) error {
+	missingID := "missing-media-" + env.RunID
+	unauthResp, err := env.Client.DoWithAuth(ctx, "GET", "/media/"+missingID, nil, "")
+	if err != nil {
+		return err
+	}
+	if err := assertErrorResponse(unauthResp, 401, adapterv1.ErrorCodeUnauthorized); err != nil {
+		return fmt.Errorf("GET /media without auth: %w", err)
+	}
+	resp, err := env.Client.GetMedia(ctx, missingID)
+	if err != nil {
+		return err
+	}
+	if err := assertErrorResponse(resp, 404, adapterv1.ErrorCodeNotFound); err != nil {
+		return fmt.Errorf("GET /media for unknown id: %w", err)
 	}
 	return nil
 }

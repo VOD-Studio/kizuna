@@ -416,9 +416,9 @@ func (e *Engine) Ephemeral(ctx context.Context, origin string, ev protocol.Ephem
 	if _, dom, err := fedid.ParseUser(ev.Sender); err != nil || dom != origin {
 		return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "ephemeral sender must belong to origin %s", origin)
 	}
-	if e.isBlocked(ctx, store.BlockKindUser, ev.Sender) || e.isBlocked(ctx, store.BlockKindServer, origin) {
-		e.metrics.ObserveBlocked("user")
-		e.log.Info("dropped ephemeral from blocked sender", "sender", ev.Sender, "origin", origin)
+	if kind, blocked := e.blockedKind(ctx, ev.Sender, origin); blocked {
+		e.metrics.ObserveBlocked(kind)
+		e.log.Info("dropped ephemeral from blocked sender", "kind", kind, "sender", ev.Sender, "origin", origin)
 		return nil
 	}
 	if !e.capable(adapterv1.CapabilityCoreEphemeral) {

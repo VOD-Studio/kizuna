@@ -373,6 +373,10 @@ func TestE2EP2CapabilityFallbackTextOnlyPeer(t *testing.T) {
 	if _, err := a.ref.LocalSendRichMessage(refsite.DefaultRoomID, refsite.DefaultLocalUserID, "txn-fb-1", adapterv1.EventExtSticker, stkPayload, "[贴纸: hi]", ""); err != nil {
 		t.Fatal(err)
 	}
+	// 未知命名空间扩展事件（x.<reverse-domain>.*）同样透传 fallback_text 供站点回退展示，不报错。
+	if _, err := a.ref.LocalSendRichMessage(refsite.DefaultRoomID, refsite.DefaultLocalUserID, "txn-fb-ext", "x.com.example.card", json.RawMessage(`{"title":"weekly"}`), "[卡片] weekly", ""); err != nil {
+		t.Fatal(err)
+	}
 	eventually(t, "text-only B downgrades sticker to fallback_text without error", func() error {
 		recs, err := b.allRecords(mirror)
 		if err != nil {
@@ -388,6 +392,18 @@ func TestE2EP2CapabilityFallbackTextOnlyPeer(t *testing.T) {
 			}
 		}
 		return fmt.Errorf("downgraded sticker not found on B: %+v", recs)
+	})
+	eventually(t, "unknown custom extension delivers fallback_text without error", func() error {
+		recs, err := b.allRecords(mirror)
+		if err != nil {
+			return err
+		}
+		for _, r := range recs {
+			if r.EventType == "x.com.example.card" && r.FallbackText == "[卡片] weekly" {
+				return nil
+			}
+		}
+		return fmt.Errorf("custom extension not found on B: %+v", recs)
 	})
 }
 

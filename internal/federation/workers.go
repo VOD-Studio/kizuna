@@ -126,6 +126,9 @@ func (e *Engine) updateRoomServer(ctx context.Context, roomID, peer string, muta
 
 // submitStep 由镜像方把本地事件按入队顺序提交给持有方 owner；队首失败时整队退避，保证顺序。
 func (e *Engine) submitStep(ctx context.Context, owner string) bool {
+	if e.isBlocked(ctx, store.BlockKindServer, owner) {
+		return false
+	}
 	var item store.SubmitItem
 	err := e.store.View(ctx, func(tx store.Tx) error {
 		var err error

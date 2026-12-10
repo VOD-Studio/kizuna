@@ -207,35 +207,49 @@ type Profile struct {
 
 // EphemeralEvent 是瞬态通道（POST /_kizuna/v1/ephemeral）的事件体，不分配 seq、不重试也不补发。
 type EphemeralEvent struct {
-	Type     string          `json:"type"`
-	Room     string          `json:"room"`
-	Sender   string          `json:"sender"`
-	OriginTS int64           `json:"origin_ts"`
-	Content  json.RawMessage `json:"content"`
+	// Type 是瞬态事件类型（kizuna.ephemeral.typing 或 kizuna.ephemeral.presence）；必填，由发送方生成。
+	Type string `json:"type"`
+	// Room 是目标联邦房间 ID；typing 必填，presence 为空串 ""。
+	Room string `json:"room"`
+	// Sender 是触发用户的联邦地址（<name>@<origin_domain>）；必填，须属于请求方域名。
+	Sender string `json:"sender"`
+	// OriginTS 是事件产生时的 UTC 毫秒时间戳；必填（> 0），由发送方生成。
+	OriginTS int64 `json:"origin_ts"`
+	// Content 是对应瞬态类型的 JSON 对象；必填，由发送方生成。
+	Content json.RawMessage `json:"content"`
 }
 
 // TypingContent 是 kizuna.ephemeral.typing 的强类型内容。
 type TypingContent struct {
-	Typing bool  `json:"typing"`
-	TTLMS  int64 `json:"ttl_ms,omitempty"`
+	// Typing 表示用户当前是否正在输入；必填，由发送方生成。
+	Typing bool `json:"typing"`
+	// TTLMS 是建议有效期（单位：毫秒，> 0）；可选，由发送方生成。
+	TTLMS int64 `json:"ttl_ms,omitempty"`
 }
 
 // PresenceContent 是 kizuna.ephemeral.presence 的强类型内容（绝不包含离线时间字段）。
 type PresenceContent struct {
-	Online bool  `json:"online"`
-	TTLMS  int64 `json:"ttl_ms,omitempty"`
+	// Online 表示用户当前是否在线；必填，由发送方生成。
+	Online bool `json:"online"`
+	// TTLMS 是状态建议有效期（单位：毫秒，> 0）；可选，由发送方生成。
+	TTLMS int64 `json:"ttl_ms,omitempty"`
 }
 
 // DMOpenRequest 是跨站私聊前置鉴权端点（POST /_kizuna/v1/dm/open）的请求体。
 type DMOpenRequest struct {
-	Room      string `json:"room"`
+	// Room 是发起方分配的私聊联邦房间 ID（<ulid>@<origin_domain>）；必填，由发起方生成。
+	Room string `json:"room"`
+	// Initiator 是发起私聊的用户联邦地址；必填，须属于请求方域名。
 	Initiator string `json:"initiator"`
-	Target    string `json:"target"`
-	TxnID     string `json:"txn_id"`
+	// Target 是接收私聊的用户联邦地址；必填，须属于接收方服务器域名。
+	Target string `json:"target"`
+	// TxnID 是发起方的事务幂等键；必填，由发起方生成。
+	TxnID string `json:"txn_id"`
 }
 
 // DMOpenResponse 是跨站私聊前置鉴权端点的响应体。
 type DMOpenResponse struct {
+	// Allowed 表示接收方是否允许建立该跨站私聊；必填，由接收方返回。
 	Allowed bool `json:"allowed"`
 }
 

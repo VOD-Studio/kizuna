@@ -154,9 +154,9 @@ func (e *Engine) applyEvent(ctx context.Context, room store.Room, local string, 
 	}
 	// 镜像站点自卫：被屏蔽用户或被屏蔽服务器产生的普通消息、控制与反应事件直接丢弃并记录，不写入本地站点。
 	if ev.Origin() != e.domain && ev.Type != adapterv1.EventRoomUnfederated {
-		if e.isBlocked(ctx, store.BlockKindUser, ev.Sender) || e.isBlocked(ctx, store.BlockKindServer, ev.Origin()) {
-			e.metrics.ObserveBlocked("user")
-			e.log.Info("dropped event from blocked sender", "room", room.ID, "seq", ev.Seq, "sender", ev.Sender, "type", ev.Type)
+		if kind, blocked := e.blockedKind(ctx, ev.Sender, ev.Origin()); blocked {
+			e.metrics.ObserveBlocked(kind)
+			e.log.Info("dropped event from blocked sender", "kind", kind, "room", room.ID, "seq", ev.Seq, "sender", ev.Sender, "type", ev.Type)
 			return nil
 		}
 	}

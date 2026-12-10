@@ -28,10 +28,12 @@ func submittable(eventType string) bool {
 		adapterv1.EventMessageRedact,
 		adapterv1.EventExtReactionSet,
 		adapterv1.EventExtPollVote,
-		adapterv1.EventExtPollClose,
 		adapterv1.EventReadAdvance,
 		adapterv1.EventRoomUnfederated:
 		return true
+	case adapterv1.EventExtPollCreate, adapterv1.EventExtPollClose:
+		// 投票仅由房间持有方创建与截止，镜像方只能提交投票请求。
+		return false
 	}
 	return info.Class == protocol.ClassMessage
 }
@@ -53,9 +55,9 @@ func (e *Engine) Submit(ctx context.Context, origin, roomID string, ev protocol.
 	if !submittable(ev.Type) {
 		return protocol.Event{}, protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "event type %s is not supported by this server", ev.Type)
 	}
-	if e.isBlocked(ctx, store.BlockKindUser, ev.Sender) || e.isBlocked(ctx, store.BlockKindServer, origin) {
-		e.metrics.ObserveBlocked("user")
-		e.log.Info("rejected submit from blocked sender", "sender", ev.Sender, "origin", origin, "room", roomID)
+	if kind, blocked := e.blockedKind(ctx, ev.Sender, origin); blocked {
+		e.metrics.ObserveBlocked(kind)
+		e.log.Info("rejected submit from blocked sender", "kind", kind, "sender", ev.Sender, "origin", origin, "room", roomID)
 		return protocol.Event{}, protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "sender is blocked")
 	}
 

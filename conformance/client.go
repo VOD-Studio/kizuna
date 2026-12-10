@@ -303,6 +303,11 @@ func (c *Client) OpenDirectMessage(ctx context.Context, req adapterv1.OpenDirect
 	return doJSON[adapterv1.Room](ctx, c, http.MethodPost, "/direct-messages", req, http.StatusOK, http.StatusCreated)
 }
 
+// GetMedia 按本地媒体 ID 拉取原始媒体响应（用于验证媒体端点的鉴权与 404 语义）。
+func (c *Client) GetMedia(ctx context.Context, mediaID string) (RawResponse, error) {
+	return c.Do(ctx, http.MethodGet, "/media/"+url.PathEscape(mediaID), nil)
+}
+
 func paginatePath(base, after string, limit int) string {
 	q := url.Values{}
 	if after != "" {

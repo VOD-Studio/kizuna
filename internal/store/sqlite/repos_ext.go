@@ -232,6 +232,32 @@ func (t *txn) UpsertBlock(ctx context.Context, b store.Block) error {
 	return err
 }
 
+func (t *txn) ListExpiredOpenPolls(ctx context.Context, now time.Time) ([]store.Poll, error) {
+	rows, err := t.tx.QueryContext(ctx, `SELECT p.poll_id, p.room_id, p.creator, p.question, p.options_json, p.multi_select, p.closes_at, p.closed, p.closed_at, p.created_at
+		FROM polls p JOIN rooms r ON r.room_id = p.room_id
+		WHERE r.role = 'owner' AND r.state = 'active' AND p.closed = 0 AND p.closes_at > 0 AND p.closes_at <= ?
+		ORDER BY p.closes_at`, millis(now))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []store.Poll
+	for rows.Next() {
+		var (
+			p                             store.Poll
+			multi, closed                 int
+			closesAt, closedAt, createdAt int64
+		)
+		if err := rows.Scan(&p.PollID, &p.RoomID, &p.Creator, &p.Question, &p.OptionsJSON, &multi, &closesAt, &closed, &closedAt, &createdAt); err != nil {
+			return nil, err
+		}
+		p.MultiSelect, p.Closed = multi == 1, closed == 1
+		p.ClosesAt, p.ClosedAt, p.CreatedAt = fromMillis(closesAt), fromMillis(closedAt), fromMillis(createdAt)
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 func (t *txn) DeleteBlock(ctx context.Context, kind store.BlockKind, target string) error {
 	res, err := t.tx.ExecContext(ctx, `DELETE FROM blocks WHERE kind = ? AND target = ?`, string(kind), target)
 	if err != nil {

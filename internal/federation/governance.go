@@ -213,7 +213,19 @@ func (e *Engine) applyGovernanceStateEffect(ctx context.Context, tx store.Tx, ro
 					}
 				}
 			}
-			return e.closeWindow(ctx, tx, room.ID, originDomain, ev.Seq)
+			// 镜像方已通过 Submit 响应确认退出并归档本地房间，直接推进 DeliveredSeq 至 ev.Seq，避免向已归档镜像回投产生多余死信。
+			rs, err := tx.GetRoomServer(ctx, room.ID, originDomain)
+			if errors.Is(err, store.ErrNotFound) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			rs.UntilSeq = ev.Seq
+			if rs.DeliveredSeq < ev.Seq {
+				rs.DeliveredSeq = ev.Seq
+			}
+			return tx.UpsertRoomServer(ctx, rs)
 		}
 		// 镜像方收到退出联邦事件（由持有方发起，或本镜像方发起的回声）：归档并清理提交队列。
 		if originDomain == room.OwnerDomain || originDomain == e.domain {
@@ -507,9 +519,9 @@ func (e *Engine) handleRemoteUserEvent(ctx context.Context, origin string, ev pr
 	if ev.Origin() != origin || fedid.Domain(ev.Sender) != origin {
 		return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "user-level event sender must match origin %s", origin), nil
 	}
-	if e.isBlocked(ctx, store.BlockKindUser, ev.Sender) || e.isBlocked(ctx, store.BlockKindServer, origin) {
-		e.metrics.ObserveBlocked("user")
-		e.log.Info("dropped user-level event from blocked sender", "sender", ev.Sender, "type", ev.Type)
+	if kind, blocked := e.blockedKind(ctx, ev.Sender, origin); blocked {
+		e.metrics.ObserveBlocked(kind)
+		e.log.Info("dropped user-level event from blocked sender", "kind", kind, "sender", ev.Sender, "type", ev.Type)
 		return nil, nil
 	}
 
@@ -676,6 +688,17 @@ func (e *Engine) isBlocked(ctx context.Context, kind store.BlockKind, target str
 		return err
 	})
 	return blocked
+}
+
+// blockedKind 判断事件是否命中服务器屏蔽或用户屏蔽，返回精确的屏蔽维度用于指标统计。
+func (e *Engine) blockedKind(ctx context.Context, sender, server string) (string, bool) {
+	if server != "" && e.isBlocked(ctx, store.BlockKindServer, server) {
+		return string(store.BlockKindServer), true
+	}
+	if sender != "" && e.isBlocked(ctx, store.BlockKindUser, sender) {
+		return string(store.BlockKindUser), true
+	}
+	return "", false
 }
 
 // AddBlock 屏蔽远端用户或整台服务器。

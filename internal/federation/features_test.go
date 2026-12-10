@@ -198,11 +198,17 @@ func TestOwnerAuthoritativePollTallyAndClose(t *testing.T) {
 	if vc.TotalVoters != 1 || len(vc.Tally) != 2 || vc.Tally[0].Votes != 1 || vc.Tally[1].Votes != 0 {
 		t.Fatalf("unexpected authoritative tally: %+v", vc)
 	}
-
-	// 非创建者/非管理员关闭投票被拒。
+	// 镜像方不得创建或关闭投票（房间归属制：仅持有方创建与截止）。
+	badCreate := f.event(peerB, "bob@"+peerB, adapterv1.EventExtPollCreate, adapterv1.PollCreateContent{
+		Question: "mirror poll",
+		Options:  []adapterv1.PollOption{{ID: "x", Text: "X"}, {ID: "y", Text: "Y"}},
+	})
+	if _, perr := f.e.Submit(ctx, peerB, f.room, badCreate); perr == nil || perr.Code != protocol.CodeInvalidRequest {
+		t.Fatalf("mirror poll create = %v, want INVALID_REQUEST", perr)
+	}
 	badClose := f.event(peerB, "bob@"+peerB, adapterv1.EventExtPollClose, adapterv1.PollCloseContent{PollFederationID: created.ID})
-	if _, perr := f.e.Submit(ctx, peerB, f.room, badClose); perr == nil || perr.Code != protocol.CodePermissionDenied {
-		t.Fatalf("non-creator close = %v, want PERMISSION_DENIED", perr)
+	if _, perr := f.e.Submit(ctx, peerB, f.room, badClose); perr == nil || perr.Code != protocol.CodeInvalidRequest {
+		t.Fatalf("mirror poll close = %v, want INVALID_REQUEST", perr)
 	}
 
 	// 房主关闭投票，后续投票被拒绝。
@@ -222,6 +228,38 @@ func TestOwnerAuthoritativePollTallyAndClose(t *testing.T) {
 	})
 	if _, perr := f.e.Submit(ctx, peerB, f.room, lateVote); perr == nil || perr.Status != http.StatusConflict {
 		t.Fatalf("vote after close = %v, want 409", perr)
+	}
+
+	// 带 closes_at 的投票到达截止时间后，由持有方后台维护任务自动截止并定序结果。
+	closesAt := f.now.Add(5 * time.Minute)
+	timedPollEv := protocol.Event{
+		ID: fedid.NewEventID(self, f.now), Type: adapterv1.EventExtPollCreate, Room: f.room,
+		Sender: "local-user-1@" + self, OriginTS: f.now.UnixMilli(), TxnID: "txn-poll-timed",
+		Content: mustJSON(adapterv1.PollCreateContent{
+			Question:    "定时投票",
+			Options:     []adapterv1.PollOption{{ID: "yes", Text: "是"}, {ID: "no", Text: "否"}},
+			MultiSelect: false,
+			ClosesAt:    &closesAt,
+		}),
+		FallbackText: "[投票] 定时投票",
+	}
+	var timed protocol.Event
+	f.update(func(tx store.Tx) error {
+		room, _ := tx.GetRoom(ctx, f.room)
+		var err error
+		timed, _, err = f.e.sequence(ctx, tx, room, timedPollEv, f.now)
+		return err
+	})
+	if n := f.e.closeExpiredPollsStep(ctx); n != 0 {
+		t.Fatalf("poll closed prematurely: %d", n)
+	}
+	f.now = closesAt.Add(time.Second)
+	if n := f.e.closeExpiredPollsStep(ctx); n != 1 {
+		t.Fatalf("expected 1 expired poll auto-closed, got %d", n)
+	}
+	pState, _, _, err := f.e.PollState(ctx, timed.ID)
+	if err != nil || !pState.Closed {
+		t.Fatalf("auto-closed poll state = %+v %v", pState, err)
 	}
 }
 

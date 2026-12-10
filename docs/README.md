@@ -10,6 +10,7 @@
 - [ADR-0005：边车存储与可重建映射](adr/0005-sidecar-storage-and-rebuildable-mappings.md)
 - [ADR-0006：明文 HTTP 的例外开关](adr/0006-insecure-http-escape-hatch.md)
 - [ADR-0007：v1 成员关系、邀请与历史可见性](adr/0007-membership-invites-and-history-visibility.md)
+- [ADR-0008：富消息媒体代理、跨站私聊前置鉴权与治理语义](adr/0008-rich-media-dm-and-governance.md)
 
 ## 协议与契约
 

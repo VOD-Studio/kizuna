@@ -148,6 +148,9 @@ func (e *Engine) handleLocal(ctx context.Context, ev adapterv1.OutboxEvent) erro
 		return e.localEphemeral(ctx, ev)
 	case adapterv1.EventUserProfile, adapterv1.EventUserDeleted:
 		return e.localUserLifecycle(ctx, ev)
+	case adapterv1.EventExtPollCreate, adapterv1.EventExtPollClose:
+		// 投票创建与截止由持有方本地发件箱发出；镜像方提交会被持有方拒绝。
+		return e.localMessage(ctx, ev)
 	}
 	if info, known := protocol.Lookup(ev.EventType); known && !submittable(ev.EventType) {
 		return permanent(string(adapterv1.ErrorCodeCapabilityUnsupported), "event type %s (%s) is not supported by this sidecar version", ev.EventType, info.Capability)

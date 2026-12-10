@@ -247,6 +247,9 @@ func (e *Engine) validateAndCompleteRichOwner(ctx context.Context, tx store.Tx, 
 		}
 
 	case adapterv1.EventExtPollCreate:
+		if fedid.Domain(ev.Sender) != e.domain {
+			return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "only owning server may create polls")
+		}
 		var c adapterv1.PollCreateContent
 		if err := json.Unmarshal(ev.Content, &c); err != nil || strings.TrimSpace(c.Question) == "" || len(c.Options) < 2 {
 			return protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "poll requires question and at least 2 options")
@@ -315,6 +318,9 @@ func (e *Engine) validateAndCompleteRichOwner(ctx context.Context, tx store.Tx, 
 		ev.Content = mustJSON(c)
 
 	case adapterv1.EventExtPollClose:
+		if fedid.Domain(ev.Sender) != e.domain {
+			return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "only owning server may close polls")
+		}
 		var c adapterv1.PollCloseContent
 		if err := json.Unmarshal(ev.Content, &c); err != nil || strings.TrimSpace(c.PollFederationID) == "" {
 			return protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "invalid poll close content")
@@ -478,9 +484,7 @@ func (e *Engine) applyRichControlEvent(ctx context.Context, room store.Room, loc
 		return e.classifyWriteError(ctx, err, ev.Sender, ev.Origin() != e.domain)
 
 	case adapterv1.EventMessageRedact:
-		if !e.capable(adapterv1.CapabilityCoreRedact) {
-			return nil
-		}
+		// 撤回为合规站点强制执行命令，不因能力列表省略而跳过。
 		var c adapterv1.MessageRedactPayload
 		if err := json.Unmarshal(ev.Content, &c); err != nil {
 			return permanent("INVALID_EVENT", "invalid redact payload")
@@ -663,4 +667,57 @@ func (e *Engine) isPeerAllowed(domain string) bool {
 	e.peersMu.RLock()
 	defer e.peersMu.RUnlock()
 	return slices.Contains(e.peers, domain)
+}
+
+// closeExpiredPollsStep 由持有方后台定期执行：自动截止已到达 closes_at 的活跃投票并广播权威最终计票。
+func (e *Engine) closeExpiredPollsStep(ctx context.Context) int {
+	now := e.now()
+	var expired []store.Poll
+	if err := e.store.View(ctx, func(tx store.Tx) error {
+		var err error
+		expired, err = tx.ListExpiredOpenPolls(ctx, now)
+		return err
+	}); err != nil || len(expired) == 0 {
+		return 0
+	}
+	closedCount := 0
+	for _, p := range expired {
+		var servers []store.RoomServer
+		var created bool
+		err := e.store.Update(ctx, func(tx store.Tx) error {
+			room, err := tx.GetRoom(ctx, p.RoomID)
+			if errors.Is(err, store.ErrNotFound) {
+				return nil
+			}
+			if err != nil || room.Role != store.RoleOwner || room.State != store.RoomActive {
+				return err
+			}
+			ev := protocol.Event{
+				ID:           fedid.NewEventID(e.domain, now),
+				Type:         adapterv1.EventExtPollClose,
+				Room:         p.RoomID,
+				Sender:       p.Creator,
+				OriginTS:     now.UnixMilli(),
+				Content:      mustJSON(adapterv1.PollCloseContent{PollFederationID: p.PollID}),
+				FallbackText: "[投票已截止] " + p.Question,
+			}
+			if _, created, err = e.sequence(ctx, tx, room, ev, now); err != nil {
+				return err
+			}
+			servers, err = tx.ListRoomServers(ctx, p.RoomID)
+			return err
+		})
+		if err != nil {
+			e.log.Warn("auto close expired poll failed", "poll", p.PollID, "error", err)
+			continue
+		}
+		if created {
+			closedCount++
+			e.wakeApply()
+			for _, rs := range servers {
+				e.wakeDeliver(rs.Server)
+			}
+		}
+	}
+	return closedCount
 }
