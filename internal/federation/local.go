@@ -1,0 +1,391 @@
+package federation
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	adapterv1 "github.com/VOD-Studio/kizuna/adapter/v1"
+	"github.com/VOD-Studio/kizuna/internal/fedid"
+	"github.com/VOD-Studio/kizuna/internal/protocol"
+	"github.com/VOD-Studio/kizuna/internal/site"
+	"github.com/VOD-Studio/kizuna/internal/store"
+)
+
+const outboxCursorKey = "outbox_cursor"
+
+// permanentError 表示本地事件无法处理且重试无益，应写入死信并推进游标。
+type permanentError struct {
+	code string
+	msg  string
+}
+
+func (p *permanentError) Error() string { return p.code + ": " + p.msg }
+
+func permanent(code, format string, args ...any) error {
+	return &permanentError{code: code, msg: fmt.Sprintf(format, args...)}
+}
+
+// outboxWaker 让推送路径打断正在进行的长轮询，使边车立即重新拉取。
+type outboxWaker struct {
+	mu      sync.Mutex
+	cancel  context.CancelFunc
+	pending bool
+}
+
+// WakeOutbox 由推送路径调用：只唤醒拉取，不直接处理推送内容。
+// 推送事件可能乱序到达（站点并发推送），而发件箱事件之间有因果顺序（先开启联邦、后发消息），
+// 因此一律按游标顺序经拉取处理；推送只用来消除长轮询的等待延迟。
+func (e *Engine) WakeOutbox() {
+	e.waker.mu.Lock()
+	defer e.waker.mu.Unlock()
+	e.waker.pending = true
+	if e.waker.cancel != nil {
+		e.waker.cancel()
+	}
+}
+
+// runOutbox 长轮询拉取站点发件箱，逐条处理后持久化游标；处理失败时退避并重试同一批次。
+func (e *Engine) runOutbox(ctx context.Context) {
+	attempts := 0
+	for ctx.Err() == nil {
+		var cursor string
+		if err := e.store.View(ctx, func(tx store.Tx) error {
+			var err error
+			cursor, _, err = tx.GetKV(ctx, outboxCursorKey)
+			return err
+		}); err != nil {
+			e.log.Error("read outbox cursor", "error", err)
+		}
+
+		e.waker.mu.Lock()
+		wait := e.wait
+		if e.waker.pending {
+			wait, e.waker.pending = 0, false
+		}
+		pctx, cancel := context.WithCancel(ctx)
+		e.waker.cancel = cancel
+		e.waker.mu.Unlock()
+		resp, err := e.site.PollOutbox(pctx, cursor, 100, wait)
+		e.waker.mu.Lock()
+		e.waker.cancel = nil
+		e.waker.mu.Unlock()
+		woken := err != nil && pctx.Err() != nil && ctx.Err() == nil
+		cancel()
+		if woken {
+			continue
+		}
+
+		if err == nil {
+			err = e.handleLocalEvents(ctx, resp.Events)
+		}
+		if err == nil && resp.NextCursor != cursor {
+			err = e.store.Update(ctx, func(tx store.Tx) error { return tx.SetKV(ctx, outboxCursorKey, resp.NextCursor) })
+		}
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			attempts++
+			delay := e.backoff(attempts)
+			e.log.Warn("outbox processing failed, retrying", "error", err, "retry_in", delay)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(delay):
+			}
+			continue
+		}
+		attempts = 0
+	}
+}
+
+// handleLocalEvents 按游标顺序处理一批发件箱事件；遇到可重试错误时停止，后续事件留待重试，保持顺序。
+// 每个事件按 event_id 去重，同一批次重试时已处理的事件不会重复生效。
+func (e *Engine) handleLocalEvents(ctx context.Context, events []adapterv1.OutboxEvent) error {
+	for _, ev := range events {
+		err := e.handleLocal(ctx, ev)
+		var perm *permanentError
+		if errors.As(err, &perm) {
+			e.log.Warn("outbox event moved to dead letters", "event", ev.EventID, "type", ev.EventType, "code", perm.code, "reason", perm.msg)
+			err = e.store.Update(ctx, func(tx store.Tx) error {
+				if first, err := tx.MarkOutboxSeen(ctx, ev.EventID, e.now()); err != nil || !first {
+					return err
+				}
+				return deadLetter(ctx, tx, e.now(), store.DeadLetter{Kind: "outbox", RoomID: ev.FederationRoomID, EventID: ev.EventID, Code: perm.code, Message: perm.msg, Body: mustJSON(ev)})
+			})
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *Engine) handleLocal(ctx context.Context, ev adapterv1.OutboxEvent) error {
+	if ev.EventID == "" {
+		return permanent(string(adapterv1.ErrorCodeInvalidRequest), "event_id is required")
+	}
+	// 去重在各处理函数的写事务内由 MarkOutboxSeen 保证。
+	switch ev.EventType {
+	case adapterv1.EventRoomFederated:
+		return e.localRoomFederated(ctx, ev)
+	case adapterv1.EventRoomInvite, adapterv1.EventMemberJoin, adapterv1.EventMemberLeave:
+		return e.localMembership(ctx, ev)
+	}
+	if info, known := protocol.Lookup(ev.EventType); known && !submittable(ev.EventType) {
+		return permanent(string(adapterv1.ErrorCodeCapabilityUnsupported), "event type %s (%s) is not supported by this sidecar version", ev.EventType, info.Capability)
+	}
+	if !protocol.ValidType(ev.EventType) {
+		return permanent(string(adapterv1.ErrorCodeInvalidRequest), "invalid event type %q", ev.EventType)
+	}
+	return e.localMessage(ctx, ev)
+}
+
+// localUser 把本地用户 ID 转换为联邦地址（ADR-0007）。
+func (e *Engine) localUser(localUserID string) (string, error) {
+	if !fedid.ValidName(localUserID) {
+		return "", permanent(string(adapterv1.ErrorCodeInvalidRequest), "local user id %q cannot be used as a federation name", localUserID)
+	}
+	return fedid.User(localUserID, e.domain), nil
+}
+
+// localRoom 按发件箱事件定位已联邦的房间。
+func (e *Engine) localRoom(ctx context.Context, tx store.Tx, ev adapterv1.OutboxEvent) (store.Room, error) {
+	roomID := ev.FederationRoomID
+	if roomID == "" {
+		var err error
+		roomID, err = tx.GetRoomIDByLocal(ctx, ev.LocalRoomID)
+		if errors.Is(err, store.ErrNotFound) {
+			return store.Room{}, permanent(string(adapterv1.ErrorCodeNotFound), "local room %s is not federated", ev.LocalRoomID)
+		}
+		if err != nil {
+			return store.Room{}, err
+		}
+	}
+	room, err := tx.GetRoom(ctx, roomID)
+	if errors.Is(err, store.ErrNotFound) {
+		return store.Room{}, permanent(string(adapterv1.ErrorCodeNotFound), "federated room %s is unknown to this sidecar", roomID)
+	}
+	if err != nil {
+		return store.Room{}, err
+	}
+	if room.State == store.RoomArchived {
+		return store.Room{}, permanent(string(adapterv1.ErrorCodeRoomArchived), "room %s is archived", roomID)
+	}
+	return room, nil
+}
+
+func (e *Engine) localRoomFederated(ctx context.Context, ev adapterv1.OutboxEvent) error {
+	var p adapterv1.RoomFederatedPayload
+	if err := json.Unmarshal(ev.Payload, &p); err != nil {
+		return permanent(string(adapterv1.ErrorCodeInvalidRequest), "invalid room.federated payload: %v", err)
+	}
+	if p.Role != adapterv1.FederationRoleOwner {
+		// 镜像房间由边车经 PUT /mirror-rooms 建立，站点侧的 mirror 绑定无需处理。
+		return e.markSeen(ctx, ev.EventID)
+	}
+	if _, owner, err := fedid.ParseULIDRef(p.FederationRoomID); err != nil || owner != e.domain || p.OwnerDomain != e.domain {
+		return permanent(string(adapterv1.ErrorCodeInvalidRequest), "room %s is not owned by %s", p.FederationRoomID, e.domain)
+	}
+	info, err := e.site.GetRoom(ctx, ev.LocalRoomID)
+	if err != nil {
+		return siteError(err)
+	}
+	members, err := e.site.ListRoomMembers(ctx, ev.LocalRoomID)
+	if err != nil {
+		return siteError(err)
+	}
+	now := e.now()
+	return e.store.Update(ctx, func(tx store.Tx) error {
+		if first, err := tx.MarkOutboxSeen(ctx, ev.EventID, now); err != nil || !first {
+			return err
+		}
+		if err := tx.SetRoomMapping(ctx, p.FederationRoomID, ev.LocalRoomID); err != nil {
+			return err
+		}
+		if _, err := tx.GetRoom(ctx, p.FederationRoomID); err == nil {
+			return nil
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		kind := string(info.Kind)
+		if kind == "" {
+			kind = string(adapterv1.RoomKindGroup)
+		}
+		if err := tx.InsertRoom(ctx, store.Room{
+			ID: p.FederationRoomID, Role: store.RoleOwner, OwnerDomain: e.domain, Kind: kind, Name: info.Name,
+			State: store.RoomActive, CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			return err
+		}
+		for _, m := range members.Items {
+			if !m.Active || m.IsShadow || !fedid.ValidName(m.LocalUserID) {
+				continue
+			}
+			role := string(m.Role)
+			if role == "" {
+				role = string(adapterv1.MemberRoleMember)
+			}
+			if err := tx.UpsertMember(ctx, store.Member{RoomID: p.FederationRoomID, UserID: fedid.User(m.LocalUserID, e.domain), Domain: e.domain, Role: role, Active: true}); err != nil {
+				return err
+			}
+		}
+		e.log.Info("room federated", "room", p.FederationRoomID, "local_room", ev.LocalRoomID, "members", len(members.Items))
+		return nil
+	})
+}
+
+// localMembership 把本地邀请、加入与离开转换为联邦事件。
+func (e *Engine) localMembership(ctx context.Context, ev adapterv1.OutboxEvent) error {
+	actor, err := e.localUser(ev.ActorLocalUserID)
+	if err != nil {
+		return err
+	}
+	out := protocol.Event{Type: ev.EventType, Sender: actor, TxnID: ev.TxnID, FallbackText: ev.FallbackText}
+	switch ev.EventType {
+	case adapterv1.EventRoomInvite:
+		var p adapterv1.RoomInvitePayload
+		if err := json.Unmarshal(ev.Payload, &p); err != nil {
+			return permanent(string(adapterv1.ErrorCodeInvalidRequest), "invalid invite payload: %v", err)
+		}
+		if _, _, err := fedid.ParseUser(p.TargetFederationID); err != nil {
+			return permanent(string(adapterv1.ErrorCodeInvalidRequest), "invalid invite target %q", p.TargetFederationID)
+		}
+		out.Content = mustJSON(protocol.InviteContent{Target: p.TargetFederationID, Role: string(adapterv1.MemberRoleMember), Members: []protocol.MemberEntry{}})
+	case adapterv1.EventMemberJoin, adapterv1.EventMemberLeave:
+		var p adapterv1.MemberChangePayload
+		if err := json.Unmarshal(ev.Payload, &p); err != nil {
+			return permanent(string(adapterv1.ErrorCodeInvalidRequest), "invalid member payload: %v", err)
+		}
+		target, err := e.localUser(p.TargetLocalUserID)
+		if err != nil {
+			return err
+		}
+		switch {
+		case ev.EventType == adapterv1.EventMemberJoin && target != actor:
+			// 本地用户把另一位本地用户拉入群：按邀请处理（ADR-0007）。
+			out.Type = adapterv1.EventRoomInvite
+			out.Content = mustJSON(protocol.InviteContent{Target: target, Role: string(adapterv1.MemberRoleMember), Members: []protocol.MemberEntry{}})
+		case ev.EventType == adapterv1.EventMemberLeave && target != actor:
+			return permanent(string(adapterv1.ErrorCodeCapabilityUnsupported), "removing other members requires core.governance")
+		default:
+			out.Content = mustJSON(protocol.MemberContent{Target: target, Role: string(p.Role)})
+		}
+	}
+	if strings.TrimSpace(out.FallbackText) == "" {
+		out.FallbackText = defaultFallback(out)
+	}
+	return e.emitLocal(ctx, ev, out)
+}
+
+func defaultFallback(ev protocol.Event) string {
+	switch ev.Type {
+	case adapterv1.EventRoomInvite:
+		var c protocol.InviteContent
+		_ = json.Unmarshal(ev.Content, &c)
+		return ev.Sender + " 邀请 " + c.Target + " 加入群聊"
+	case adapterv1.EventMemberJoin:
+		return ev.Sender + " 加入了群聊"
+	case adapterv1.EventMemberLeave:
+		return ev.Sender + " 离开了群聊"
+	}
+	return ev.Type
+}
+
+// localMessage 转换本地消息类事件（含未知扩展类型）。
+func (e *Engine) localMessage(ctx context.Context, ev adapterv1.OutboxEvent) error {
+	actor, err := e.localUser(ev.ActorLocalUserID)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(ev.FallbackText) == "" {
+		return permanent(string(adapterv1.ErrorCodeInvalidRequest), "fallback_text is required")
+	}
+	if ev.EventType == adapterv1.EventMessageText {
+		var c adapterv1.TextMessageContent
+		if err := json.Unmarshal(ev.Payload, &c); err != nil || strings.TrimSpace(c.Body) == "" {
+			return permanent(string(adapterv1.ErrorCodeInvalidRequest), "text message requires a non-empty body")
+		}
+	}
+	return e.emitLocal(ctx, ev, protocol.Event{
+		Type: ev.EventType, Sender: actor, TxnID: ev.TxnID, Content: ev.Payload, FallbackText: ev.FallbackText,
+	})
+}
+
+// emitLocal 为本地事件分配事件 ID：持有方直接定序，镜像方写入提交队列。两者与去重标记在同一事务内完成。
+func (e *Engine) emitLocal(ctx context.Context, src adapterv1.OutboxEvent, out protocol.Event) error {
+	now := e.now()
+	out.ID = fedid.NewEventID(e.domain, now)
+	out.OriginTS = src.OccurredAt.UnixMilli()
+	if out.OriginTS <= 0 {
+		out.OriginTS = now.UnixMilli()
+	}
+	var (
+		room    store.Room
+		servers []store.RoomServer
+		created bool
+	)
+	err := e.store.Update(ctx, func(tx store.Tx) error {
+		if first, err := tx.MarkOutboxSeen(ctx, src.EventID, now); err != nil || !first {
+			return err
+		}
+		var err error
+		if room, err = e.localRoom(ctx, tx, src); err != nil {
+			return err
+		}
+		out.Room = room.ID
+		if perr := protocol.ValidateEnvelope(out, true); perr != nil {
+			return permanent(perr.Code, "%s", perr.Message)
+		}
+		if room.Role == store.RoleMirror {
+			created = true
+			return tx.EnqueueSubmit(ctx, store.SubmitItem{RoomID: room.ID, Owner: room.OwnerDomain, EventID: out.ID, Body: out.Marshal(), CreatedAt: now})
+		}
+		if _, created, err = e.sequence(ctx, tx, room, out, now); err != nil {
+			var pe *protocol.Error
+			if errors.As(err, &pe) {
+				return permanent(pe.Code, "%s", pe.Message)
+			}
+			return err
+		}
+		servers, err = tx.ListRoomServers(ctx, room.ID)
+		return err
+	})
+	var perm *permanentError
+	if errors.As(err, &perm) {
+		// 永久错误时事务已回滚，去重标记与死信由调用方在新事务内写入。
+		return err
+	}
+	if err != nil || !created {
+		return err
+	}
+	if room.Role == store.RoleMirror {
+		e.wakeSubmit(room.OwnerDomain)
+		return nil
+	}
+	e.wakeApply()
+	for _, rs := range servers {
+		e.wakeDeliver(rs.Server)
+	}
+	return nil
+}
+
+func (e *Engine) markSeen(ctx context.Context, eventID string) error {
+	return e.store.Update(ctx, func(tx store.Tx) error {
+		_, err := tx.MarkOutboxSeen(ctx, eventID, e.now())
+		return err
+	})
+}
+
+// siteError 把站点错误分类为可重试错误或永久错误。
+func siteError(err error) error {
+	if site.IsRetryable(err) {
+		return err
+	}
+	return permanent("SITE_REJECTED", "%v", err)
+}
