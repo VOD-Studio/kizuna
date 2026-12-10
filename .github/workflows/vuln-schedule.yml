@@ -26,6 +26,7 @@ jobs:
       - id: setup
         uses: ./.github/actions/setup
         with:
+          check-latest: "true"
           build-cache-scope: vuln
       - id: govulncheck-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

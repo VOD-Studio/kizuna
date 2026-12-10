@@ -116,6 +116,7 @@ jobs:
       - id: setup
         uses: ./.github/actions/setup
         with:
+          check-latest: "true"
           build-cache-scope: vuln
       - id: govulncheck-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -131,9 +132,7 @@ jobs:
             go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
           rm -rf /tmp/tool-modcache /tmp/tool-gocache
       - name: 运行漏洞扫描
-        run: |
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          PATH="$HOME/.local/bin:$PATH" make vuln
+        run: PATH="$HOME/.local/bin:$PATH" make vuln
 
   openapi:
     name: OpenAPI lint

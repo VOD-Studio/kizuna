@@ -1,11 +1,11 @@
 name: Setup Go and tool versions
 description: >-
-  安装 go.mod 指定的 Go、隔离缓存 GOMODCACHE 与 GOCACHE，并把 Makefile 里的工具版本写入 GITHUB_ENV。
-  调用前须先 actions/checkout。版本的唯一来源是 Makefile。
+  按 go.mod 声明的次版本（如 1.26.x）安装 Go、隔离缓存 GOMODCACHE 与 GOCACHE，
+  并把 Makefile 里的工具版本写入 GITHUB_ENV。调用前须先 actions/checkout。
 
 inputs:
   check-latest:
-    description: 是否联网拉取满足 go.mod 的最新补丁版本（日常 CI 默认关闭以加速并保持版本稳定，发版时开启）
+    description: 是否联网拉取该次版本的最新补丁（日常构建/测试默认复用 runner 预装补丁以加速，漏洞扫描与发版开启）
     required: false
     default: "false"
   mod-cache:
@@ -25,16 +25,28 @@ outputs:
 runs:
   using: composite
   steps:
+    # go.mod 的 `go 1.26` 或 `go 1.26.0` 会被 setup-go 解释为精确 1.26.0（停留在带已知标准库漏洞的首个补丁版）；
+    # 这里统一提取次版本为 `<major>.<minor>.x`，日常命中 runner 预装最新补丁，漏洞扫描与发版按需 check-latest。
+    - id: go-minor
+      shell: bash
+      run: |
+        set -euo pipefail
+        minor=$(awk '/^go [0-9]/ { split($2, v, "."); print v[1] "." v[2]; exit }' go.mod)
+        test -n "$minor" || { echo "::error::cannot read the go directive from go.mod"; exit 1; }
+        echo "version=${minor}.x" >> "$GITHUB_OUTPUT"
+
     - id: go
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
       with:
-        go-version-file: go.mod
+        go-version: ${{ steps.go-minor.outputs.version }}
         check-latest: ${{ inputs.check-latest == 'true' }}
         cache: false
 
     - name: Load tool versions from Makefile
       shell: bash
-      run: make -s ci-env >> "$GITHUB_ENV"
+      run: |
+        go version
+        make -s ci-env >> "$GITHUB_ENV"
 
     - id: mod-cache
       if: inputs.mod-cache == 'true'
