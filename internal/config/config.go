@@ -38,6 +38,8 @@ type Config struct {
 	Log Log `yaml:"log"`
 	// Tuning 是投递与轮询的时间参数，生产环境保持默认即可。
 	Tuning Tuning `yaml:"tuning"`
+	// Media 描述边车媒体代理的大小、类型与缓存上限。
+	Media Media `yaml:"media"`
 }
 
 // Server 描述本服务器的联邦身份。
@@ -116,6 +118,20 @@ type Tuning struct {
 	RequestTimeout time.Duration `yaml:"request_timeout"`
 }
 
+// Media 描述边车媒体代理配置。
+type Media struct {
+	// MaxFileBytes 是单个媒体文件的字节上限，默认 10 MiB。
+	MaxFileBytes int64 `yaml:"max_file_bytes"`
+	// MaxCacheBytes 是媒体代理本地缓存的总字节上限，默认 128 MiB。
+	MaxCacheBytes int64 `yaml:"max_cache_bytes"`
+	// AllowedMIME 是允许代理的 MIME 类型白名单；为空时默认允许常见图片类型。
+	AllowedMIME []string `yaml:"allowed_mime"`
+	// ProxyBaseURL 是签发给本地站点访问代理媒体的基址（不含尾部斜杠）；为空时自动使用 http://<local_listen>。
+	ProxyBaseURL string `yaml:"proxy_base_url"`
+	// URLTTL 是签名媒体访问地址的有效期，默认 24h。
+	URLTTL time.Duration `yaml:"url_ttl"`
+}
+
 // Load 读取并校验配置文件，同时加载共享密钥。
 func Load(path string) (*Config, error) {
 	raw, err := os.ReadFile(path) //nolint:gosec // 配置路径由运维在命令行指定，属于可信输入。
@@ -172,6 +188,19 @@ func (c *Config) applyDefaults() {
 	if c.Tuning.RequestTimeout == 0 {
 		c.Tuning.RequestTimeout = 30 * time.Second
 	}
+	if c.Media.MaxFileBytes == 0 {
+		c.Media.MaxFileBytes = 10 << 20
+	}
+	if c.Media.MaxCacheBytes == 0 {
+		c.Media.MaxCacheBytes = 128 << 20
+	}
+	if len(c.Media.AllowedMIME) == 0 {
+		c.Media.AllowedMIME = []string{"image/jpeg", "image/png", "image/gif", "image/webp", "image/avif"}
+	}
+	if c.Media.URLTTL == 0 {
+		c.Media.URLTTL = 24 * time.Hour
+	}
+	c.Media.ProxyBaseURL = strings.TrimRight(c.Media.ProxyBaseURL, "/")
 	c.Server.PublicURL = strings.TrimRight(c.Server.PublicURL, "/")
 	c.Site.AdapterURL = strings.TrimRight(c.Site.AdapterURL, "/")
 	for i := range c.Peers {
@@ -236,6 +265,20 @@ func (c *Config) Validate() error {
 	}
 	if c.Tuning.RequestTimeout <= 0 {
 		add("tuning.request_timeout 必须为正")
+	}
+	if c.Media.MaxFileBytes <= 0 {
+		add("media.max_file_bytes 必须为正")
+	}
+	if c.Media.MaxCacheBytes < c.Media.MaxFileBytes {
+		add("media.max_cache_bytes 不能小于 media.max_file_bytes")
+	}
+	if c.Media.URLTTL <= 0 {
+		add("media.url_ttl 必须为正")
+	}
+	if c.Media.ProxyBaseURL != "" {
+		if u, err := url.Parse(c.Media.ProxyBaseURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			add("media.proxy_base_url %q 必须是 http(s) 地址", c.Media.ProxyBaseURL)
+		}
 	}
 
 	seen := make(map[string]bool, len(c.Peers))

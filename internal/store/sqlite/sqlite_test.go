@@ -48,8 +48,8 @@ func TestMigrationsAreIdempotentAndPragmasApplied(t *testing.T) {
 	}
 	var versions int
 	must(t, db2.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&versions))
-	if versions != 1 {
-		t.Fatalf("schema_migrations rows = %d", versions)
+	if versions != 2 {
+		t.Fatalf("schema_migrations rows = %d, want 2", versions)
 	}
 }
 
@@ -319,5 +319,76 @@ func TestDeliveriesSubmitQueueAndSecurity(t *testing.T) {
 			t.Errorf("snapshot room = %+v %v", r, err)
 		}
 		return nil
+	}))
+}
+
+func TestPollsBlocksUserDeliveriesAndDynamicPeers(t *testing.T) {
+	db, _ := openTest(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+
+	must(t, db.Update(ctx, func(tx store.Tx) error {
+		if err := tx.InsertRoom(ctx, store.Room{ID: "R@a", Role: store.RoleOwner, OwnerDomain: "a", Kind: "group", Name: "g", State: store.RoomActive, CreatedAt: now, UpdatedAt: now}); err != nil {
+			return err
+		}
+		if err := tx.UpsertMember(ctx, store.Member{RoomID: "R@a", UserID: "alice@a", Domain: "a", Role: "owner", Active: true, SinceSeq: 1, UpdatedSeq: 1}); err != nil {
+			return err
+		}
+		if err := tx.UpsertMember(ctx, store.Member{RoomID: "R@a", UserID: "bob@b", Domain: "b", Role: "member", Active: true, SinceSeq: 2, UpdatedSeq: 2}); err != nil {
+			return err
+		}
+		shared, err := tx.UsersShareRoom(ctx, "alice@a", "bob@b")
+		if err != nil || !shared {
+			t.Fatalf("UsersShareRoom = %v %v, want true", shared, err)
+		}
+		peers, err := tx.ListUserPeers(ctx, "alice@a", "a", true)
+		if err != nil || len(peers) != 1 || peers[0] != "b" {
+			t.Fatalf("ListUserPeers = %v %v, want [b]", peers, err)
+		}
+		if err := tx.InsertPoll(ctx, store.Poll{PollID: "p1@a", RoomID: "R@a", Creator: "alice@a", Question: "Q", OptionsJSON: `[{"id":"a","text":"A"}]`, CreatedAt: now}); err != nil {
+			return err
+		}
+		if err := tx.UpsertPollVote(ctx, store.PollVote{PollID: "p1@a", Voter: "bob@b", OptionsJSON: `["a"]`, UpdatedAt: now}); err != nil {
+			return err
+		}
+		votes, err := tx.ListPollVotes(ctx, "p1@a")
+		if err != nil || len(votes) != 1 || votes[0].Voter != "bob@b" {
+			t.Fatalf("ListPollVotes = %+v %v", votes, err)
+		}
+		if err := tx.ClosePoll(ctx, "p1@a", now); err != nil {
+			return err
+		}
+		p, err := tx.GetPoll(ctx, "p1@a")
+		if err != nil || !p.Closed {
+			t.Fatalf("GetPoll after close = %+v %v", p, err)
+		}
+		if err := tx.UpsertBlock(ctx, store.Block{Kind: store.BlockKindServer, Target: "b", Reason: "spam", CreatedAt: now}); err != nil {
+			return err
+		}
+		blocked, err := tx.IsBlocked(ctx, store.BlockKindServer, "b")
+		if err != nil || !blocked {
+			t.Fatalf("IsBlocked = %v %v, want true", blocked, err)
+		}
+		if err := tx.DeleteBlock(ctx, store.BlockKindServer, "b"); err != nil {
+			return err
+		}
+		if err := tx.EnqueueUserDelivery(ctx, store.UserDelivery{Peer: "b", EventID: "u1@a", Body: []byte(`{}`), CreatedAt: now}); err != nil {
+			return err
+		}
+		due, err := tx.ListDueUserDeliveries(ctx, "b", now, 10)
+		if err != nil || len(due) != 1 || due[0].EventID != "u1@a" {
+			t.Fatalf("ListDueUserDeliveries = %+v %v", due, err)
+		}
+		if err := tx.DeleteUserDelivery(ctx, due[0].ID); err != nil {
+			return err
+		}
+		if err := tx.UpsertDynamicPeer(ctx, store.DynamicPeer{Domain: "c", Endpoint: "https://c", CreatedAt: now}); err != nil {
+			return err
+		}
+		dp, err := tx.ListDynamicPeers(ctx)
+		if err != nil || len(dp) != 1 || dp[0].Domain != "c" {
+			t.Fatalf("ListDynamicPeers = %+v %v", dp, err)
+		}
+		return tx.DeleteDynamicPeer(ctx, "c")
 	}))
 }

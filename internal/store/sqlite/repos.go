@@ -450,9 +450,9 @@ func (t *txn) GetUserMapping(ctx context.Context, federationID string) (store.Us
 		stale          int
 		next, updateAt int64
 	)
-	err := t.tx.QueryRowContext(ctx, `SELECT federation_id, local_user_id, display_name, profile_stale, refresh_attempts, next_refresh_at, updated_at
+	err := t.tx.QueryRowContext(ctx, `SELECT federation_id, local_user_id, display_name, avatar_url, profile_stale, refresh_attempts, next_refresh_at, updated_at
 		FROM user_map WHERE federation_id = ?`, federationID).
-		Scan(&u.FederationID, &u.LocalUserID, &u.DisplayName, &stale, &u.RefreshAttempts, &next, &updateAt)
+		Scan(&u.FederationID, &u.LocalUserID, &u.DisplayName, &u.AvatarURL, &stale, &u.RefreshAttempts, &next, &updateAt)
 	if err != nil {
 		return store.UserMapping{}, notFound(err)
 	}
@@ -463,12 +463,12 @@ func (t *txn) GetUserMapping(ctx context.Context, federationID string) (store.Us
 }
 
 func (t *txn) UpsertUserMapping(ctx context.Context, u store.UserMapping) error {
-	_, err := t.tx.ExecContext(ctx, `INSERT INTO user_map (federation_id, local_user_id, display_name, profile_stale, refresh_attempts, next_refresh_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+	_, err := t.tx.ExecContext(ctx, `INSERT INTO user_map (federation_id, local_user_id, display_name, avatar_url, profile_stale, refresh_attempts, next_refresh_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (federation_id) DO UPDATE SET local_user_id = excluded.local_user_id, display_name = excluded.display_name,
-			profile_stale = excluded.profile_stale, refresh_attempts = excluded.refresh_attempts,
+			avatar_url = excluded.avatar_url, profile_stale = excluded.profile_stale, refresh_attempts = excluded.refresh_attempts,
 			next_refresh_at = excluded.next_refresh_at, updated_at = excluded.updated_at`,
-		u.FederationID, u.LocalUserID, u.DisplayName, boolInt(u.ProfileStale), u.RefreshAttempts, millis(u.NextRefreshAt), millis(u.UpdatedAt))
+		u.FederationID, u.LocalUserID, u.DisplayName, u.AvatarURL, boolInt(u.ProfileStale), u.RefreshAttempts, millis(u.NextRefreshAt), millis(u.UpdatedAt))
 	return err
 }
 

@@ -156,6 +156,7 @@ type UserMapping struct {
 	FederationID string
 	LocalUserID  string
 	DisplayName  string
+	AvatarURL    string
 	// ProfileStale 表示资料是回退值或已过期，需要后台重新拉取。
 	ProfileStale    bool
 	RefreshAttempts int
@@ -183,6 +184,64 @@ type PeerKey struct {
 	FetchedAt time.Time
 }
 
+// Poll 描述一个联邦投票的权威状态。
+type Poll struct {
+	PollID      string
+	RoomID      string
+	Creator     string
+	Question    string
+	OptionsJSON string
+	MultiSelect bool
+	ClosesAt    time.Time
+	Closed      bool
+	ClosedAt    time.Time
+	CreatedAt   time.Time
+}
+
+// PollVote 描述单个用户在投票中的当前选票。
+type PollVote struct {
+	PollID      string
+	Voter       string
+	OptionsJSON string
+	UpdatedAt   time.Time
+}
+
+// BlockKind 表示屏蔽目标的类别（用户或整台服务器）。
+type BlockKind string
+
+const (
+	BlockKindUser   BlockKind = "user"
+	BlockKindServer BlockKind = "server"
+)
+
+// Block 表示一条本地自卫屏蔽记录。
+type Block struct {
+	Kind      BlockKind
+	Target    string
+	Reason    string
+	CreatedAt time.Time
+}
+
+// UserDelivery 表示等待投递给指定对端的用户级事件（如 user.profile / user.deleted）。
+type UserDelivery struct {
+	ID            int64
+	Peer          string
+	EventID       string
+	Body          []byte
+	Attempts      int
+	NextAttemptAt time.Time
+	LastError     string
+	CreatedAt     time.Time
+}
+
+// DynamicPeer 表示通过内网管理接口动态维护的白名单对端。
+type DynamicPeer struct {
+	Domain            string
+	Endpoint          string
+	AllowInsecureHTTP bool
+	CreatedAt         time.Time
+}
+
 // Store 是边车存储的入口。Update 与 View 不可嵌套调用。
 type Store interface {
 	// Update 在一个写事务中执行 fn；fn 返回错误时回滚。
@@ -204,6 +263,8 @@ type Tx interface {
 	DeliveryRepo
 	MappingRepo
 	SecurityRepo
+	PollRepo
+	GovernanceRepo
 }
 
 // KVRepo 保存零散的单值状态（如发件箱游标）与发件箱去重表。
@@ -212,6 +273,8 @@ type KVRepo interface {
 	SetKV(ctx context.Context, key, value string) error
 	// MarkOutboxSeen 记录发件箱事件已处理；首次记录返回 true。
 	MarkOutboxSeen(ctx context.Context, eventID string, now time.Time) (bool, error)
+	// DeleteOutboxSeen 删除发件箱去重记录（供死信重放使用）。
+	DeleteOutboxSeen(ctx context.Context, eventID string) error
 }
 
 // RoomRepo 管理联邦房间状态。
@@ -246,6 +309,12 @@ type MemberRepo interface {
 	ListMembers(ctx context.Context, roomID string, activeOnly bool) ([]Member, error)
 	// UserSharesRoomWith 判断 userID 是否与 domain 所属服务器至少同在一个联邦房间。
 	UserSharesRoomWith(ctx context.Context, userID, domain string) (bool, error)
+	// UsersShareRoom 判断 userA 与 userB 是否至少同在一个活跃联邦房间内。
+	UsersShareRoom(ctx context.Context, userA, userB string) (bool, error)
+	// ListUserRooms 返回用户当前活跃所在的联邦房间 ID 列表。
+	ListUserRooms(ctx context.Context, userID string) ([]string, error)
+	// ListUserPeers 返回与用户共享联邦房间的对端服务器域名列表（不含本服务器域名）。
+	ListUserPeers(ctx context.Context, userID, selfDomain string, activeOnly bool) ([]string, error)
 }
 
 // DeliveryRepo 管理持有方投递游标、镜像方提交队列与死信。
@@ -263,6 +332,14 @@ type DeliveryRepo interface {
 	CountSubmits(ctx context.Context) (int, error)
 	AddDeadLetter(ctx context.Context, dl DeadLetter) error
 	ListDeadLetters(ctx context.Context, limit int) ([]DeadLetter, error)
+	DeleteRoomSubmits(ctx context.Context, roomID string) error
+	GetDeadLetter(ctx context.Context, id int64) (DeadLetter, error)
+	DeleteDeadLetter(ctx context.Context, id int64) error
+	CountDeadLetters(ctx context.Context) (int, error)
+	EnqueueUserDelivery(ctx context.Context, item UserDelivery) error
+	ListDueUserDeliveries(ctx context.Context, peer string, now time.Time, limit int) ([]UserDelivery, error)
+	UpdateUserDelivery(ctx context.Context, item UserDelivery) error
+	DeleteUserDelivery(ctx context.Context, id int64) error
 }
 
 // MappingRepo 管理可从站点重建的 ID 映射。
@@ -289,4 +366,24 @@ type SecurityRepo interface {
 	PurgeNonces(ctx context.Context, now time.Time) (int64, error)
 	ReplacePeerKeys(ctx context.Context, domain string, keys []PeerKey) error
 	ListPeerKeys(ctx context.Context, domain string) ([]PeerKey, error)
+}
+
+// PollRepo 管理投票与选票状态。
+type PollRepo interface {
+	InsertPoll(ctx context.Context, p Poll) error
+	GetPoll(ctx context.Context, pollID string) (Poll, error)
+	ClosePoll(ctx context.Context, pollID string, closedAt time.Time) error
+	UpsertPollVote(ctx context.Context, v PollVote) error
+	ListPollVotes(ctx context.Context, pollID string) ([]PollVote, error)
+}
+
+// GovernanceRepo 管理屏蔽列表与运行时白名单对端。
+type GovernanceRepo interface {
+	UpsertBlock(ctx context.Context, b Block) error
+	DeleteBlock(ctx context.Context, kind BlockKind, target string) error
+	IsBlocked(ctx context.Context, kind BlockKind, target string) (bool, error)
+	ListBlocks(ctx context.Context) ([]Block, error)
+	UpsertDynamicPeer(ctx context.Context, p DynamicPeer) error
+	DeleteDynamicPeer(ctx context.Context, domain string) error
+	ListDynamicPeers(ctx context.Context) ([]DynamicPeer, error)
 }
