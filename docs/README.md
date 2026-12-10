@@ -18,6 +18,7 @@
 
 ## 运维与协作
 
+- [部署指南](guides/deployment.md)：配置、密钥、反向代理、与站点接线、运维与数据恢复
 - [发版手册](guides/release.md)
 - [文档责任地图](agents/docs-map.md)
 - [任务跟踪指南](agents/issue-tracker.md)

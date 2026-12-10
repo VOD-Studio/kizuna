@@ -106,3 +106,18 @@ func TestLoadSecretFromFileOrEnv(t *testing.T) {
 		t.Fatalf("secret from file = %q", cfg.Site.Secret)
 	}
 }
+
+// TestExampleConfigParses 保证部署示例与配置解析保持同步。
+func TestExampleConfigParses(t *testing.T) {
+	raw, err := os.ReadFile("../../deploy/config.example.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Parse(raw)
+	if err != nil {
+		t.Fatalf("deploy/config.example.yaml no longer parses: %v", err)
+	}
+	if cfg.Server.Domain != "site-a.example" || len(cfg.Peers) != 1 || cfg.Storage.Snapshot.Dir == "" {
+		t.Fatalf("unexpected example config: %+v", cfg)
+	}
+}

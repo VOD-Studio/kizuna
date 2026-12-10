@@ -769,6 +769,7 @@ webhooks:
       summary: 站点主动向本机边车推送发件箱事件（可选低延迟路径）
       description: |
         站点可在写入发件箱后额外调用本机边车的推送端点降低延迟；推送失败不影响可靠性（边车仍经 `GET /outbox` 保底拉取），边车按 `event_id` 对两路事件去重。
+        Kizuna 边车的推送端点为本地接口 `POST /local/v1/outbox/push`；边车只用推送唤醒拉取，事件一律按发件箱游标顺序处理，因此站点可以并发推送。
         请求同样必须携带共享密钥 `Authorization: Bearer <shared-secret>`。
       requestBody:
         required: true
