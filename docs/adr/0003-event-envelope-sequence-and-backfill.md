@@ -25,11 +25,11 @@
 ### 序号分配与幂等
 
 - 持有方在单事务内完成 `(room, sender, txn_id)` 去重检查与 `seq = last_seq + 1` 分配；事务回滚不得消耗序号。
-- 重复提交同一 `(sender_domain, txn_id)` 返回已定序的原始事件，不得分配新序号。
+- 重复提交同一 `(room, sender, txn_id)` 返回已定序的原始事件，不得分配新序号。
 
 ### 投递、缺口检测与补发
 
-- **实时批量投递**：持有方通过 `POST /_kizuna/v1/events/deliver` 按单房 `seq` 升序推送事件批次。
+- **实时批量投递**：持有方通过 `POST /_kizuna/v1/events/deliver` 按单房 `seq` 升序推送房间事件；用户级生命周期事件（`room=""`、`seq=0`，如 `kizuna.user.profile` / `kizuna.user.deleted`）由来源方直接投递给有共同房间的白名单对端并按 `id` 幂等去重，不进入房间补发序列。
 - **缺口检测**：镜像方按房间维护 `last_contiguous_seq`。收到 `seq == last_contiguous_seq + 1` 直接落盘推进；收到 `seq <= last_contiguous_seq` 按 `id` 幂等忽略；收到 `seq > last_contiguous_seq + 1` 立即触发补发。
 - **按序号补发**：镜像方在缺口检测或宕机重启后调用 `GET /_kizuna/v1/rooms/{room}/backfill?after=<last_contiguous_seq>&limit=<n>` 分页追平，直至返回 `has_more: false`。
 - **瞬态通道隔离**：`typing` 与 `presence` 经 `POST /_kizuna/v1/ephemeral` 传输，不分配 `seq`、不落库、不重试、不补发。
