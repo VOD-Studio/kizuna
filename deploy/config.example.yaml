@@ -1,0 +1,39 @@
+# Kizuna 边车配置示例。复制为 /etc/kizuna/config.yaml 后按注释修改。
+server:
+  # 本服务器的联邦域名：出现在所有用户、房间、事件与密钥 ID 中，上线后不可更改。
+  domain: site-a.example
+  # 对端访问本边车的外部 origin（不带路径）。反向代理不得改写请求路径与查询串，否则签名校验失败。
+  public_url: https://site-a.example
+  # 服务器间协议监听地址，由反向代理转发。
+  listen: 0.0.0.0:8448
+  # 本地接口（推送、控制、健康检查）。容器部署时监听私有网络地址，严禁对公网暴露。
+  local_listen: 0.0.0.0:8449
+
+site:
+  # 站点适配接口基址。
+  adapter_url: http://site-backend:8080/adapter/v1
+  # 共享密钥文件（至少 32 个字符）；也可不配置此项，改用环境变量 KIZUNA_ADAPTER_SECRET。
+  secret_file: /run/secrets/kizuna-adapter
+
+storage:
+  path: /var/lib/kizuna/kizuna.db
+  snapshot:
+    # 定时一致性快照；留空关闭。生产环境建议另行把该目录同步到异地。
+    dir: /var/lib/kizuna/snapshots
+    interval: 6h
+    keep: 8
+
+keys:
+  # 由 `kizuna keys init` 生成，权限必须为 0600。
+  file: /var/lib/kizuna/keys.json
+
+# 对端白名单：不在名单中的服务器一律拒绝，也不会向其发起任何请求。
+peers:
+  - domain: site-b.example
+    endpoint: https://site-b.example
+    # 仅限对端尚无证书的联调期（ADR-0006）；上线前删除。
+    # allow_insecure_http: true
+
+log:
+  level: info
+  format: json

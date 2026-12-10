@@ -23,9 +23,11 @@ git commit --allow-empty -m "chore: 发布 0.2.0" -m "Release-As: 0.2.0"
 2. 想发版时，确认这个 PR 的 `CI OK` 通过后合并它。没合并之前，新的提交会继续累积进同一个 PR。
 3. 合并后，流水线会自动完成以下步骤：
    - 创建 tag 与草稿 Release；
-   - 构建 linux/darwin × amd64/arm64 二进制、生成 SBOM，并对 checksums 签名；
-   - 推送多架构镜像 `ghcr.io/vod-studio/kizuna:x.y.z`，同时更新浮动标签 `x.y` 与 `latest`，并对镜像签名；
-   - 下载产物重新校验签名与镜像版本，全部通过才把草稿公开。
+   - 在受 `main` 分支保护的 `release` Environment 中构建 linux/darwin × amd64/arm64 二进制、生成 SBOM，并对 checksums 签名；
+   - 推送多架构镜像 `ghcr.io/vod-studio/kizuna:x.y.z`，同时更新浮动标签 `x.y` 与 `latest`，并对镜像 digest 签名；
+   - 下载全部 Release 产物严格校验签名与校验和，核对各镜像标签指向同一 digest 后在双架构运行 `version` 与 `conformance --refsite` 冒烟测试，全部通过才把草稿公开。
+
+> **首次发版提示**：GHCR 新创建的容器包 `ghcr.io/vod-studio/kizuna` 默认可见性为私有。首个版本发布后，请在组织 Packages 设置中将其改为 Public 并确认关联本仓库，外部部署才能匿名拉取。
 
 ## 失败重试
 

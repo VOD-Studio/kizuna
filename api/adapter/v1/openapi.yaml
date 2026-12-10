@@ -65,6 +65,7 @@ paths:
       summary: 长轮询拉取发件箱出站事件（必选）
       description: |
         按游标顺序返回 `after` 之后的出站事件，游标必须严格单调递增。
+        站点须为以下本地变更写入发件箱：联邦房间内本地用户发送的消息（带 `txn_id`）、开启或退出联邦（`kizuna.room.federated` / `kizuna.room.unfederate`）、受理远端邀请（`kizuna.room.invite`）、联邦房间内本地用户的加入与离开（`kizuna.member.join` / `kizuna.member.leave`）。
         当无新事件且 `wait > 0` 时，服务端应挂起等待至有新事件产生或超时（最长 30 秒），超时返回空列表与原 `next_cursor`。
       parameters:
         - name: after
@@ -463,7 +464,7 @@ paths:
         - name: federation_user_id
           in: path
           required: true
-          description: 目标成员的联邦地址（`name@domain`）。
+          description: 目标成员的联邦地址（`name@domain`）。目标为本站本地用户时，地址为 `<local_user_id>@<本站域名>`（见 ADR-0007），站点须解析到该本地用户而非创建影子用户。
           schema:
             type: string
             minLength: 3
@@ -768,6 +769,7 @@ webhooks:
       summary: 站点主动向本机边车推送发件箱事件（可选低延迟路径）
       description: |
         站点可在写入发件箱后额外调用本机边车的推送端点降低延迟；推送失败不影响可靠性（边车仍经 `GET /outbox` 保底拉取），边车按 `event_id` 对两路事件去重。
+        Kizuna 边车的推送端点为本地接口 `POST /local/v1/outbox/push`；边车只用推送唤醒拉取，事件一律按发件箱游标顺序处理，因此站点可以并发推送。
         请求同样必须携带共享密钥 `Authorization: Bearer <shared-secret>`。
       requestBody:
         required: true
@@ -987,7 +989,22 @@ components:
         payload:
           type: object
           additionalProperties: true
-          description: 事件类型对应的结构化负载对象。
+          description: |
+            事件类型对应的结构化负载对象：
+            - `kizuna.message.text`：`TextMessageContent`
+            - `kizuna.room.federated`：`RoomFederatedPayload`
+            - `kizuna.room.unfederate`：`RoomUnfederatedPayload`
+            - `kizuna.room.invite`：`RoomInvitePayload`
+            - `kizuna.member.join`、`kizuna.member.leave`：`MemberChangePayload`
+            - 其他消息类事件：与服务器间协议中同类型事件的 `content` 相同
+          anyOf:
+            - $ref: "#/components/schemas/TextMessageContent"
+            - $ref: "#/components/schemas/RoomFederatedPayload"
+            - $ref: "#/components/schemas/RoomUnfederatedPayload"
+            - $ref: "#/components/schemas/RoomInvitePayload"
+            - $ref: "#/components/schemas/MemberChangePayload"
+            - type: object
+              additionalProperties: true
         fallback_text:
           type: string
           description: 必填回退纯文本摘要。
@@ -1684,3 +1701,69 @@ components:
         txn_id:
           type: string
           description: 本次发起的事务幂等键。
+
+    TextMessageContent:
+      type: object
+      description: "`kizuna.message.text` 的负载；发件箱 payload、代写请求 content 与消息记录 content 使用同一结构。"
+      required:
+        - body
+      properties:
+        body:
+          type: string
+          minLength: 1
+          description: 消息纯文本，非空。
+
+    RoomFederatedPayload:
+      type: object
+      description: "`kizuna.room.federated` 发件箱事件的 payload。"
+      required:
+        - federation_room_id
+        - role
+        - owner_domain
+      properties:
+        federation_room_id:
+          type: string
+          description: 房间绑定的联邦房间 ID（`<ulid>@<owner_domain>`）。
+        role:
+          $ref: "#/components/schemas/FederationRole"
+        owner_domain:
+          type: string
+          description: 持有方服务器域名。
+
+    RoomUnfederatedPayload:
+      type: object
+      description: "`kizuna.room.unfederate` 发件箱事件的 payload。"
+      required:
+        - federation_room_id
+      properties:
+        federation_room_id:
+          type: string
+          description: 退出联邦的房间所绑定的联邦房间 ID。
+
+    RoomInvitePayload:
+      type: object
+      description: "`kizuna.room.invite` 发件箱事件的 payload，由站点受理邀请时在同一事务内写入。"
+      required:
+        - invitation_id
+        - target_federation_id
+      properties:
+        invitation_id:
+          type: string
+          description: 站点分配的邀请记录 ID，与 `InvitationRecord.invitation_id` 一致。
+        target_federation_id:
+          type: string
+          description: 被邀请用户的联邦地址（`name@domain`）。
+
+    MemberChangePayload:
+      type: object
+      description: |
+        `kizuna.member.join` 与 `kizuna.member.leave` 发件箱事件的 payload，描述联邦房间内本地用户的成员变更。
+        操作者由 `actor_local_user_id` 给出：加入时操作者与目标相同表示自行加入，不同表示把另一位本地用户拉入群（按邀请处理）；v1 的离开只允许操作者等于目标。
+      required:
+        - target_local_user_id
+      properties:
+        target_local_user_id:
+          type: string
+          description: 发生变更的本地用户 ID，不得为影子用户。
+        role:
+          $ref: "#/components/schemas/MemberRole"

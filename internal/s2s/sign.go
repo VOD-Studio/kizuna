@@ -1,0 +1,186 @@
+package s2s
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/VOD-Studio/kizuna/internal/fedid"
+	"github.com/VOD-Studio/kizuna/internal/httpsig"
+	"github.com/VOD-Studio/kizuna/internal/keys"
+	"github.com/VOD-Studio/kizuna/internal/protocol"
+	"github.com/VOD-Studio/kizuna/internal/store"
+)
+
+// 签名策略参数（ADR-0002）。
+const (
+	signatureLabel    = "sig1"
+	signatureLifetime = 300 * time.Second
+	clockSkew         = 300 * time.Second
+	nonceRetention    = 600 * time.Second
+	minNonceLen       = 22 // 16 字节的 base64url 编码长度
+	maxNonceLen       = 128
+)
+
+// requiredComponents 是每个服务器间请求必须签名的组件。
+var requiredComponents = []string{"@method", "@target-uri", "content-digest"}
+
+// Signer 为出站请求添加 Content-Digest 与 RFC 9421 签名。
+type Signer struct {
+	domain string
+	keys   *keys.Manager
+	now    func() time.Time
+}
+
+// NewSigner 创建签名器。
+func NewSigner(domain string, km *keys.Manager, now func() time.Time) *Signer {
+	return &Signer{domain: domain, keys: km, now: now}
+}
+
+// Sign 为 req 签名；body 是请求体（GET 为 nil，仍发送空串摘要）。
+func (s *Signer) Sign(req *http.Request, body []byte) error {
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return err
+	}
+	kid, priv := s.keys.Signer()
+	created := s.now().Unix()
+	req.Header.Set(httpsig.HeaderContentDigest, httpsig.ContentDigest(body))
+	params := []httpsig.Param{
+		{Name: "created", Value: created},
+		{Name: "expires", Value: created + int64(signatureLifetime/time.Second)},
+		{Name: "nonce", Value: base64.RawURLEncoding.EncodeToString(nonce[:])},
+		{Name: "keyid", Value: fedid.KeyID(s.domain, kid)},
+		{Name: "alg", Value: keys.AlgEd25519},
+	}
+	input, sig, err := httpsig.Sign(httpsig.Message{Method: req.Method, TargetURI: req.URL, Header: req.Header},
+		signatureLabel, requiredComponents, params, priv)
+	if err != nil {
+		return err
+	}
+	req.Header.Set(httpsig.HeaderSignatureInput, input)
+	req.Header.Set(httpsig.HeaderSignature, sig)
+	return nil
+}
+
+// KeySource 查找对端公钥。
+type KeySource interface {
+	Key(ctx context.Context, domain, kid string) ([]byte, error)
+}
+
+// keyCacheSource 把 KeyCache 适配为 KeySource。
+type keyCacheSource struct{ c *KeyCache }
+
+func (k keyCacheSource) Key(ctx context.Context, domain, kid string) ([]byte, error) {
+	return k.c.Key(ctx, domain, kid)
+}
+
+// Verifier 按 ADR-0002 的顺序校验入站请求：白名单 → 时间窗 → 摘要 → 公钥 → 签名 → nonce。
+type Verifier struct {
+	publicOrigin *url.URL
+	peers        *Peers
+	keys         KeySource
+	store        store.Store
+	now          func() time.Time
+}
+
+// NewVerifier 创建验签器；publicOrigin 是本服务器对外 origin，用于还原 @target-uri。
+func NewVerifier(publicOrigin *url.URL, peers *Peers, kc *KeyCache, st store.Store, now func() time.Time) *Verifier {
+	return &Verifier{publicOrigin: publicOrigin, peers: peers, keys: keyCacheSource{kc}, store: st, now: now}
+}
+
+// Verify 校验请求并返回已认证的来源服务器域名。
+func (v *Verifier) Verify(r *http.Request, body []byte) (string, *protocol.Error) {
+	sigInput, sigValue, digest := r.Header.Get(httpsig.HeaderSignatureInput), r.Header.Get(httpsig.HeaderSignature), r.Header.Get(httpsig.HeaderContentDigest)
+	if sigInput == "" || sigValue == "" || digest == "" {
+		return "", protocol.Errorf(http.StatusUnauthorized, protocol.CodeSignatureMissing, false, "Signature-Input, Signature and Content-Digest are required")
+	}
+	sigs, err := httpsig.Parse(sigInput, sigValue)
+	if err != nil || len(sigs) != 1 {
+		return "", protocol.Errorf(http.StatusUnauthorized, protocol.CodeSignatureInvalid, false, "exactly one well-formed signature is required")
+	}
+	sig := sigs[0]
+
+	keyID, _ := sig.String("keyid")
+	domain, kid, err := fedid.ParseKeyID(keyID)
+	if err != nil {
+		return "", protocol.Errorf(http.StatusUnauthorized, protocol.CodeSignatureInvalid, false, "invalid keyid")
+	}
+	// 先白名单后验签：白名单外的域名不会触发任何对外公钥抓取。
+	if !v.peers.Allowed(domain) {
+		return "", protocol.Errorf(http.StatusForbidden, protocol.CodePeerNotAllowed, false, "server %s is not allowed", domain)
+	}
+
+	alg, _ := sig.String("alg")
+	created, hasCreated := sig.Int("created")
+	expires, hasExpires := sig.Int("expires")
+	nonce, _ := sig.String("nonce")
+	if alg != keys.AlgEd25519 || !hasCreated || !hasExpires || len(nonce) < minNonceLen || len(nonce) > maxNonceLen || !base64URL(nonce) {
+		return "", protocol.Errorf(http.StatusUnauthorized, protocol.CodeSignatureInvalid, false, "alg, created, expires and nonce are required")
+	}
+	for _, c := range requiredComponents {
+		if !slices.Contains(sig.Components, c) {
+			return "", protocol.Errorf(http.StatusUnauthorized, protocol.CodeSignatureInvalid, false, "component %s must be signed", c)
+		}
+	}
+	if expires <= created || expires-created > int64(signatureLifetime/time.Second) {
+		return "", protocol.Errorf(http.StatusUnauthorized, protocol.CodeSignatureInvalid, false, "signature lifetime must be within 300s")
+	}
+	now := v.now()
+	if delta := now.Unix() - created; delta > int64(clockSkew/time.Second) || -delta > int64(clockSkew/time.Second) || now.Unix() > expires {
+		return "", protocol.Errorf(http.StatusUnauthorized, protocol.CodeSignatureExpired, true, "signature outside the allowed time window")
+	}
+
+	if err := httpsig.VerifyContentDigest(digest, body); err != nil {
+		return "", protocol.Errorf(http.StatusUnauthorized, protocol.CodeSignatureInvalid, false, "content digest mismatch")
+	}
+	pub, err := v.keys.Key(r.Context(), domain, kid)
+	if err != nil {
+		// 未知 kid 与 well-known 暂时不可达都按可重试处理：对端刷新密钥或恢复后即可通过。
+		return "", protocol.Errorf(http.StatusUnauthorized, protocol.CodeKeyNotFound, true, "key %s of %s is not available", kid, domain)
+	}
+	target, err := url.Parse(v.publicOrigin.String() + requestURI(r))
+	if err != nil {
+		return "", protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "invalid request uri")
+	}
+	if err := httpsig.VerifyEd25519(httpsig.Message{Method: r.Method, TargetURI: target, Header: r.Header}, sig, ed25519.PublicKey(pub)); err != nil {
+		return "", protocol.Errorf(http.StatusUnauthorized, protocol.CodeSignatureInvalid, false, "signature verification failed")
+	}
+
+	ctx := r.Context()
+	var fresh bool
+	if err := v.store.Update(ctx, func(tx store.Tx) error {
+		var err error
+		fresh, err = tx.InsertNonce(ctx, domain, nonce, now.Add(nonceRetention))
+		return err
+	}); err != nil {
+		return "", protocol.Internal()
+	}
+	if !fresh {
+		return "", protocol.Errorf(http.StatusUnauthorized, protocol.CodeReplayDetected, false, "nonce already used")
+	}
+	return domain, nil
+}
+
+func requestURI(r *http.Request) string {
+	if r.RequestURI != "" && strings.HasPrefix(r.RequestURI, "/") {
+		return r.RequestURI
+	}
+	return r.URL.RequestURI()
+}
+
+func base64URL(s string) bool {
+	for i := range len(s) {
+		c := s[i]
+		if (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' && c != '_' {
+			return false
+		}
+	}
+	return true
+}

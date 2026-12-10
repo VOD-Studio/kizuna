@@ -205,6 +205,18 @@ func (c *Client) ListRoomMessages(ctx context.Context, roomID, federationID stri
 	return doJSON[adapterv1.MessageListResponse](ctx, c, http.MethodGet, path, nil, http.StatusOK)
 }
 
+// ListRoomMessagesPage 按游标分页列出房间内已持久化的联邦消息映射（供映射重建验收）。
+func (c *Client) ListRoomMessagesPage(ctx context.Context, roomID, after string, limit int) (adapterv1.MessageListResponse, RawResponse, error) {
+	path := paginatePath("/rooms/"+url.PathEscape(roomID)+"/messages", after, limit)
+	return doJSON[adapterv1.MessageListResponse](ctx, c, http.MethodGet, path, nil, http.StatusOK)
+}
+
+// ApplyMemberChange 以持有方广播的成员事件代写房间成员变更（按 event_federation_id 幂等）。
+func (c *Client) ApplyMemberChange(ctx context.Context, roomID, federationUserID string, req adapterv1.MemberChangeRequest) (adapterv1.RoomMember, RawResponse, error) {
+	path := "/rooms/" + url.PathEscape(roomID) + "/members/" + url.PathEscape(federationUserID)
+	return doJSON[adapterv1.RoomMember](ctx, c, http.MethodPut, path, req, http.StatusOK)
+}
+
 // EditRoomMessage 代写编辑指定联邦消息（按 edit_federation_id 幂等）。
 func (c *Client) EditRoomMessage(ctx context.Context, roomID, federationID string, req adapterv1.EditMessageRequest) (adapterv1.MessageRecord, RawResponse, error) {
 	path := "/rooms/" + url.PathEscape(roomID) + "/messages/" + url.PathEscape(federationID)

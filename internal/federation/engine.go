@@ -1,0 +1,304 @@
+// Package federation 是边车的联邦引擎：消费站点发件箱、持有方定序、镜像方提交、投递与补发、
+// 按序应用到本地站点，以及服务器间协议端点的业务处理。
+//
+// 可靠性模型：一切进入本服务器的事件都先在同一个 SQLite 事务里落库并推进游标，再由后台工作者
+// 异步执行网络操作（投递、提交、补发、写入站点）。网络失败只会推迟、不会丢失；所有写入都按事件 ID 幂等。
+package federation
+
+import (
+	"context"
+	"log/slog"
+	"math/rand/v2"
+	"slices"
+	"sync"
+	"time"
+
+	adapterv1 "github.com/VOD-Studio/kizuna/adapter/v1"
+	"github.com/VOD-Studio/kizuna/internal/protocol"
+	"github.com/VOD-Studio/kizuna/internal/store"
+)
+
+// Site 是引擎依赖的站点适配接口子集（由 site.Client 实现）。
+type Site interface {
+	Capabilities(ctx context.Context) (adapterv1.CapabilitiesResponse, error)
+	PollOutbox(ctx context.Context, after string, limit int, wait time.Duration) (adapterv1.OutboxResponse, error)
+	UpsertShadowUser(ctx context.Context, req adapterv1.UpsertShadowUserRequest) (adapterv1.ShadowUser, error)
+	ListShadowUsers(ctx context.Context, after string, limit int) (adapterv1.ShadowUserListResponse, error)
+	UpsertMirrorRoom(ctx context.Context, req adapterv1.UpsertMirrorRoomRequest) (adapterv1.MirrorRoom, error)
+	WriteMessage(ctx context.Context, localRoomID string, req adapterv1.WriteMessageRequest) (adapterv1.MessageRecord, error)
+	AckMessage(ctx context.Context, localRoomID string, req adapterv1.AckMessageRequest) (adapterv1.MessageRecord, error)
+	ListRoomMessages(ctx context.Context, localRoomID, after string, limit int) (adapterv1.MessageListResponse, error)
+	ApplyMemberChange(ctx context.Context, localRoomID, target string, req adapterv1.MemberChangeRequest) (adapterv1.RoomMember, error)
+	GetLocalUser(ctx context.Context, localUserID string) (adapterv1.LocalUser, error)
+	ListFederatedRooms(ctx context.Context, after string, limit int) (adapterv1.RoomListResponse, error)
+	GetRoom(ctx context.Context, localRoomID string) (adapterv1.Room, error)
+	ListRoomMembers(ctx context.Context, localRoomID string) (adapterv1.RoomMemberListResponse, error)
+	EnableFederation(ctx context.Context, localRoomID string, req adapterv1.EnableFederationRequest) (adapterv1.Room, error)
+}
+
+// Remote 是引擎依赖的服务器间客户端（由 s2s.Client 实现）；返回的错误应为 *protocol.Error。
+type Remote interface {
+	Submit(ctx context.Context, owner, room string, ev protocol.Event) (protocol.Event, error)
+	Deliver(ctx context.Context, peer string, events []protocol.Event) (protocol.DeliverResponse, error)
+	Backfill(ctx context.Context, owner, room string, after int64, limit int) (protocol.BackfillResponse, error)
+	Profile(ctx context.Context, user string) (protocol.Profile, error)
+}
+
+// Options 配置联邦引擎。
+type Options struct {
+	// Domain 是本服务器的联邦域名。
+	Domain string
+	// Peers 是白名单对端域名；每个对端有独立的投递、提交与补发工作者。
+	Peers  []string
+	Store  store.Store
+	Site   Site
+	Remote Remote
+	Log    *slog.Logger
+	// Now 返回当前时间，测试可注入。
+	Now func() time.Time
+	// OutboxWait 是发件箱长轮询等待时间。
+	OutboxWait time.Duration
+	// RetryBase 与 RetryMax 是指数退避的初始与最大间隔。
+	RetryBase time.Duration
+	RetryMax  time.Duration
+}
+
+// Engine 是联邦引擎。
+type Engine struct {
+	domain string
+	peers  []string
+	store  store.Store
+	site   Site
+	remote Remote
+	log    *slog.Logger
+	now    func() time.Time
+	wait   time.Duration
+	base   time.Duration
+	max    time.Duration
+
+	applyWake    chan struct{}
+	refreshWake  chan struct{}
+	deliverWake  map[string]chan struct{}
+	submitWake   map[string]chan struct{}
+	backfillWake map[string]chan struct{}
+
+	waker outboxWaker
+
+	capsMu    sync.RWMutex
+	siteCaps  []string
+	siteKnown bool
+	// siteErr 记录站点适配接口最近一次能力查询的结果，供健康检查使用。
+	siteErr error
+}
+
+// New 创建引擎；调用 Run 启动后台工作者。
+func New(o Options) *Engine {
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	e := &Engine{
+		domain: o.Domain, peers: slices.Clone(o.Peers), store: o.Store, site: o.Site, remote: o.Remote,
+		log: o.Log, now: func() time.Time { return o.Now().UTC() }, wait: o.OutboxWait, base: o.RetryBase, max: o.RetryMax,
+		applyWake: make(chan struct{}, 1), refreshWake: make(chan struct{}, 1),
+		deliverWake: map[string]chan struct{}{}, submitWake: map[string]chan struct{}{}, backfillWake: map[string]chan struct{}{},
+	}
+	for _, p := range e.peers {
+		e.deliverWake[p] = make(chan struct{}, 1)
+		e.submitWake[p] = make(chan struct{}, 1)
+		e.backfillWake[p] = make(chan struct{}, 1)
+	}
+	return e
+}
+
+// Domain 返回本服务器域名。
+func (e *Engine) Domain() string { return e.domain }
+
+// Run 启动全部后台工作者，阻塞到 ctx 取消。
+func (e *Engine) Run(ctx context.Context) error {
+	e.refreshCapabilities(ctx)
+	if err := e.startup(ctx); err != nil {
+		return err
+	}
+	var wg sync.WaitGroup
+	start := func(name string, fn func(context.Context)) {
+		wg.Go(func() {
+			defer e.log.Debug("worker stopped", "worker", name)
+			fn(ctx)
+		})
+	}
+	start("outbox", e.runOutbox)
+	start("apply", func(ctx context.Context) { e.loop(ctx, e.applyWake, e.applyStep) })
+	start("profiles", func(ctx context.Context) { e.loop(ctx, e.refreshWake, e.refreshProfilesStep) })
+	start("capabilities", e.runCapabilityRefresh)
+	start("maintenance", e.runMaintenance)
+	for _, p := range e.peers {
+		start("deliver:"+p, func(ctx context.Context) {
+			e.loop(ctx, e.deliverWake[p], func(ctx context.Context) bool { return e.deliverStep(ctx, p) })
+		})
+		start("submit:"+p, func(ctx context.Context) {
+			e.loop(ctx, e.submitWake[p], func(ctx context.Context) bool { return e.submitStep(ctx, p) })
+		})
+		start("backfill:"+p, func(ctx context.Context) {
+			e.loop(ctx, e.backfillWake[p], func(ctx context.Context) bool { return e.backfillStep(ctx, p) })
+		})
+	}
+	<-ctx.Done()
+	wg.Wait()
+	return nil
+}
+
+// startup 在工作者启动前执行：必要时从站点重建映射，并标记所有镜像房间需要追平。
+func (e *Engine) startup(ctx context.Context) error {
+	var rooms int
+	if err := e.store.View(ctx, func(tx store.Tx) error {
+		var err error
+		rooms, _, _, err = tx.CountMappings(ctx)
+		return err
+	}); err != nil {
+		return err
+	}
+	if rooms == 0 {
+		if _, err := e.RebuildMappings(ctx); err != nil {
+			// 站点暂时不可达时不阻止启动：映射会在首次需要时按房间状态重新建立。
+			e.log.Warn("mapping rebuild at startup failed", "error", err)
+		}
+	}
+	now := e.now()
+	return e.store.Update(ctx, func(tx store.Tx) error {
+		all, err := tx.ListRooms(ctx)
+		if err != nil {
+			return err
+		}
+		for _, r := range all {
+			if r.Role == store.RoleMirror && r.State == store.RoomActive && !r.BackfillNeeded {
+				r.BackfillNeeded, r.BackfillAttempts, r.BackfillNextAt, r.UpdatedAt = true, 0, time.Time{}, now
+				if err := tx.UpdateRoom(ctx, r); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
+// loop 反复执行 step：有进展时立即继续，否则等待唤醒或轮询间隔（用于拾取到期的退避任务）。
+func (e *Engine) loop(ctx context.Context, wake <-chan struct{}, step func(context.Context) bool) {
+	tick := min(e.base, time.Second)
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-wake:
+		case <-timer.C:
+		}
+		for ctx.Err() == nil {
+			if !step(ctx) {
+				break
+			}
+		}
+		timer.Reset(tick)
+	}
+}
+
+func notify(ch chan struct{}) {
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+func (e *Engine) wakeApply()            { notify(e.applyWake) }
+func (e *Engine) wakeDeliver(p string)  { notify(e.deliverWake[p]) }
+func (e *Engine) wakeSubmit(p string)   { notify(e.submitWake[p]) }
+func (e *Engine) wakeBackfill(p string) { notify(e.backfillWake[p]) }
+
+// backoff 返回第 attempts 次失败后的等待时间：指数增长、上限 RetryMax、±20% 抖动。
+func (e *Engine) backoff(attempts int) time.Duration {
+	d := e.base
+	for i := 1; i < attempts && d < e.max; i++ {
+		d *= 2
+	}
+	d = min(d, e.max)
+	jitter := time.Duration(float64(d) * (rand.Float64()*0.4 - 0.2)) //nolint:gosec // 抖动不需要密码学随机数。
+	return d + jitter
+}
+
+// refreshCapabilities 查询站点能力；失败时保留上次结果。
+func (e *Engine) refreshCapabilities(ctx context.Context) {
+	caps, err := e.site.Capabilities(ctx)
+	e.capsMu.Lock()
+	defer e.capsMu.Unlock()
+	e.siteErr = err
+	if err != nil {
+		e.log.Warn("site capabilities unavailable", "error", err)
+		return
+	}
+	e.siteCaps, e.siteKnown = caps.Capabilities, true
+}
+
+func (e *Engine) runCapabilityRefresh(ctx context.Context) {
+	t := time.NewTicker(5 * time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			e.refreshCapabilities(ctx)
+		}
+	}
+}
+
+// Capabilities 返回本服务器对外声明的能力：本版本已实现且站点也支持的能力。
+func (e *Engine) Capabilities() []string {
+	e.capsMu.RLock()
+	defer e.capsMu.RUnlock()
+	out := []string{}
+	for _, c := range protocol.Implemented {
+		if slices.Contains(e.siteCaps, c) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (e *Engine) capable(capability string) bool {
+	return slices.Contains(e.Capabilities(), capability)
+}
+
+// SiteStatus 返回站点适配接口最近一次能力查询的错误（nil 表示正常）。
+func (e *Engine) SiteStatus() error {
+	e.capsMu.RLock()
+	defer e.capsMu.RUnlock()
+	return e.siteErr
+}
+
+func (e *Engine) runMaintenance(ctx context.Context) {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			now := e.now()
+			if err := e.store.Update(ctx, func(tx store.Tx) error {
+				_, err := tx.PurgeNonces(ctx, now)
+				return err
+			}); err != nil {
+				e.log.Warn("nonce purge failed", "error", err)
+			}
+		}
+	}
+}
+
+// deadLetter 记录一条死信；调用方负责在同一事务内推进游标。
+func deadLetter(ctx context.Context, tx store.Tx, now time.Time, dl store.DeadLetter) error {
+	dl.CreatedAt = now
+	return tx.AddDeadLetter(ctx, dl)
+}

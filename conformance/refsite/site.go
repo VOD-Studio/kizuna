@@ -251,7 +251,7 @@ func (s *Site) LocalSendMessage(roomID, actorLocalUserID, txnID, body string) (a
 	}
 
 	now := time.Now().UTC()
-	payload, _ := json.Marshal(map[string]string{"body": body})
+	payload, _ := json.Marshal(adapterv1.TextMessageContent{Body: body})
 	msgID := s.allocID("local-msg")
 	rec := &adapterv1.MessageRecord{
 		LocalMessageID:    msgID,
@@ -280,6 +280,132 @@ func (s *Site) LocalSendMessage(roomID, actorLocalUserID, txnID, body string) (a
 		})
 	}
 	return *rec, nil
+}
+
+// AddLocalUser 新增一个可登录的普通本地用户（隐私开关全部开启）；用户已存在时返回错误。
+func (s *Site) AddLocalUser(localUserID, displayName string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if _, exists := s.users[localUserID]; exists {
+		return errors.New("user already exists")
+	}
+	s.users[localUserID] = &localUserState{
+		user: adapterv1.LocalUser{
+			LocalUserID: localUserID,
+			DisplayName: displayName,
+			CanLogin:    true,
+			Privacy: adapterv1.UserPrivacySettings{
+				AllowFederatedDM:  true,
+				ShareReadReceipts: true,
+				SharePresence:     true,
+			},
+		},
+		updatedAt: time.Now().UTC(),
+	}
+	return nil
+}
+
+// CreateLocalRoom 新建一个未开启联邦的本地群房间，并以 ownerLocalUserID 作为房主成员。
+func (s *Site) CreateLocalRoom(roomID, name, ownerLocalUserID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	owner, ok := s.users[ownerLocalUserID]
+	if !ok || owner.user.IsShadow {
+		return errors.New("owner must be an existing local user")
+	}
+	if _, exists := s.rooms[roomID]; exists {
+		return errors.New("room already exists")
+	}
+	rs := newRoomState(adapterv1.Room{
+		LocalRoomID: roomID,
+		Name:        name,
+		Kind:        adapterv1.RoomKindGroup,
+		Role:        adapterv1.FederationRoleNone,
+	}, time.Now().UTC())
+	rs.members[ownerLocalUserID] = &adapterv1.RoomMember{
+		LocalUserID: ownerLocalUserID,
+		Role:        adapterv1.MemberRoleOwner,
+		Active:      true,
+	}
+	s.rooms[roomID] = rs
+	s.roomOrder = append(s.roomOrder, roomID)
+	return nil
+}
+
+// LocalJoinRoom 模拟本地用户加入房间：actor 等于 target 表示自行加入，不同表示把另一位本地用户拉入群。
+// 房间已开启联邦时，在同一临界区内写入 kizuna.member.join 发件箱事件。
+func (s *Site) LocalJoinRoom(roomID, actorLocalUserID, targetLocalUserID string, role adapterv1.MemberRole) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, id := range []string{actorLocalUserID, targetLocalUserID} {
+		u, ok := s.users[id]
+		if !ok || u.user.IsShadow {
+			return errors.New("actor and target must be existing local users")
+		}
+	}
+	rs, ok := s.rooms[roomID]
+	if !ok {
+		return errors.New("room not found")
+	}
+	if rs.room.ReadOnly {
+		return errors.New("room is read-only archive")
+	}
+	if role == "" {
+		role = adapterv1.MemberRoleMember
+	}
+	if m, exists := rs.members[targetLocalUserID]; exists && m.Active {
+		return nil
+	}
+	rs.members[targetLocalUserID] = &adapterv1.RoomMember{
+		LocalUserID: targetLocalUserID,
+		Role:        role,
+		Active:      true,
+	}
+	if rs.room.Federated {
+		payload, _ := json.Marshal(adapterv1.MemberChangePayload{TargetLocalUserID: targetLocalUserID, Role: role})
+		s.appendOutboxLocked(context.Background(), adapterv1.OutboxEvent{
+			EventType:        adapterv1.EventMemberJoin,
+			LocalRoomID:      roomID,
+			FederationRoomID: rs.room.FederationRoomID,
+			ActorLocalUserID: actorLocalUserID,
+			OccurredAt:       time.Now().UTC(),
+			Payload:          payload,
+			FallbackText:     targetLocalUserID + " 加入了群聊",
+		})
+	}
+	return nil
+}
+
+// LocalLeaveRoom 模拟本地用户自行离开房间；房间已开启联邦时写入 kizuna.member.leave 发件箱事件。
+func (s *Site) LocalLeaveRoom(roomID, localUserID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rs, ok := s.rooms[roomID]
+	if !ok {
+		return errors.New("room not found")
+	}
+	m, exists := rs.members[localUserID]
+	if !exists || !m.Active || m.IsShadow {
+		return errors.New("user is not an active local member")
+	}
+	m.Active = false
+	if rs.room.Federated {
+		payload, _ := json.Marshal(adapterv1.MemberChangePayload{TargetLocalUserID: localUserID})
+		s.appendOutboxLocked(context.Background(), adapterv1.OutboxEvent{
+			EventType:        adapterv1.EventMemberLeave,
+			LocalRoomID:      roomID,
+			FederationRoomID: rs.room.FederationRoomID,
+			ActorLocalUserID: localUserID,
+			OccurredAt:       time.Now().UTC(),
+			Payload:          payload,
+			FallbackText:     localUserID + " 离开了群聊",
+		})
+	}
+	return nil
 }
 
 func (s *Site) allocID(prefix string) string {

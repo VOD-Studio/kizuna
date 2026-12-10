@@ -1,0 +1,262 @@
+// Package protocol 定义服务器间协议 v1 的线上数据结构、错误码与事件类型注册表（docs/protocol/v1.md）。
+package protocol
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	adapterv1 "github.com/VOD-Studio/kizuna/adapter/v1"
+	"github.com/VOD-Studio/kizuna/internal/fedid"
+)
+
+// 协议路径与版本。
+const (
+	Version       = "v1"
+	PathPrefix    = "/_kizuna/v1"
+	WellKnownPath = "/.well-known/kizuna"
+)
+
+// 投递与补发的数量上限。
+const (
+	MaxDeliverBatch      = 100
+	DefaultBackfillLimit = 100
+	MaxBackfillLimit     = 500
+)
+
+// Event 是持久化联邦事件的统一信封（ADR-0003）。
+type Event struct {
+	// ID 是 `<ulid>@<origin_domain>`，全链路幂等键。
+	ID string `json:"id"`
+	// Type 是命名空间事件类型。
+	Type string `json:"type"`
+	// Room 是联邦房间 ID；用户级事件为空串。
+	Room string `json:"room"`
+	// Sender 是发起用户的联邦地址。
+	Sender string `json:"sender"`
+	// OriginTS 是事件产生时的 UTC 毫秒时间戳。
+	OriginTS int64 `json:"origin_ts"`
+	// Seq 由持有方分配；镜像方提交时为 0。
+	Seq int64 `json:"seq,omitempty"`
+	// TxnID 是发送方站点的事务幂等键。
+	TxnID string `json:"txn_id,omitempty"`
+	// Content 是随类型变化的 JSON 对象。
+	Content json.RawMessage `json:"content"`
+	// FallbackText 是必填纯文本摘要。
+	FallbackText string `json:"fallback_text"`
+}
+
+// Origin 返回事件来源服务器域名（取自事件 ID）。
+func (e Event) Origin() string { return fedid.Domain(e.ID) }
+
+// Marshal 序列化事件信封；内容字段已是合法 JSON，不会失败。
+func (e Event) Marshal() []byte {
+	raw, err := json.Marshal(e)
+	if err != nil {
+		panic(fmt.Sprintf("protocol: marshal event: %v", err))
+	}
+	return raw
+}
+
+// ValidateEnvelope 校验信封的格式约束；roomEvent 为 true 时要求 room 非空。
+func ValidateEnvelope(e Event, roomEvent bool) *Error {
+	if _, _, err := fedid.ParseULIDRef(e.ID); err != nil {
+		return Errorf(http.StatusBadRequest, CodeInvalidRequest, false, "invalid event id %q", e.ID)
+	}
+	if !ValidType(e.Type) {
+		return Errorf(http.StatusBadRequest, CodeInvalidRequest, false, "invalid event type %q", e.Type)
+	}
+	if roomEvent || e.Room != "" {
+		if _, _, err := fedid.ParseULIDRef(e.Room); err != nil {
+			return Errorf(http.StatusBadRequest, CodeInvalidRequest, false, "invalid room id %q", e.Room)
+		}
+	}
+	if _, _, err := fedid.ParseUser(e.Sender); err != nil {
+		return Errorf(http.StatusBadRequest, CodeInvalidRequest, false, "invalid sender %q", e.Sender)
+	}
+	if e.OriginTS <= 0 || e.Seq < 0 || len(e.TxnID) > 128 {
+		return Errorf(http.StatusBadRequest, CodeInvalidRequest, false, "invalid origin_ts, seq or txn_id")
+	}
+	if c := bytes.TrimSpace(e.Content); len(c) == 0 || c[0] != '{' || !json.Valid(c) {
+		return Errorf(http.StatusBadRequest, CodeInvalidRequest, false, "content must be a JSON object")
+	}
+	if strings.TrimSpace(e.FallbackText) == "" {
+		return Errorf(http.StatusBadRequest, CodeMissingFallbackText, false, "fallback_text is required")
+	}
+	return nil
+}
+
+// ValidType 判断事件类型是否为合法命名空间：`kizuna.*` 或 `x.<reverse-domain>.*`，仅含 [a-z0-9._-]。
+func ValidType(t string) bool {
+	if len(t) == 0 || len(t) > 128 {
+		return false
+	}
+	for i := range len(t) {
+		c := t[i]
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '.' && c != '_' && c != '-' {
+			return false
+		}
+	}
+	parts := strings.Split(t, ".")
+	for _, p := range parts {
+		if p == "" {
+			return false
+		}
+	}
+	switch parts[0] {
+	case "kizuna":
+		return len(parts) >= 3
+	case "x":
+		return len(parts) >= 4
+	default:
+		return false
+	}
+}
+
+// TextContent 是 kizuna.message.text 的内容。
+type TextContent struct {
+	Body    string `json:"body"`
+	ReplyTo string `json:"reply_to,omitempty"`
+}
+
+// RoomInfo 是邀请事件携带的房间元信息。
+type RoomInfo struct {
+	Name string `json:"name"`
+	Kind string `json:"kind"`
+}
+
+// MemberEntry 是成员快照中的一项。
+type MemberEntry struct {
+	User string `json:"user"`
+	Role string `json:"role"`
+}
+
+// InviteContent 是 kizuna.room.invite 的内容（ADR-0007）。
+type InviteContent struct {
+	Target  string        `json:"target"`
+	Role    string        `json:"role"`
+	Room    RoomInfo      `json:"room"`
+	Members []MemberEntry `json:"members"`
+}
+
+// MemberContent 是 kizuna.member.join 与 kizuna.member.leave 的内容。
+type MemberContent struct {
+	Target string `json:"target"`
+	Role   string `json:"role,omitempty"`
+}
+
+// WellKnown 是 GET /.well-known/kizuna 的响应。
+type WellKnown struct {
+	Server           string            `json:"server"`
+	ProtocolVersions []string          `json:"protocol_versions"`
+	Endpoints        map[string]string `json:"endpoints"`
+	Capabilities     []string          `json:"capabilities"`
+	Keys             []WellKnownKey    `json:"keys"`
+}
+
+// WellKnownKey 是 well-known 中发布的一把公钥。
+type WellKnownKey struct {
+	KID       string    `json:"kid"`
+	Alg       string    `json:"alg"`
+	PublicKey string    `json:"public_key"`
+	Status    string    `json:"status"`
+	NotBefore time.Time `json:"not_before"`
+	ExpiresAt time.Time `json:"expires_at,omitzero"`
+}
+
+// SubmitResponse 是 submit 端点的响应。
+type SubmitResponse struct {
+	Event Event `json:"event"`
+}
+
+// DeliverRequest 是 deliver 端点的请求体。
+type DeliverRequest struct {
+	Events []Event `json:"events"`
+}
+
+// Rejection 是 deliver 响应中被拒绝的单个事件。
+type Rejection struct {
+	ID      string `json:"id"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// DeliverResponse 是 deliver 端点的响应。
+type DeliverResponse struct {
+	Accepted []string    `json:"accepted"`
+	Rejected []Rejection `json:"rejected"`
+}
+
+// BackfillResponse 是 backfill 端点的响应。
+type BackfillResponse struct {
+	Events  []Event `json:"events"`
+	HasMore bool    `json:"has_more"`
+}
+
+// Profile 是用户公开资料。
+type Profile struct {
+	FederationID  string    `json:"federation_id"`
+	DisplayName   string    `json:"display_name"`
+	AvatarMediaID string    `json:"avatar_media_id,omitempty"`
+	Bio           string    `json:"bio,omitempty"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+// Class 是事件类型的处理类别。
+type Class int
+
+// 事件处理类别。
+const (
+	// ClassMessage 是用户可见的消息类事件：未启用对应能力时以 fallback_text 降级写入。
+	ClassMessage Class = iota + 1
+	// ClassMembership 是改变房间成员状态的事件。
+	ClassMembership
+	// ClassControl 是对已有内容的控制命令（编辑、撤回、反应、已读等）：未启用能力时不执行。
+	ClassControl
+	// ClassUser 是不属于任何房间的用户级事件。
+	ClassUser
+)
+
+// TypeInfo 描述一个已知事件类型。
+type TypeInfo struct {
+	// Capability 是处理该事件所需的能力。
+	Capability string
+	// Class 是处理类别。
+	Class Class
+}
+
+var knownTypes = map[string]TypeInfo{
+	adapterv1.EventMessageText:     {adapterv1.CapabilityCoreText, ClassMessage},
+	adapterv1.EventMessageMedia:    {adapterv1.CapabilityCoreMedia, ClassMessage},
+	adapterv1.EventMessageEdit:     {adapterv1.CapabilityCoreEdit, ClassControl},
+	adapterv1.EventMessageRedact:   {adapterv1.CapabilityCoreRedact, ClassControl},
+	adapterv1.EventRoomInvite:      {adapterv1.CapabilityCoreText, ClassMembership},
+	adapterv1.EventMemberJoin:      {adapterv1.CapabilityCoreText, ClassMembership},
+	adapterv1.EventMemberLeave:     {adapterv1.CapabilityCoreText, ClassMembership},
+	adapterv1.EventMemberKick:      {adapterv1.CapabilityCoreGovernance, ClassMembership},
+	adapterv1.EventMemberMute:      {adapterv1.CapabilityCoreGovernance, ClassMembership},
+	adapterv1.EventMemberRole:      {adapterv1.CapabilityCoreGovernance, ClassMembership},
+	adapterv1.EventRoomUnfederated: {adapterv1.CapabilityCoreGovernance, ClassControl},
+	adapterv1.EventDMOpen:          {adapterv1.CapabilityCoreDM, ClassControl},
+	adapterv1.EventReadAdvance:     {adapterv1.CapabilityCoreRead, ClassControl},
+	adapterv1.EventUserProfile:     {adapterv1.CapabilityCoreText, ClassUser},
+	adapterv1.EventUserDeleted:     {adapterv1.CapabilityCoreGovernance, ClassUser},
+	adapterv1.EventExtReactionSet:  {adapterv1.CapabilityExtReaction, ClassControl},
+	adapterv1.EventExtSticker:      {adapterv1.CapabilityExtSticker, ClassMessage},
+	adapterv1.EventExtPat:          {adapterv1.CapabilityExtPat, ClassMessage},
+	adapterv1.EventExtPollCreate:   {adapterv1.CapabilityExtPoll, ClassMessage},
+	adapterv1.EventExtPollVote:     {adapterv1.CapabilityExtPoll, ClassControl},
+	adapterv1.EventExtPollClose:    {adapterv1.CapabilityExtPoll, ClassControl},
+}
+
+// Lookup 返回已知事件类型的信息；未知类型（含自定义扩展）返回 false。
+func Lookup(eventType string) (TypeInfo, bool) {
+	info, ok := knownTypes[eventType]
+	return info, ok
+}
+
+// Implemented 是本版本边车已实现的能力；对外声明的能力是它与站点能力的交集。
+var Implemented = []string{adapterv1.CapabilityCoreText}

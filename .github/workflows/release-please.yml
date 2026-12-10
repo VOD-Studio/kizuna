@@ -37,20 +37,26 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
-      # GITHUB_TOKEN 推送的提交不会触发 pull_request 事件，release PR 的 CI 要手动派发，
-      # 否则 `CI OK` 永远不会出现，release PR 无法合并。
+      # GITHUB_TOKEN 创建的 PR 触发的 pull_request run 会停在 action_required，
+      # 这里直接从 release-please 输出取分支名派发 CI，避免 gh pr list --label 的索引延迟漏触发。
       - name: 为 release PR 派发 CI
         if: steps.release.outputs.prs_created == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          PR_JSON: ${{ steps.release.outputs.pr }}
         run: |
           set -euo pipefail
-          branch=$(gh pr list --state open --base main --label "autorelease: pending" \
-            --json headRefName --jq '.[0].headRefName // empty')
+          branch=$(jq -r '.headBranchName // empty' <<<"$PR_JSON")
           if [ -z "$branch" ]; then
-            echo "::warning::没有找到待合并的 release PR"
-            exit 0
+            pr_num=$(jq -r '.number // empty' <<<"$PR_JSON")
+            if [ -n "$pr_num" ]; then
+              branch=$(gh pr view "$pr_num" --json headRefName --jq '.headRefName // empty')
+            fi
+          fi
+          if [ -z "$branch" ]; then
+            echo "::error::无法解析 release PR 分支名（pr=${PR_JSON}）"
+            exit 1
           fi
           gh workflow run ci.yml --ref "$branch"
           echo "已为 ${branch} 派发 CI"

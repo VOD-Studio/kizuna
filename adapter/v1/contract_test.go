@@ -258,6 +258,11 @@ func TestGoTypesMatchOpenAPISchemas(t *testing.T) {
 		"InviteRemoteUserRequest":    reflect.TypeFor[adapterv1.InviteRemoteUserRequest](),
 		"InvitationRecord":           reflect.TypeFor[adapterv1.InvitationRecord](),
 		"OpenDirectMessageRequest":   reflect.TypeFor[adapterv1.OpenDirectMessageRequest](),
+		"TextMessageContent":         reflect.TypeFor[adapterv1.TextMessageContent](),
+		"RoomFederatedPayload":       reflect.TypeFor[adapterv1.RoomFederatedPayload](),
+		"RoomUnfederatedPayload":     reflect.TypeFor[adapterv1.RoomUnfederatedPayload](),
+		"RoomInvitePayload":          reflect.TypeFor[adapterv1.RoomInvitePayload](),
+		"MemberChangePayload":        reflect.TypeFor[adapterv1.MemberChangePayload](),
 	}
 
 	// 1. 确保 OpenAPI 中不存在未在 Go 类型包中映射的 schema。

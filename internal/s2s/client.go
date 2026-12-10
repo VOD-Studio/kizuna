@@ -1,0 +1,123 @@
+package s2s
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+
+	"github.com/VOD-Studio/kizuna/internal/fedid"
+	"github.com/VOD-Studio/kizuna/internal/protocol"
+)
+
+// maxResponseBytes 限制读取对端响应体的大小，防止恶意对端耗尽内存。
+const maxResponseBytes = 16 << 20
+
+// Client 发送签名的服务器间请求。返回的错误恒为 *protocol.Error。
+type Client struct {
+	peers  *Peers
+	signer *Signer
+	http   *http.Client
+}
+
+// NewClient 创建服务器间客户端。
+func NewClient(peers *Peers, signer *Signer, httpClient *http.Client) *Client {
+	return &Client{peers: peers, signer: signer, http: httpClient}
+}
+
+// Submit 把镜像方事件提交给持有方定序，返回定序后的事件。
+func (c *Client) Submit(ctx context.Context, owner, room string, ev protocol.Event) (protocol.Event, error) {
+	var resp protocol.SubmitResponse
+	err := c.do(ctx, owner, http.MethodPost, "/rooms/"+url.PathEscape(room)+"/submit", nil, ev, &resp)
+	return resp.Event, err
+}
+
+// Deliver 向参与方批量投递事件。
+func (c *Client) Deliver(ctx context.Context, peer string, events []protocol.Event) (protocol.DeliverResponse, error) {
+	var resp protocol.DeliverResponse
+	err := c.do(ctx, peer, http.MethodPost, "/events/deliver", nil, protocol.DeliverRequest{Events: events}, &resp)
+	return resp, err
+}
+
+// Backfill 向持有方补发 after 之后的事件。
+func (c *Client) Backfill(ctx context.Context, owner, room string, after int64, limit int) (protocol.BackfillResponse, error) {
+	q := url.Values{}
+	q.Set("after", strconv.FormatInt(after, 10))
+	q.Set("limit", strconv.Itoa(limit))
+	var resp protocol.BackfillResponse
+	err := c.do(ctx, owner, http.MethodGet, "/rooms/"+url.PathEscape(room)+"/backfill", q, nil, &resp)
+	return resp, err
+}
+
+// Profile 拉取远端用户的公开资料。
+func (c *Client) Profile(ctx context.Context, user string) (protocol.Profile, error) {
+	var resp protocol.Profile
+	err := c.do(ctx, fedid.Domain(user), http.MethodGet, "/users/"+url.PathEscape(user)+"/profile", nil, nil, &resp)
+	return resp, err
+}
+
+func (c *Client) do(ctx context.Context, domain, method, path string, query url.Values, in, out any) error {
+	peer, ok := c.peers.Get(domain)
+	if !ok {
+		return protocol.Errorf(0, protocol.CodePeerNotAllowed, false, "server %q is not an allowed peer", domain)
+	}
+	target := peer.Endpoint.String() + protocol.PathPrefix + path
+	if len(query) > 0 {
+		target += "?" + query.Encode()
+	}
+	var body []byte
+	if in != nil {
+		var err error
+		if body, err = json.Marshal(in); err != nil {
+			return protocol.Errorf(0, protocol.CodeInvalidRequest, false, "encode request: %v", err)
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(body))
+	if err != nil {
+		return protocol.Errorf(0, protocol.CodeInvalidRequest, false, "build request: %v", err)
+	}
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Accept", "application/json")
+	if err := c.signer.Sign(req, body); err != nil {
+		return protocol.Errorf(0, protocol.CodeInternalError, true, "sign request: %v", err)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		if errors.Is(err, errRedirect) {
+			return protocol.Errorf(0, protocol.CodeNetwork, true, "%s %s: peer answered with a redirect", method, domain)
+		}
+		return protocol.Errorf(0, protocol.CodeNetwork, true, "%s %s%s: %v", method, domain, path, err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if err != nil {
+		return protocol.Errorf(resp.StatusCode, protocol.CodeNetwork, true, "read response: %v", err)
+	}
+	if len(raw) > maxResponseBytes {
+		return protocol.Errorf(resp.StatusCode, protocol.CodePayloadTooLarge, false, "response exceeds %d bytes", maxResponseBytes)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return protocol.DecodeError(resp.StatusCode, raw)
+	}
+	if out != nil {
+		if err := json.Unmarshal(raw, out); err != nil {
+			return protocol.Errorf(resp.StatusCode, protocol.CodeNetwork, true, "decode response from %s: %v", domain, err)
+		}
+	}
+	return nil
+}
+
+// AsError 把任意错误转换为协议错误；非协议错误按可重试的网络错误处理。
+func AsError(err error) *protocol.Error {
+	var pe *protocol.Error
+	if errors.As(err, &pe) {
+		return pe
+	}
+	return protocol.Errorf(0, protocol.CodeNetwork, true, "%v", err)
+}

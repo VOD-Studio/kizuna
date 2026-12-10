@@ -476,3 +476,43 @@ type OpenDirectMessageRequest struct {
 	// TxnID 是本次发起的事务幂等键；必填，由调用方提供。
 	TxnID string `json:"txn_id"`
 }
+
+// TextMessageContent 是 kizuna.message.text 的负载：发件箱 payload、WriteMessageRequest.content
+// 与 MessageRecord.content 使用同一结构。
+type TextMessageContent struct {
+	// Body 是消息纯文本；必填且非空，由发送方生成。
+	Body string `json:"body"`
+}
+
+// RoomFederatedPayload 是 kizuna.room.federated 发件箱事件的 payload。
+type RoomFederatedPayload struct {
+	// FederationRoomID 是房间绑定的联邦房间 ID（<ulid>@<owner_domain>）；必填，取自开启联邦时边车提供的值。
+	FederationRoomID string `json:"federation_room_id"`
+	// Role 是本站在该房间中的联邦角色（owner 或 mirror）；必填。
+	Role FederationRole `json:"role"`
+	// OwnerDomain 是持有方服务器域名；必填。
+	OwnerDomain string `json:"owner_domain"`
+}
+
+// RoomUnfederatedPayload 是 kizuna.room.unfederate 发件箱事件的 payload。
+type RoomUnfederatedPayload struct {
+	// FederationRoomID 是退出联邦的房间所绑定的联邦房间 ID；必填。
+	FederationRoomID string `json:"federation_room_id"`
+}
+
+// RoomInvitePayload 是 kizuna.room.invite 发件箱事件的 payload，由站点受理邀请时写入。
+type RoomInvitePayload struct {
+	// InvitationID 是站点分配的邀请记录 ID；必填，与 InvitationRecord.InvitationID 一致。
+	InvitationID string `json:"invitation_id"`
+	// TargetFederationID 是被邀请用户的联邦地址（name@domain）；必填。
+	TargetFederationID string `json:"target_federation_id"`
+}
+
+// MemberChangePayload 是 kizuna.member.join 与 kizuna.member.leave 发件箱事件的 payload，
+// 描述联邦房间内本地用户的成员变更；操作者由 OutboxEvent.ActorLocalUserID 给出。
+type MemberChangePayload struct {
+	// TargetLocalUserID 是发生变更的本地用户 ID；必填，不得为影子用户。
+	TargetLocalUserID string `json:"target_local_user_id"`
+	// Role 是加入时的目标角色；可选，缺省为 member，仅 kizuna.member.join 使用。
+	Role MemberRole `json:"role,omitempty"`
+}

@@ -1,0 +1,151 @@
+package s2s
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"strconv"
+
+	"github.com/VOD-Studio/kizuna/internal/protocol"
+)
+
+// 请求体上限：投递批次可能携带邀请事件的成员快照，单独放宽。
+const (
+	maxSubmitBody  = 1 << 20
+	maxDeliverBody = 8 << 20
+)
+
+// Handler 是服务器间协议的业务处理接口，由联邦引擎实现。origin 是已通过验签的来源服务器域名。
+type Handler interface {
+	Submit(ctx context.Context, origin, room string, ev protocol.Event) (protocol.Event, *protocol.Error)
+	Deliver(ctx context.Context, origin string, events []protocol.Event) protocol.DeliverResponse
+	Backfill(ctx context.Context, origin, room string, after int64, limit int) (protocol.BackfillResponse, *protocol.Error)
+	Profile(ctx context.Context, origin, user string) (protocol.Profile, *protocol.Error)
+}
+
+// Server 挂载服务器间协议的全部端点。
+type Server struct {
+	verifier  *Verifier
+	handler   Handler
+	wellKnown func() protocol.WellKnown
+	log       *slog.Logger
+}
+
+// NewServer 创建服务端。
+func NewServer(v *Verifier, h Handler, wellKnown func() protocol.WellKnown, log *slog.Logger) *Server {
+	return &Server{verifier: v, handler: h, wellKnown: wellKnown, log: log}
+}
+
+// Routes 返回挂载全部端点的 http.Handler。
+func (s *Server) Routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+protocol.WellKnownPath, s.handleWellKnown)
+	mux.HandleFunc("POST "+protocol.PathPrefix+"/rooms/{room}/submit", s.signed(maxSubmitBody, s.handleSubmit))
+	mux.HandleFunc("POST "+protocol.PathPrefix+"/events/deliver", s.signed(maxDeliverBody, s.handleDeliver))
+	mux.HandleFunc("GET "+protocol.PathPrefix+"/rooms/{room}/backfill", s.signed(0, s.handleBackfill))
+	mux.HandleFunc("GET "+protocol.PathPrefix+"/users/{user}/profile", s.signed(0, s.handleProfile))
+	mux.HandleFunc(protocol.PathPrefix+"/", func(w http.ResponseWriter, _ *http.Request) {
+		protocol.WriteError(w, protocol.Errorf(http.StatusNotFound, protocol.CodeInvalidRequest, false, "endpoint not supported by this server version"))
+	})
+	return mux
+}
+
+func (s *Server) handleWellKnown(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	protocol.WriteJSON(w, http.StatusOK, s.wellKnown())
+}
+
+type signedHandler func(w http.ResponseWriter, r *http.Request, origin string, body []byte)
+
+func (s *Server) signed(maxBody int64, next signedHandler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		limit := maxBody
+		if limit == 0 {
+			limit = 64 << 10
+		}
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+		if err != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				protocol.WriteError(w, protocol.Errorf(http.StatusRequestEntityTooLarge, protocol.CodePayloadTooLarge, false, "request body exceeds %d bytes", limit))
+				return
+			}
+			protocol.WriteError(w, protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "read body: %v", err))
+			return
+		}
+		origin, perr := s.verifier.Verify(r, body)
+		if perr != nil {
+			s.log.Warn("rejected server-to-server request", "path", r.URL.Path, "code", perr.Code, "reason", perr.Message)
+			protocol.WriteError(w, perr)
+			return
+		}
+		next(w, r, origin, body)
+	}
+}
+
+func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request, origin string, body []byte) {
+	var ev protocol.Event
+	if err := json.Unmarshal(body, &ev); err != nil {
+		protocol.WriteError(w, protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "invalid event: %v", err))
+		return
+	}
+	out, perr := s.handler.Submit(r.Context(), origin, r.PathValue("room"), ev)
+	if perr != nil {
+		protocol.WriteError(w, perr)
+		return
+	}
+	protocol.WriteJSON(w, http.StatusOK, protocol.SubmitResponse{Event: out})
+}
+
+func (s *Server) handleDeliver(w http.ResponseWriter, r *http.Request, origin string, body []byte) {
+	var req protocol.DeliverRequest
+	if err := json.Unmarshal(body, &req); err != nil || len(req.Events) == 0 || len(req.Events) > protocol.MaxDeliverBatch {
+		protocol.WriteError(w, protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "events must contain 1-%d items", protocol.MaxDeliverBatch))
+		return
+	}
+	resp := s.handler.Deliver(r.Context(), origin, req.Events)
+	if resp.Accepted == nil {
+		resp.Accepted = []string{}
+	}
+	if resp.Rejected == nil {
+		resp.Rejected = []protocol.Rejection{}
+	}
+	protocol.WriteJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleBackfill(w http.ResponseWriter, r *http.Request, origin string, _ []byte) {
+	q := r.URL.Query()
+	after, err := strconv.ParseInt(q.Get("after"), 10, 64)
+	if err != nil || after < 0 {
+		protocol.WriteError(w, protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "after must be a non-negative integer"))
+		return
+	}
+	limit := protocol.DefaultBackfillLimit
+	if raw := q.Get("limit"); raw != "" {
+		if limit, err = strconv.Atoi(raw); err != nil || limit < 1 || limit > protocol.MaxBackfillLimit {
+			protocol.WriteError(w, protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "limit must be 1-%d", protocol.MaxBackfillLimit))
+			return
+		}
+	}
+	resp, perr := s.handler.Backfill(r.Context(), origin, r.PathValue("room"), after, limit)
+	if perr != nil {
+		protocol.WriteError(w, perr)
+		return
+	}
+	if resp.Events == nil {
+		resp.Events = []protocol.Event{}
+	}
+	protocol.WriteJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleProfile(w http.ResponseWriter, r *http.Request, origin string, _ []byte) {
+	resp, perr := s.handler.Profile(r.Context(), origin, r.PathValue("user"))
+	if perr != nil {
+		protocol.WriteError(w, perr)
+		return
+	}
+	protocol.WriteJSON(w, http.StatusOK, resp)
+}

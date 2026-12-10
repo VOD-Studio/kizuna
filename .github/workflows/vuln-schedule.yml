@@ -1,0 +1,44 @@
+name: Vulnerability Schedule
+
+# 每周定时在 main 上运行依赖漏洞扫描，及早发现新公布的 Go 依赖漏洞；
+# 独立于 ci.yml，避免定时任务白跑完整编译、多架构镜像与 lint。
+on:
+  schedule:
+    - cron: "0 2 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  vuln:
+    name: Vulnerability scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - id: setup
+        uses: ./.github/actions/setup
+        with:
+          check-latest: "true"
+          build-cache-scope: vuln
+      - id: govulncheck-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/bin/govulncheck
+          key: govulncheck-${{ runner.os }}-${{ runner.arch }}-${{ env.GOVULNCHECK_VERSION }}-${{ steps.setup.outputs.go-version }}
+      - name: 安装 govulncheck（独立缓存，不污染项目模块缓存）
+        if: steps.govulncheck-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin"
+          GOBIN="$HOME/.local/bin" GOMODCACHE=/tmp/tool-modcache GOCACHE=/tmp/tool-gocache \
+            go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
+      - name: 运行漏洞扫描
+        run: PATH="$HOME/.local/bin:$PATH" make vuln

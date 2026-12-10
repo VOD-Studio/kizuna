@@ -6,4 +6,10 @@ ARG TARGETPLATFORM
 
 COPY $TARGETPLATFORM/kizuna /usr/local/bin/kizuna
 
+# 8448：服务器间协议（经 HTTPS 反向代理对外）；8449：本地接口（仅限站点所在的私有网络）。
+EXPOSE 8448 8449
+# 数据库、快照与密钥集；镜像以 nonroot（uid 65532）运行，挂载卷需对其可写。
+VOLUME ["/var/lib/kizuna"]
+
 ENTRYPOINT ["/usr/local/bin/kizuna"]
+CMD ["serve", "--config", "/etc/kizuna/config.yaml"]

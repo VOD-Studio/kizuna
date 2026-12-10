@@ -49,7 +49,14 @@ dockers_v2:
     labels:
       org.opencontainers.image.title: "{{ .ProjectName }}"
       org.opencontainers.image.description: 站点间聊天联邦边车
-      org.opencontainers.image.source: "{{ .GitURL }}"
+      org.opencontainers.image.source: https://github.com/VOD-Studio/kizuna
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.licenses: MIT
+    annotations:
+      org.opencontainers.image.title: "{{ .ProjectName }}"
+      org.opencontainers.image.description: 站点间聊天联邦边车
+      org.opencontainers.image.source: https://github.com/VOD-Studio/kizuna
       org.opencontainers.image.revision: "{{ .FullCommit }}"
       org.opencontainers.image.version: "{{ .Version }}"
       org.opencontainers.image.licenses: MIT

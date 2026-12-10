@@ -1,0 +1,185 @@
+package app
+
+import (
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+
+	adapterv1 "github.com/VOD-Studio/kizuna/adapter/v1"
+	"github.com/VOD-Studio/kizuna/internal/federation"
+	"github.com/VOD-Studio/kizuna/internal/site"
+)
+
+// 本地接口路径；只在内网监听，与适配接口共用同一共享密钥。
+const (
+	PathPush       = "/local/v1/outbox/push"
+	PathFederate   = "/local/v1/rooms/{local_room_id}/federate"
+	PathRebuild    = "/local/v1/mappings/rebuild"
+	PathStatus     = "/local/v1/status"
+	PathSnapshot   = "/local/v1/snapshot"
+	PathHealth     = "/healthz"
+	PathReadiness  = "/readyz"
+	maxPushEvents  = 200
+	maxLocalBodyMB = 4
+)
+
+// FederateRequest 是开启联邦的请求体。
+type FederateRequest struct {
+	// ActorLocalUserID 是发起操作的本地用户 ID，不得为影子用户。
+	ActorLocalUserID string `json:"actor_local_user_id"`
+}
+
+// Status 是本地状态端点的响应。
+type Status struct {
+	Domain       string           `json:"domain"`
+	Capabilities []string         `json:"capabilities"`
+	Warnings     []string         `json:"warnings"`
+	Stats        federation.Stats `json:"stats"`
+	DeadLetters  []DeadLetter     `json:"recent_dead_letters"`
+}
+
+// DeadLetter 是状态中展示的死信摘要（不含原始事件体）。
+type DeadLetter struct {
+	Kind    string `json:"kind"`
+	RoomID  string `json:"room_id,omitempty"`
+	EventID string `json:"event_id,omitempty"`
+	Peer    string `json:"peer,omitempty"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	At      string `json:"at"`
+}
+
+func (a *App) localRoutes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+PathHealth, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	mux.HandleFunc("GET "+PathReadiness, a.handleReady)
+	mux.HandleFunc("POST "+PathPush, a.auth(a.handlePush))
+	mux.HandleFunc("POST "+PathFederate, a.auth(a.handleFederate))
+	mux.HandleFunc("POST "+PathRebuild, a.auth(a.handleRebuild))
+	mux.HandleFunc("POST "+PathSnapshot, a.auth(a.handleSnapshot))
+	mux.HandleFunc("GET "+PathStatus, a.auth(a.handleStatus))
+	return mux
+}
+
+func (a *App) auth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		token, ok := strings.CutPrefix(r.Header.Get(adapterv1.HeaderAuthorization), adapterv1.AuthSchemeBearer)
+		if !ok || subtle.ConstantTimeCompare([]byte(token), []byte(a.cfg.Site.Secret)) != 1 {
+			writeError(w, http.StatusUnauthorized, adapterv1.ErrorCodeUnauthorized, "invalid shared secret", false)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxLocalBodyMB<<20)
+		next(w, r)
+	}
+}
+
+func (a *App) handlePush(w http.ResponseWriter, r *http.Request) {
+	var req adapterv1.PushEventsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Events) == 0 || len(req.Events) > maxPushEvents {
+		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, "events must contain 1-200 items", false)
+		return
+	}
+	// 推送只唤醒拉取：事件一律按发件箱游标顺序处理并按 event_id 去重，避免并发推送打乱因果顺序。
+	a.engine.WakeOutbox()
+	accepted := make([]string, 0, len(req.Events))
+	for _, ev := range req.Events {
+		accepted = append(accepted, ev.EventID)
+	}
+	writeJSON(w, http.StatusAccepted, adapterv1.PushEventsResponse{AcceptedIDs: accepted})
+}
+
+func (a *App) handleFederate(w http.ResponseWriter, r *http.Request) {
+	var req FederateRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ActorLocalUserID == "" {
+		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, "actor_local_user_id is required", false)
+		return
+	}
+	room, err := a.engine.FederateRoom(r.Context(), r.PathValue("local_room_id"), req.ActorLocalUserID)
+	if err != nil {
+		var se *site.Error
+		switch {
+		case errors.As(err, &se) && se.Status >= 400 && se.Status < 500:
+			writeError(w, se.Status, se.Code, se.Message, false)
+		case errors.Is(err, federation.ErrAlreadyMirror):
+			writeError(w, http.StatusConflict, adapterv1.ErrorCodeConflict, err.Error(), false)
+		default:
+			writeError(w, http.StatusBadGateway, adapterv1.ErrorCodeInternalError, err.Error(), true)
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, room)
+}
+
+func (a *App) handleRebuild(w http.ResponseWriter, r *http.Request) {
+	report, err := a.engine.RebuildMappings(r.Context())
+	if err != nil {
+		writeError(w, http.StatusBadGateway, adapterv1.ErrorCodeInternalError, err.Error(), true)
+		return
+	}
+	writeJSON(w, http.StatusOK, report)
+}
+
+func (a *App) handleSnapshot(w http.ResponseWriter, r *http.Request) {
+	if err := a.Snapshot(r.Context()); err != nil {
+		writeError(w, http.StatusInternalServerError, adapterv1.ErrorCodeInternalError, err.Error(), false)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (a *App) warnings() []string {
+	out := []string{}
+	if insecure := a.cfg.InsecurePeers(); len(insecure) > 0 {
+		out = append(out, "plain HTTP allowed for peers: "+strings.Join(insecure, ", "))
+	}
+	if err := a.engine.SiteStatus(); err != nil {
+		out = append(out, "site adapter unavailable: "+err.Error())
+	}
+	return out
+}
+
+func (a *App) handleStatus(w http.ResponseWriter, r *http.Request) {
+	stats, err := a.engine.Stats(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, adapterv1.ErrorCodeInternalError, err.Error(), true)
+		return
+	}
+	dls, err := a.engine.DeadLetters(r.Context(), 20)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, adapterv1.ErrorCodeInternalError, err.Error(), true)
+		return
+	}
+	st := Status{Domain: a.cfg.Server.Domain, Capabilities: a.engine.Capabilities(), Warnings: a.warnings(), Stats: stats, DeadLetters: []DeadLetter{}}
+	for _, d := range dls {
+		st.DeadLetters = append(st.DeadLetters, DeadLetter{Kind: d.Kind, RoomID: d.RoomID, EventID: d.EventID, Peer: d.Peer, Code: d.Code, Message: d.Message, At: d.CreatedAt.Format("2006-01-02T15:04:05Z07:00")})
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (a *App) handleReady(w http.ResponseWriter, r *http.Request) {
+	status := http.StatusOK
+	body := map[string]any{"status": "ready", "warnings": a.warnings()}
+	if _, err := a.engine.Stats(r.Context()); err != nil {
+		status, body["status"] = http.StatusServiceUnavailable, "storage unavailable"
+	} else if a.engine.SiteStatus() != nil {
+		status, body["status"] = http.StatusServiceUnavailable, "site adapter unavailable"
+	}
+	writeJSON(w, status, body)
+}
+
+func writeJSON(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+func writeError(w http.ResponseWriter, status int, code adapterv1.ErrorCode, msg string, retryable bool) {
+	if code == "" {
+		code = adapterv1.ErrorCodeInternalError
+	}
+	writeJSON(w, status, adapterv1.ErrorResponse{Error: adapterv1.ErrorDetail{Code: code, Message: msg, Retryable: retryable}})
+}

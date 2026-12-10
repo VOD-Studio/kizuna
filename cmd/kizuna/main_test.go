@@ -103,3 +103,37 @@ func TestRunConformanceRequiresTargetOrRefSite(t *testing.T) {
 		t.Fatalf("stderr = %q, want --target hint", errOut.String())
 	}
 }
+
+func TestKeysLifecycleCLI(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "keys.json")
+	runOK := func(args ...string) string {
+		t.Helper()
+		var out, errOut bytes.Buffer
+		if code := run(args, &out, &errOut); code != 0 {
+			t.Fatalf("run(%v) exit = %d, stderr = %q", args, code, errOut.String())
+		}
+		return out.String()
+	}
+	runOK("keys", "init", "--file", path)
+	var out, errOut bytes.Buffer
+	if code := run([]string{"keys", "init", "--file", path}, &out, &errOut); code != 1 {
+		t.Fatalf("second init exit = %d, want 1", code)
+	}
+	prepared := runOK("keys", "prepare", "--file", path)
+	fields := strings.Fields(strings.SplitN(prepared, "\n", 2)[0])
+	newKID := fields[len(fields)-1]
+	listed := runOK("keys", "list", "--file", path)
+	if strings.Count(listed, "\n") != 2 || !strings.Contains(listed, newKID+" ") || !strings.Contains(listed, "verify_only") {
+		t.Fatalf("list after prepare:\n%s", listed)
+	}
+	runOK("keys", "activate", "--file", path, newKID)
+	if code := run([]string{"keys", "retire", "--file", path, newKID}, &out, &errOut); code != 1 {
+		t.Fatalf("retiring the active key exit = %d, want 1", code)
+	}
+	if code := run([]string{"keys", "rotate", "--file", path}, &out, &errOut); code != 2 {
+		t.Fatalf("unknown keys subcommand exit = %d, want 2", code)
+	}
+	if code := run([]string{"room", "delete"}, &out, &errOut); code != 2 {
+		t.Fatalf("unknown room subcommand exit = %d, want 2", code)
+	}
+}
