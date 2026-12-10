@@ -417,6 +417,16 @@ type Room struct {
 	ReadOnly bool `json:"read_only"`
 }
 
+// RoomListResponse 是分页查询已绑定联邦房间映射的响应体（供边车重建持有方与镜像方映射）。
+type RoomListResponse struct {
+	// Items 是本页联邦房间记录；必填（空页为 []），由站点返回。
+	Items []Room `json:"items"`
+	// NextCursor 是下一页游标；必填，由站点返回。
+	NextCursor string `json:"next_cursor"`
+	// HasMore 指示是否存在下一页；必填，由站点返回。
+	HasMore bool `json:"has_more"`
+}
+
 // EnableFederationRequest 是为本地房间开启或更新联邦配置的请求体。
 type EnableFederationRequest struct {
 	// ActorLocalUserID 是发起操作的本地用户 ID；必填，不得为影子用户。

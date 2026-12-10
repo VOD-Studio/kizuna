@@ -253,6 +253,7 @@ func TestGoTypesMatchOpenAPISchemas(t *testing.T) {
 		"UserPrivacySettings":        reflect.TypeFor[adapterv1.UserPrivacySettings](),
 		"LocalUser":                  reflect.TypeFor[adapterv1.LocalUser](),
 		"Room":                       reflect.TypeFor[adapterv1.Room](),
+		"RoomListResponse":           reflect.TypeFor[adapterv1.RoomListResponse](),
 		"EnableFederationRequest":    reflect.TypeFor[adapterv1.EnableFederationRequest](),
 		"InviteRemoteUserRequest":    reflect.TypeFor[adapterv1.InviteRemoteUserRequest](),
 		"InvitationRecord":           reflect.TypeFor[adapterv1.InvitationRecord](),

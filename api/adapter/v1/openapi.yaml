@@ -9,7 +9,7 @@ info:
 
     ## 鉴权与网络边界
     - 适配接口仅监听内网地址（如 loopback 或私有容器网络），禁止暴露到公网。
-    - 所有请求与可选推送回调均使用共享密钥 Bearer 鉴权：`Authorization: Bearer <shared-secret>`，服务端须采用常量时间比较。
+    - 所有请求与可选推送路径均使用共享密钥 Bearer 鉴权：`Authorization: Bearer <shared-secret>`，服务端须采用常量时间比较。
     - 鉴权缺失或密钥不匹配一律返回 `401 Unauthorized`（`code: UNAUTHORIZED`）。
 
     ## 核心不变量
@@ -564,6 +564,33 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+
+  /rooms:
+    get:
+      operationId: listFederatedRooms
+      tags: [queries]
+      summary: 分页列出已开启联邦的本地房间映射（供边车重建映射表）
+      description: 返回本站已绑定 `federation_room_id` 的全部房间（含持有方与镜像方，可按 `role` 筛选），供边车丢失本地映射表后全量重建。
+      parameters:
+        - name: role
+          in: query
+          required: false
+          description: 可选，仅筛选 `owner` 或 `mirror` 角色的联邦房间。
+          schema:
+            $ref: "#/components/schemas/FederationRole"
+        - $ref: "#/components/parameters/AfterCursor"
+        - $ref: "#/components/parameters/PageLimit"
+      responses:
+        "200":
+          description: 联邦房间分页列表
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RoomListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
 
   /rooms/{room_id}:
     get:
@@ -1566,6 +1593,22 @@ components:
         read_only:
           type: boolean
           description: 退出联邦后镜像房间转为只读归档时为 `true`。
+
+    RoomListResponse:
+      type: object
+      description: 已绑定联邦 ID 的本地房间分页列表（用于边车重建房间与消息映射）。
+      required: [items, next_cursor, has_more]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Room"
+        next_cursor:
+          type: string
+          description: 下一页游标。
+        has_more:
+          type: boolean
+          description: 是否还有后续分页。
 
     EnableFederationRequest:
       type: object
