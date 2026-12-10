@@ -1,0 +1,16 @@
+name: Setup Go and tool versions
+description: >-
+  安装 go.mod 指定的 Go，并把 Makefile 里的工具版本写入 GITHUB_ENV。
+  调用前须先 actions/checkout。版本的唯一来源是 Makefile。
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+      with:
+        go-version-file: go.mod
+        check-latest: true
+        cache: true
+    - name: Load tool versions from Makefile
+      shell: bash
+      run: make -s ci-env >> "$GITHUB_ENV"
