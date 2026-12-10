@@ -192,6 +192,8 @@ func TestSubmitAuthorizationAndInvites(t *testing.T) {
 	}
 	_, perr = f.e.Submit(ctx, peerB, f.room, f.event(peerB, bob, adapterv1.EventRoomInvite, protocol.InviteContent{Target: carol}))
 	wantCode(t, "invite existing member", perr, protocol.CodePermissionDenied)
+	_, perr = f.e.Submit(ctx, peerB, f.room, f.event(peerB, bob, adapterv1.EventRoomInvite, protocol.InviteContent{Target: "zed@site-z.example"}))
+	wantCode(t, "invite a user of a server outside the allowlist", perr, protocol.CodePermissionDenied)
 
 	// bob 离开：B 是该服务器最后一个成员，窗口在离开事件处关闭。
 	leave, perr := f.e.Submit(ctx, peerB, f.room, f.event(peerB, bob, adapterv1.EventMemberLeave, protocol.MemberContent{Target: bob}))

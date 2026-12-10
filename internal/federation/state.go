@@ -95,8 +95,13 @@ func (e *Engine) completeOwnerContent(ctx context.Context, tx store.Tx, room sto
 		if err := json.Unmarshal(ev.Content, &c); err != nil {
 			return protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "invalid invite content")
 		}
-		if _, _, err := fedid.ParseUser(c.Target); err != nil {
+		_, targetDomain, err := fedid.ParseUser(c.Target)
+		if err != nil {
 			return protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "invalid invite target %q", c.Target)
+		}
+		// 只能邀请本站或白名单对端的用户：持有方不会向白名单外的服务器投递，邀请了也收不到任何消息。
+		if targetDomain != e.domain && !slices.Contains(e.peers, targetDomain) {
+			return reject(protocol.CodePermissionDenied, "server %s is not an allowed peer of the owning server", targetDomain)
 		}
 		if m, err := tx.GetMember(ctx, room.ID, c.Target); err == nil && m.Active {
 			return reject(protocol.CodePermissionDenied, "%s is already a member", c.Target)
