@@ -1,0 +1,33 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "release-type": "go",
+  "include-v-in-tag": true,
+  "include-component-in-tag": false,
+  "initial-version": "0.1.0",
+  "versioning": "always-bump-patch",
+  "draft": true,
+  "force-tag-creation": true,
+  "prerelease": false,
+  "pull-request-title-pattern": "chore(release): 发布 ${version}",
+  "pull-request-header": "合并本 PR 即发布新版本：创建 tag 与草稿 Release，构建签名后的二进制与镜像，校验通过后自动发布。",
+  "changelog-sections": [
+    { "type": "feat", "section": "新功能" },
+    { "type": "fix", "section": "问题修复" },
+    { "type": "perf", "section": "性能优化" },
+    { "type": "refactor", "section": "代码重构" },
+    { "type": "revert", "section": "回退" },
+    { "type": "deps", "section": "依赖更新" },
+    { "type": "docs", "section": "文档", "hidden": true },
+    { "type": "build", "section": "构建", "hidden": true },
+    { "type": "ci", "section": "持续集成", "hidden": true },
+    { "type": "test", "section": "测试", "hidden": true },
+    { "type": "style", "section": "代码风格", "hidden": true },
+    { "type": "chore", "section": "维护", "hidden": true }
+  ],
+  "packages": {
+    ".": {
+      "package-name": "kizuna",
+      "changelog-path": "CHANGELOG.md"
+    }
+  }
+}
