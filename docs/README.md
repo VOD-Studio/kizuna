@@ -9,6 +9,7 @@
 - [ADR-0004：版本与能力协商](adr/0004-versioning-and-capability-negotiation.md)
 - [ADR-0005：边车存储与可重建映射](adr/0005-sidecar-storage-and-rebuildable-mappings.md)
 - [ADR-0006：明文 HTTP 的例外开关](adr/0006-insecure-http-escape-hatch.md)
+- [ADR-0007：v1 成员关系、邀请与历史可见性](adr/0007-membership-invites-and-history-visibility.md)
 
 ## 协议与契约
 
