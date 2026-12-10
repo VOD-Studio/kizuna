@@ -385,6 +385,8 @@ type LocalUser struct {
 	DisplayName string `json:"display_name"`
 	// AvatarURL 是头像 URL；可选，由站点返回。
 	AvatarURL string `json:"avatar_url,omitempty"`
+	// AvatarMediaID 是站点托管的本地头像媒体 ID，供边车经媒体代理对外提供；可选，由站点返回。
+	AvatarMediaID string `json:"avatar_media_id,omitempty"`
 	// Bio 是用户简介；可选，由站点返回。
 	Bio string `json:"bio,omitempty"`
 	// IsShadow 指示该用户是否为影子用户；必填，由站点返回。
@@ -482,6 +484,8 @@ type OpenDirectMessageRequest struct {
 type TextMessageContent struct {
 	// Body 是消息纯文本；必填且非空，由发送方生成。
 	Body string `json:"body"`
+	// ReplyTo 是被引用消息的联邦 ID；可选，使用 core.reply 能力时填写。
+	ReplyTo string `json:"reply_to,omitempty"`
 }
 
 // RoomFederatedPayload 是 kizuna.room.federated 发件箱事件的 payload。
@@ -515,4 +519,208 @@ type MemberChangePayload struct {
 	TargetLocalUserID string `json:"target_local_user_id"`
 	// Role 是加入时的目标角色；可选，缺省为 member，仅 kizuna.member.join 使用。
 	Role MemberRole `json:"role,omitempty"`
+}
+
+// MediaItem 描述消息或贴纸中的单个媒体附件元数据。
+type MediaItem struct {
+	// MediaID 是媒体标识（本地站点媒体 ID 或 <id>@<origin_domain> 联邦媒体 ID）；必填，由发送方生成。
+	MediaID string `json:"media_id"`
+	// URL 是经接收方边车签名的本地媒体代理访问地址；可选，由接收方边车填充。
+	URL string `json:"url,omitempty"`
+	// MimeType 是媒体 MIME 类型（如 image/png）；必填，由发送方提供。
+	MimeType string `json:"mime_type"`
+	// Size 是媒体字节大小；必填（>= 1），由发送方提供。
+	Size int64 `json:"size"`
+	// Width 是图片像素宽度；可选，由发送方提供。
+	Width int64 `json:"width,omitempty"`
+	// Height 是图片像素高度；可选，由发送方提供。
+	Height int64 `json:"height,omitempty"`
+	// Alt 是图片替代文本说明；可选，由发送方提供。
+	Alt string `json:"alt,omitempty"`
+}
+
+// MediaMessageContent 是 kizuna.message.media 的负载。
+type MediaMessageContent struct {
+	// Items 是本条消息包含的媒体条目列表；必填且非空，由发送方提供。
+	Items []MediaItem `json:"items"`
+	// Caption 是附带文字说明；可选，由发送方提供。
+	Caption string `json:"caption,omitempty"`
+	// ReplyTo 是被引用消息的联邦 ID；可选，由发送方提供。
+	ReplyTo string `json:"reply_to,omitempty"`
+}
+
+// StickerContent 是 kizuna.ext.sticker 的负载。
+type StickerContent struct {
+	// StickerID 是贴纸在包内的标识；必填，由发送方提供。
+	StickerID string `json:"sticker_id"`
+	// PackID 是贴纸包标识；可选，由发送方提供。
+	PackID string `json:"pack_id,omitempty"`
+	// MediaID 是贴纸图片的媒体标识；必填，由发送方提供。
+	MediaID string `json:"media_id"`
+	// URL 是经接收方边车签名的本地媒体代理访问地址；可选，由接收方边车填充。
+	URL string `json:"url,omitempty"`
+	// MimeType 是贴纸图片 MIME 类型；必填，由发送方提供。
+	MimeType string `json:"mime_type"`
+	// Width 是贴纸像素宽度；可选，由发送方提供。
+	Width int64 `json:"width,omitempty"`
+	// Height 是贴纸像素高度；可选，由发送方提供。
+	Height int64 `json:"height,omitempty"`
+	// Alt 是贴纸替代描述；可选，由发送方提供。
+	Alt string `json:"alt,omitempty"`
+	// ReplyTo 是被引用消息的联邦 ID；可选，由发送方提供。
+	ReplyTo string `json:"reply_to,omitempty"`
+}
+
+// MessageEditPayload 是 kizuna.message.edit 的负载。
+type MessageEditPayload struct {
+	// TargetFederationID 是被编辑原消息的联邦 ID；必填，由发送方提供。
+	TargetFederationID string `json:"target"`
+	// Content 是编辑后的新消息内容 JSON 对象；必填，由发送方提供。
+	Content json.RawMessage `json:"content"`
+	// FallbackText 是编辑后的纯文本回退摘要；可选，缺省取外层事件 fallback_text。
+	FallbackText string `json:"fallback_text,omitempty"`
+}
+
+// MessageRedactPayload 是 kizuna.message.redact 的负载。
+type MessageRedactPayload struct {
+	// TargetFederationID 是被撤回原消息的联邦 ID；必填，由发送方提供。
+	TargetFederationID string `json:"target"`
+	// Reason 是可选撤回原因说明；可选，由发送方提供。
+	Reason string `json:"reason,omitempty"`
+}
+
+// ReactionSetPayload 是 kizuna.ext.reaction.set 的负载。
+type ReactionSetPayload struct {
+	// TargetFederationID 是目标消息的联邦 ID；必填，由发送方提供。
+	TargetFederationID string `json:"target"`
+	// Emoji 是表情符号或规范短码；必填，由发送方提供。
+	Emoji string `json:"emoji"`
+	// Action 指定添加（add）或移除（remove）；必填，由发送方提供。
+	Action ReactionAction `json:"action"`
+}
+
+// PatContent 是 kizuna.ext.pat 的负载（拍一拍系统提示类事件）。
+type PatContent struct {
+	// TargetFederationID 是被拍用户的联邦地址；必填，由发送方提供。
+	TargetFederationID string `json:"target"`
+	// Action 是动作动词（如「拍了拍」）；可选，由发送方提供。
+	Action string `json:"action,omitempty"`
+	// Suffix 是动作后缀文案；可选，由发送方提供。
+	Suffix string `json:"suffix,omitempty"`
+}
+
+// PollOption 描述投票中的单个候选项。
+type PollOption struct {
+	// ID 是选项在投票内的唯一标识；必填，由创建方提供。
+	ID string `json:"id"`
+	// Text 是选项展示文案；必填，由创建方提供。
+	Text string `json:"text"`
+}
+
+// PollOptionTally 描述持有方计票后的单个选项得票数。
+type PollOptionTally struct {
+	// OptionID 是候选项标识；必填，由持有方计算。
+	OptionID string `json:"option_id"`
+	// Votes 是该选项当前有效得票数；必填，由持有方计算。
+	Votes int64 `json:"votes"`
+}
+
+// PollCreateContent 是 kizuna.ext.poll.create 的负载。
+type PollCreateContent struct {
+	// Question 是投票题目；必填，由创建方提供。
+	Question string `json:"question"`
+	// Options 是投票候选项列表（至少 2 项）；必填，由创建方提供。
+	Options []PollOption `json:"options"`
+	// MultiSelect 表示是否允许多选；必填，由创建方提供。
+	MultiSelect bool `json:"multi_select"`
+	// ClosesAt 是计划截止时间（RFC 3339 UTC）；可选，为 nil 表示不限时。
+	ClosesAt *time.Time `json:"closes_at,omitempty"`
+}
+
+// PollVoteContent 是 kizuna.ext.poll.vote 的负载。
+type PollVoteContent struct {
+	// PollFederationID 是对应 kizuna.ext.poll.create 事件的联邦 ID；必填，由投票方提供。
+	PollFederationID string `json:"poll_id"`
+	// OptionIDs 是所选候选项 ID 列表；必填且非空，由投票方提供。
+	OptionIDs []string `json:"option_ids"`
+	// Tally 是持有方定序后附带的权威计票结果；可选，由持有方填充。
+	Tally []PollOptionTally `json:"tally,omitempty"`
+	// TotalVoters 是持有方定序后统计的总参与投票人数；可选，由持有方填充。
+	TotalVoters int64 `json:"total_voters,omitempty"`
+}
+
+// PollCloseContent 是 kizuna.ext.poll.close 的负载。
+type PollCloseContent struct {
+	// PollFederationID 是对应 kizuna.ext.poll.create 事件的联邦 ID；必填，由关闭方提供。
+	PollFederationID string `json:"poll_id"`
+	// Tally 是持有方计票产生的最终得票结果；可选，由持有方填充。
+	Tally []PollOptionTally `json:"tally,omitempty"`
+	// TotalVoters 是最终参与投票总人数；可选，由持有方填充。
+	TotalVoters int64 `json:"total_voters,omitempty"`
+	// ClosedAt 是投票实际截止时间（RFC 3339 UTC）；可选，由持有方填充。
+	ClosedAt *time.Time `json:"closed_at,omitempty"`
+}
+
+// ReadAdvancePayload 是 kizuna.read.advance 的负载。
+type ReadAdvancePayload struct {
+	// LastReadSeq 是已读到的最高房间序号（>= 1）；必填，由发送方提供。
+	LastReadSeq int64 `json:"last_read_seq"`
+	// LastReadFederationID 是对应的最后一条已读消息联邦 ID；可选，由发送方提供。
+	LastReadFederationID string `json:"last_read_federation_id,omitempty"`
+}
+
+// UserProfilePayload 是 kizuna.user.profile 用户级事件的负载。
+type UserProfilePayload struct {
+	// DisplayName 是用户最新展示昵称；必填，由来源方提供。
+	DisplayName string `json:"display_name"`
+	// AvatarMediaID 是用户头像媒体标识；可选，由来源方提供。
+	AvatarMediaID string `json:"avatar_media_id,omitempty"`
+	// Bio 是用户最新个人简介；可选，由来源方提供。
+	Bio string `json:"bio,omitempty"`
+}
+
+// UserDeletedPayload 是 kizuna.user.deleted 用户级事件的负载。
+type UserDeletedPayload struct {
+	// PlaceholderName 是建议对端使用的匿名占位名；可选，缺省为「已注销用户」。
+	PlaceholderName string `json:"placeholder_name,omitempty"`
+}
+
+// GovernanceMemberPayload 是 kizuna.member.kick、kizuna.member.mute 与 kizuna.member.role 的负载。
+type GovernanceMemberPayload struct {
+	// TargetFederationID 是目标成员的联邦地址；必填，由持有方管理员提供。
+	TargetFederationID string `json:"target"`
+	// Role 是 kizuna.member.role 时的目标角色；可选，仅角色变更使用。
+	Role MemberRole `json:"role,omitempty"`
+	// Muted 是 kizuna.member.mute 时是否禁言（false 表示解除禁言）；可选，仅禁言变更使用。
+	Muted bool `json:"muted,omitempty"`
+	// MutedUntil 是禁言截止时间（RFC 3339 UTC）；可选，为 nil 表示永久禁言或解禁。
+	MutedUntil *time.Time `json:"muted_until,omitempty"`
+	// Reason 是治理操作原因说明；可选，由操作者提供。
+	Reason string `json:"reason,omitempty"`
+}
+
+// RoomInviteRevokePayload 是 kizuna.room.invite.revoke 的负载，用于持有方管理员撤销远端邀请。
+type RoomInviteRevokePayload struct {
+	// TargetFederationID 是被撤销邀请用户的联邦地址；必填，由持有方管理员提供。
+	TargetFederationID string `json:"target"`
+	// InvitationID 是被撤销的原始邀请 ID；可选，由持有方提供。
+	InvitationID string `json:"invitation_id,omitempty"`
+	// Reason 是撤销原因说明；可选，由操作者提供。
+	Reason string `json:"reason,omitempty"`
+}
+
+// DMOpenPayload 是 kizuna.dm.open 发件箱事件的 payload。
+type DMOpenPayload struct {
+	// TargetFederationID 是对端用户的联邦地址；必填，由发起方提供。
+	TargetFederationID string `json:"target_federation_id"`
+	// FederationRoomID 是发起方分配的私聊联邦房间 ID；必填，由发起方提供。
+	FederationRoomID string `json:"federation_room_id"`
+}
+
+// EphemeralOutboxPayload 是 kizuna.ephemeral.typing 与 kizuna.ephemeral.presence 发件箱事件的 payload。
+type EphemeralOutboxPayload struct {
+	// Active 表示是否正在输入或是否在线；必填，由发送方提供。
+	Active bool `json:"active"`
+	// TTLMS 是瞬态状态建议有效期（单位：毫秒）；可选，由发送方提供。
+	TTLMS int64 `json:"ttl_ms,omitempty"`
 }

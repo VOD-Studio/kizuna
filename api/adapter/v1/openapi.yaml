@@ -761,6 +761,27 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /media/{media_id}:
+    get:
+      operationId: getLocalMedia
+      tags: [queries]
+      summary: 按本地媒体 ID 拉取原始媒体字节流（供边车媒体代理对外提供）
+      description: 仅限内网共享密钥鉴权。边车在收到对端签名拉取本机托管的图片、贴纸或头像时，通过此端点获取字节流与 `Content-Type`，再经媒体校验对外提供。
+      parameters:
+        - $ref: "#/components/parameters/MediaID"
+      responses:
+        "200":
+          description: 原始媒体字节流（响应头须携带准确的 `Content-Type`）
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
 webhooks:
   outboxEventPush:
     post:
@@ -802,6 +823,14 @@ components:
       in: path
       required: true
       description: 站点本地房间 ID。
+      schema:
+        type: string
+        minLength: 1
+    MediaID:
+      name: media_id
+      in: path
+      required: true
+      description: 站点本地媒体 ID（不含斜杠与空白字符）。
       schema:
         type: string
         minLength: 1
@@ -1568,6 +1597,9 @@ components:
         avatar_url:
           type: string
           description: 头像 URL。
+        avatar_media_id:
+          type: string
+          description: 站点托管的本地头像媒体 ID，供边车经媒体代理对外提供。
         bio:
           type: string
           description: 个人简介。
@@ -1712,6 +1744,9 @@ components:
           type: string
           minLength: 1
           description: 消息纯文本，非空。
+        reply_to:
+          type: string
+          description: 被引用消息的联邦 ID；启用 `core.reply` 时可选填写。
 
     RoomFederatedPayload:
       type: object
@@ -1767,3 +1802,329 @@ components:
           description: 发生变更的本地用户 ID，不得为影子用户。
         role:
           $ref: "#/components/schemas/MemberRole"
+
+    MediaItem:
+      type: object
+      description: 消息或贴纸中的单个媒体附件元数据。
+      required: [media_id, mime_type, size]
+      properties:
+        media_id:
+          type: string
+          description: 媒体标识（本地站点媒体 ID 或 `<id>@<origin_domain>` 联邦媒体 ID）。
+        url:
+          type: string
+          description: 经接收方边车签名的本地媒体代理访问地址。
+        mime_type:
+          type: string
+          description: 媒体 MIME 类型（如 `image/png`）。
+        size:
+          type: integer
+          format: int64
+          description: 媒体字节大小。
+        width:
+          type: integer
+          format: int64
+          description: 图片像素宽度。
+        height:
+          type: integer
+          format: int64
+          description: 图片像素高度。
+        alt:
+          type: string
+          description: 替代文本说明。
+
+    MediaMessageContent:
+      type: object
+      description: "`kizuna.message.media` 的负载。"
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/MediaItem"
+          description: 媒体条目列表。
+        caption:
+          type: string
+          description: 附带文字说明。
+        reply_to:
+          type: string
+          description: 被引用消息的联邦 ID。
+
+    StickerContent:
+      type: object
+      description: "`kizuna.ext.sticker` 的负载。"
+      required: [sticker_id, media_id, mime_type]
+      properties:
+        sticker_id:
+          type: string
+          description: 贴纸标识。
+        pack_id:
+          type: string
+          description: 贴纸包标识。
+        media_id:
+          type: string
+          description: 贴纸媒体标识。
+        url:
+          type: string
+          description: 经接收方边车签名的本地媒体代理访问地址。
+        mime_type:
+          type: string
+          description: 贴纸 MIME 类型。
+        width:
+          type: integer
+          format: int64
+          description: 贴纸像素宽度。
+        height:
+          type: integer
+          format: int64
+          description: 贴纸像素高度。
+        alt:
+          type: string
+          description: 贴纸替代描述。
+        reply_to:
+          type: string
+          description: 被引用消息的联邦 ID。
+
+    MessageEditPayload:
+      type: object
+      description: "`kizuna.message.edit` 的负载。"
+      required: [target, content]
+      properties:
+        target:
+          type: string
+          description: 被编辑原消息的联邦 ID。
+        content:
+          type: object
+          description: 编辑后的新消息内容对象。
+        fallback_text:
+          type: string
+          description: 编辑后的纯文本回退摘要。
+
+    MessageRedactPayload:
+      type: object
+      description: "`kizuna.message.redact` 的负载。"
+      required: [target]
+      properties:
+        target:
+          type: string
+          description: 被撤回原消息的联邦 ID。
+        reason:
+          type: string
+          description: 可选撤回原因说明。
+
+    ReactionSetPayload:
+      type: object
+      description: "`kizuna.ext.reaction.set` 的负载。"
+      required: [target, emoji, action]
+      properties:
+        target:
+          type: string
+          description: 目标消息的联邦 ID。
+        emoji:
+          type: string
+          description: 表情符号或规范短码。
+        action:
+          $ref: "#/components/schemas/ReactionAction"
+
+    PatContent:
+      type: object
+      description: "`kizuna.ext.pat` 的负载。"
+      required: [target]
+      properties:
+        target:
+          type: string
+          description: 被拍用户的联邦地址。
+        action:
+          type: string
+          description: 动作动词。
+        suffix:
+          type: string
+          description: 动作后缀文案。
+
+    PollOption:
+      type: object
+      description: 投票候选项。
+      required: [id, text]
+      properties:
+        id:
+          type: string
+          description: 选项唯一标识。
+        text:
+          type: string
+          description: 选项展示文案。
+
+    PollOptionTally:
+      type: object
+      description: 投票单个选项的权威计票数。
+      required: [option_id, votes]
+      properties:
+        option_id:
+          type: string
+          description: 候选项标识。
+        votes:
+          type: integer
+          format: int64
+          description: 有效得票数。
+
+    PollCreateContent:
+      type: object
+      description: "`kizuna.ext.poll.create` 的负载。"
+      required: [question, options, multi_select]
+      properties:
+        question:
+          type: string
+          description: 投票题目。
+        options:
+          type: array
+          items:
+            $ref: "#/components/schemas/PollOption"
+          description: 候选项列表（至少 2 项）。
+        multi_select:
+          type: boolean
+          description: 是否允许多选。
+        closes_at:
+          type: ["string", "null"]
+          format: date-time
+          description: 计划截止时间（RFC 3339 UTC）。
+
+    PollVoteContent:
+      type: object
+      description: "`kizuna.ext.poll.vote` 的负载。"
+      required: [poll_id, option_ids]
+      properties:
+        poll_id:
+          type: string
+          description: 投票创建事件的联邦 ID。
+        option_ids:
+          type: array
+          items:
+            type: string
+          description: 所选候选项 ID 列表。
+        tally:
+          type: array
+          items:
+            $ref: "#/components/schemas/PollOptionTally"
+          description: 持有方定序后附带的权威计票结果。
+        total_voters:
+          type: integer
+          format: int64
+          description: 持有方统计的总投票人数。
+
+    PollCloseContent:
+      type: object
+      description: "`kizuna.ext.poll.close` 的负载。"
+      required: [poll_id]
+      properties:
+        poll_id:
+          type: string
+          description: 投票创建事件的联邦 ID。
+        tally:
+          type: array
+          items:
+            $ref: "#/components/schemas/PollOptionTally"
+          description: 持有方最终计票结果。
+        total_voters:
+          type: integer
+          format: int64
+          description: 最终总投票人数。
+        closed_at:
+          type: ["string", "null"]
+          format: date-time
+          description: 实际截止时间（RFC 3339 UTC）。
+
+    ReadAdvancePayload:
+      type: object
+      description: "`kizuna.read.advance` 的负载。"
+      required: [last_read_seq]
+      properties:
+        last_read_seq:
+          type: integer
+          format: int64
+          description: 已读到的最高房间序号（>= 1）。
+        last_read_federation_id:
+          type: string
+          description: 对应的最后一条已读消息联邦 ID。
+
+    UserProfilePayload:
+      type: object
+      description: "`kizuna.user.profile` 的负载。"
+      required: [display_name]
+      properties:
+        display_name:
+          type: string
+          description: 用户最新展示昵称。
+        avatar_media_id:
+          type: string
+          description: 用户头像媒体标识。
+        bio:
+          type: string
+          description: 用户最新个人简介。
+
+    UserDeletedPayload:
+      type: object
+      description: "`kizuna.user.deleted` 的负载。"
+      properties:
+        placeholder_name:
+          type: string
+          description: 建议匿名占位名，缺省为「已注销用户」。
+
+    GovernanceMemberPayload:
+      type: object
+      description: "`kizuna.member.kick`、`kizuna.member.mute` 与 `kizuna.member.role` 的负载。"
+      required: [target]
+      properties:
+        target:
+          type: string
+          description: 目标成员联邦地址。
+        role:
+          $ref: "#/components/schemas/MemberRole"
+        muted:
+          type: boolean
+          description: 是否禁言（`false` 表示解除禁言）。
+        muted_until:
+          type: ["string", "null"]
+          format: date-time
+          description: 禁言截止时间（RFC 3339 UTC）。
+        reason:
+          type: string
+          description: 治理原因说明。
+
+    RoomInviteRevokePayload:
+      type: object
+      description: "`kizuna.room.invite.revoke` 的负载。"
+      required: [target]
+      properties:
+        target:
+          type: string
+          description: 被撤销邀请的用户联邦地址。
+        invitation_id:
+          type: string
+          description: 原始邀请 ID。
+        reason:
+          type: string
+          description: 撤销原因说明。
+
+    DMOpenPayload:
+      type: object
+      description: "`kizuna.dm.open` 发件箱事件的 payload。"
+      required: [target_federation_id, federation_room_id]
+      properties:
+        target_federation_id:
+          type: string
+          description: 对端用户联邦地址。
+        federation_room_id:
+          type: string
+          description: 发起方分配的私聊联邦房间 ID。
+
+    EphemeralOutboxPayload:
+      type: object
+      description: "`kizuna.ephemeral.typing` 与 `kizuna.ephemeral.presence` 发件箱事件的 payload。"
+      required: [active]
+      properties:
+        active:
+          type: boolean
+          description: 是否正在输入或是否在线。
+        ttl_ms:
+          type: integer
+          format: int64
+          description: 建议有效期（毫秒）。
