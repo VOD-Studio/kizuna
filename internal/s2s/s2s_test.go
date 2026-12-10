@@ -356,3 +356,32 @@ func TestKeyCacheHonoursWellKnownIdentityAndExpiry(t *testing.T) {
 		t.Fatalf("redirect err = %v", err)
 	}
 }
+
+func TestExpiredKeyIsRejected(t *testing.T) {
+	clk := &clock{now: time.Now().UTC()}
+	a, b := newTestServer(t, clk), newTestServer(t, clk)
+	// a 换成 2 小时后过期的密钥。
+	expiring := filepath.Join(t.TempDir(), "expiring.json")
+	if _, err := keys.Init(expiring, clk.Now(), 2*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	km, err := keys.NewManager(expiring)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.keys = km
+	a.connect(t, b)
+	b.connect(t, a)
+	body, _ := json.Marshal(protocol.DeliverRequest{Events: []protocol.Event{sampleEvent(a.domain)}})
+	target := b.srv.URL + protocol.PathPrefix + "/events/deliver"
+
+	if err := send(t, signedRequest(t, NewSigner(a.domain, km, clk.Now), target, body), body); err != nil {
+		t.Fatalf("valid key rejected: %v", err)
+	}
+	// 3 小时后：b 的缓存已过期并重新抓取，a 的 well-known 不再发布该密钥；即便仍有缓存，也按 expires_at 拒绝。
+	clk.Advance(3 * time.Hour)
+	got := send(t, signedRequest(t, NewSigner(a.domain, km, clk.Now), target, body), body)
+	if got == nil || got.Code != protocol.CodeKeyNotFound {
+		t.Fatalf("expired key: got %v, want KEY_NOT_FOUND", got)
+	}
+}
