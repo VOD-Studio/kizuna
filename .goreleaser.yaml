@@ -1,0 +1,90 @@
+version: 2
+
+project_name: kizuna
+
+builds:
+  - id: kizuna
+    main: ./cmd/kizuna
+    binary: kizuna
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin]
+    goarch: [amd64, arm64]
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X github.com/VOD-Studio/kizuna/internal/buildinfo.version={{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - id: kizuna
+    ids: [kizuna]
+    formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+
+sboms:
+  - artifacts: archive
+
+dockers_v2:
+  - id: kizuna-image
+    ids: [kizuna]
+    images:
+      - ghcr.io/vod-studio/kizuna
+    # 补丁版本连续发布，浮动标签 MAJOR.MINOR 让站点可以只跟随补丁更新。
+    tags:
+      - "{{ .Version }}"
+      - "{{ .Major }}.{{ .Minor }}"
+      - latest
+    dockerfile: Dockerfile.release
+    platforms:
+      - linux/amd64
+      - linux/arm64
+    sbom: true
+    labels:
+      org.opencontainers.image.title: "{{ .ProjectName }}"
+      org.opencontainers.image.description: 站点间聊天联邦边车
+      org.opencontainers.image.source: "{{ .GitURL }}"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.licenses: MIT
+
+# 按 digest 签名：tag 可变，签名对象必须是不可变的 digest。
+docker_signs:
+  - cmd: cosign
+    output: true
+    args:
+      - sign
+      - "${artifact}@${digest}"
+      - --yes
+
+signs:
+  - cmd: cosign
+    signature: "${artifact}.sigstore.json"
+    args:
+      - sign-blob
+      - "--bundle=${signature}"
+      - "${artifact}"
+      - --yes
+    artifacts: checksum
+    output: true
+
+# 发版说明由 release-please 维护，这里不生成第二份。
+changelog:
+  disable: true
+
+# release-please 先建草稿 Release 与 tag；这里只往草稿上传产物，校验通过后由 workflow 发布。
+release:
+  github:
+    owner: VOD-Studio
+    name: kizuna
+  draft: true
+  use_existing_draft: true
+  replace_existing_artifacts: true
+  mode: keep-existing
+  make_latest: false
