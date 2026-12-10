@@ -1,0 +1,1643 @@
+openapi: 3.1.0
+info:
+  title: Kizuna Adapter API
+  version: 1.0.0
+  summary: 边车与站点后端之间的内网适配接口契约（v1）
+  description: |
+    Kizuna 联邦边车与同机站点后端之间通过内网通信的 HTTP 适配接口。
+    站点实现本契约后，即可接入服务器间联邦协议并通过一致性测试套件验收。
+
+    ## 鉴权与网络边界
+    - 适配接口仅监听内网地址（如 loopback 或私有容器网络），禁止暴露到公网。
+    - 所有请求与可选推送回调均使用共享密钥 Bearer 鉴权：`Authorization: Bearer <shared-secret>`，服务端须采用常量时间比较。
+    - 鉴权缺失或密钥不匹配一律返回 `401 Unauthorized`（`code: UNAUTHORIZED`）。
+
+    ## 核心不变量
+    - **发件箱必选**：站点须在与业务写入同一事务内写入发件箱，并通过 `GET /outbox` 提供单调递增游标的长轮询拉取。
+    - **推送可选**：站点可按 `webhooks.outboxEventPush` 额外主动推送给本机边车，边车按 `event_id` 与发件箱去重。
+    - **`federation_id` 持久化与幂等**：所有代写操作（影子用户、镜像房间、消息、回声确认、编辑、撤回、反应、成员变更）均须持久化 `federation_id`，按其幂等去重，且严禁回流发件箱。
+    - **影子用户不可登录**：影子用户恒满足 `can_login: false`，不得签发本地用户会话，不得作为操作者开启联邦、邀请或建房。
+  license:
+    name: MIT
+    identifier: MIT
+servers:
+  - url: http://127.0.0.1:8080/adapter/v1
+    description: 同机内网示例基址（站点可挂载在任意路径前缀下）
+security:
+  - bearerAuth: []
+tags:
+  - name: capabilities
+    description: 适配器版本与能力声明
+  - name: outbox
+    description: 发件箱长轮询（必选）与事件推送（可选）
+  - name: shadow-users
+    description: 不可登录的远端影子用户生命周期与映射重建
+  - name: mirror-rooms
+    description: 本地镜像房间生命周期与映射重建
+  - name: write-on-behalf
+    description: 以影子用户身份代写消息、回声确认、编辑撤回、反应、成员变更与状态
+  - name: queries
+    description: 本地用户资料、隐私设置、房间与成员查询
+  - name: federation
+    description: 房间联邦开关、远端邀请与跨站私聊发起
+
+paths:
+  /capabilities:
+    get:
+      operationId: getCapabilities
+      tags: [capabilities]
+      summary: 查询站点实现的适配接口版本与能力集合
+      description: 边车与一致性测试套件据此了解站点支持的联邦能力及是否启用推送路径。
+      responses:
+        "200":
+          description: 能力声明
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CapabilitiesResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /outbox:
+    get:
+      operationId: pollOutbox
+      tags: [outbox]
+      summary: 长轮询拉取发件箱出站事件（必选）
+      description: |
+        按游标顺序返回 `after` 之后的出站事件，游标必须严格单调递增。
+        当无新事件且 `wait > 0` 时，服务端应挂起等待至有新事件产生或超时（最长 30 秒），超时返回空列表与原 `next_cursor`。
+      parameters:
+        - name: after
+          in: query
+          required: false
+          description: 上一次消费结束的游标；为空表示从最早可用事件开始拉取。
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          description: 单次返回最大事件数（默认 50，范围 1–200）。
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: wait
+          in: query
+          required: false
+          description: 长轮询等待秒数（默认 0 立即返回，上限 30）。
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 30
+            default: 0
+      responses:
+        "200":
+          description: 发件箱事件批次
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OutboxResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /shadow-users:
+    put:
+      operationId: upsertShadowUser
+      tags: [shadow-users]
+      summary: 幂等创建或更新远端影子用户
+      description: 按 `federation_id` 创建或更新本地影子用户；同一 `federation_id` 必须返回同一 `local_user_id`，且 `can_login` 恒为 `false`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpsertShadowUserRequest"
+      responses:
+        "200":
+          description: 已创建或更新的影子用户
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShadowUser"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    get:
+      operationId: listShadowUsers
+      tags: [shadow-users]
+      summary: 分页列出所有影子用户映射（供边车重建映射表）
+      description: 按稳定游标分页返回全部已持久化影子用户，供边车丢失本地映射表后重建。
+      parameters:
+        - $ref: "#/components/parameters/AfterCursor"
+        - $ref: "#/components/parameters/PageLimit"
+      responses:
+        "200":
+          description: 影子用户分页列表
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShadowUserListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /shadow-users/{federation_id}:
+    get:
+      operationId: getShadowUser
+      tags: [shadow-users]
+      summary: 按联邦 ID 查询单个影子用户映射
+      description: 返回已持久化的影子用户详情，验证其 `federation_id` 映射与不可登录标记。
+      parameters:
+        - name: federation_id
+          in: path
+          required: true
+          description: 远端用户联邦地址（`name@domain`）。
+          schema:
+            type: string
+            minLength: 3
+      responses:
+        "200":
+          description: 影子用户详情
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShadowUser"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /shadow-users/{federation_id}/anonymize:
+    post:
+      operationId: anonymizeShadowUser
+      tags: [shadow-users]
+      summary: 匿名化已注销远端用户的影子账号
+      description: "收到 `kizuna.user.deleted` 后调用，清空头像、替换为匿名名称并标记 `anonymized: true`，历史消息须完整保留。按 `event_federation_id` 幂等。"
+      parameters:
+        - name: federation_id
+          in: path
+          required: true
+          description: 远端用户联邦地址（`name@domain`）。
+          schema:
+            type: string
+            minLength: 3
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AnonymizeShadowUserRequest"
+      responses:
+        "200":
+          description: 已匿名化的影子用户
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShadowUser"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /mirror-rooms:
+    put:
+      operationId: upsertMirrorRoom
+      tags: [mirror-rooms]
+      summary: 幂等创建或更新本地镜像房间
+      description: 按 `federation_room_id` 创建或更新镜像房间，重复调用返回同一 `local_room_id`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpsertMirrorRoomRequest"
+      responses:
+        "200":
+          description: 镜像房间记录
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MirrorRoom"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    get:
+      operationId: listMirrorRooms
+      tags: [mirror-rooms]
+      summary: 分页列出所有镜像房间映射（供边车重建映射表）
+      description: 返回全部已持久化镜像房间映射，供边车重建本地映射表。
+      parameters:
+        - $ref: "#/components/parameters/AfterCursor"
+        - $ref: "#/components/parameters/PageLimit"
+      responses:
+        "200":
+          description: 镜像房间分页列表
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MirrorRoomListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /mirror-rooms/{federation_room_id}:
+    get:
+      operationId: getMirrorRoom
+      tags: [mirror-rooms]
+      summary: 按联邦房间 ID 查询镜像房间映射
+      description: 返回指定 `federation_room_id` 对应的本地镜像房间记录。
+      parameters:
+        - name: federation_room_id
+          in: path
+          required: true
+          description: 联邦房间 ID（`<ulid>@<owner_domain>`）。
+          schema:
+            type: string
+            minLength: 3
+      responses:
+        "200":
+          description: 镜像房间详情
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MirrorRoom"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /rooms/{room_id}/messages:
+    post:
+      operationId: writeRoomMessage
+      tags: [write-on-behalf]
+      summary: 以影子用户身份代写联邦消息
+      description: |
+        站点必须持久化 `federation_id` 与 `seq`，并按 `(room_id, federation_id)` 幂等：重复提交相同 `federation_id` 必须返回同一 `local_message_id` 且不得创建副本。
+        代写操作不得产生任何发件箱事件。不识别的 `event_type` 须用 `fallback_text` 降级保存。
+      parameters:
+        - $ref: "#/components/parameters/RoomID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WriteMessageRequest"
+      responses:
+        "200":
+          description: 已幂等落盘的消息记录
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageRecord"
+        "201":
+          description: 新创建的消息记录
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageRecord"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+    get:
+      operationId: listRoomMessages
+      tags: [write-on-behalf]
+      summary: 查询房间内已持久化的联邦消息映射
+      description: 支持按 `federation_id` 精确查询或按游标分页列出，供一致性测试与边车重建消息映射使用。
+      parameters:
+        - $ref: "#/components/parameters/RoomID"
+        - name: federation_id
+          in: query
+          required: false
+          description: 可选，指定时只返回匹配该联邦消息 ID 的记录。
+          schema:
+            type: string
+        - $ref: "#/components/parameters/AfterCursor"
+        - $ref: "#/components/parameters/PageLimit"
+      responses:
+        "200":
+          description: 消息映射列表
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /rooms/{room_id}/messages/ack:
+    post:
+      operationId: ackRoomMessage
+      tags: [write-on-behalf]
+      summary: 凭事务 ID 回声确认并落定本地待确认消息
+      description: 发送方边车收到持有方广播回声后调用；站点凭 `txn_id` 找到本地待确认消息，持久化持有方分配的 `federation_id` 与 `seq`。重复确认须幂等返回同一消息记录。
+      parameters:
+        - $ref: "#/components/parameters/RoomID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AckMessageRequest"
+      responses:
+        "200":
+          description: 已落定的消息记录
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageRecord"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /rooms/{room_id}/messages/{federation_id}:
+    patch:
+      operationId: editRoomMessage
+      tags: [write-on-behalf]
+      summary: 代写编辑已持久化联邦消息
+      description: "合规站点必须执行编辑指令并更新消息正文与 `edited: true`；按 `edit_federation_id` 幂等，且不得回流发件箱。"
+      parameters:
+        - $ref: "#/components/parameters/RoomID"
+        - $ref: "#/components/parameters/MessageFederationID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EditMessageRequest"
+      responses:
+        "200":
+          description: 编辑后的消息记录
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageRecord"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /rooms/{room_id}/messages/{federation_id}/redact:
+    post:
+      operationId: redactRoomMessage
+      tags: [write-on-behalf]
+      summary: 代写撤回已持久化联邦消息
+      description: "合规站点必须执行撤回指令，清除展示正文并标记 `redacted: true`；按 `redact_federation_id` 幂等，且不得回流发件箱。"
+      parameters:
+        - $ref: "#/components/parameters/RoomID"
+        - $ref: "#/components/parameters/MessageFederationID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RedactMessageRequest"
+      responses:
+        "200":
+          description: 撤回后的消息记录
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageRecord"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /rooms/{room_id}/messages/{federation_id}/reactions:
+    put:
+      operationId: setMessageReaction
+      tags: [write-on-behalf]
+      summary: 代写消息表情反应添加或移除
+      description: 按 `event_federation_id` 幂等应用表情反应变更，不得回流发件箱。
+      parameters:
+        - $ref: "#/components/parameters/RoomID"
+        - $ref: "#/components/parameters/MessageFederationID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetReactionRequest"
+      responses:
+        "200":
+          description: 应用后的反应状态
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReactionRecord"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /rooms/{room_id}/members/{federation_user_id}:
+    put:
+      operationId: applyMemberChange
+      tags: [write-on-behalf]
+      summary: 代写成员加入、离开、踢出、禁言或角色变更
+      description: 持有方广播成员或治理变更后由边车调用；按 `event_federation_id` 幂等，且不得回流发件箱。
+      parameters:
+        - $ref: "#/components/parameters/RoomID"
+        - name: federation_user_id
+          in: path
+          required: true
+          description: 目标成员的联邦地址（`name@domain`）。
+          schema:
+            type: string
+            minLength: 3
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MemberChangeRequest"
+      responses:
+        "200":
+          description: 变更后的房间成员状态
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RoomMember"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /rooms/{room_id}/read-receipts:
+    put:
+      operationId: updateReadReceipt
+      tags: [write-on-behalf]
+      summary: 同步远端成员已读水位
+      description: 单调推进指定远端成员在该房间的 `last_read_seq`，较小序号被幂等忽略，不得回流发件箱。
+      parameters:
+        - $ref: "#/components/parameters/RoomID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateReadReceiptRequest"
+      responses:
+        "200":
+          description: 最新已读水位
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadReceipt"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /rooms/{room_id}/ephemeral:
+    post:
+      operationId: pushEphemeral
+      tags: [write-on-behalf]
+      summary: 推送瞬态事件（正在输入与在线状态）
+      description: 瞬态通道事件仅用于实时展示，不持久化、不重试、不补发、不得写入发件箱。
+      parameters:
+        - $ref: "#/components/parameters/RoomID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EphemeralEventRequest"
+      responses:
+        "204":
+          description: 已受理瞬态事件
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /users/{local_user_id}:
+    get:
+      operationId: getLocalUser
+      tags: [queries]
+      summary: 查询本地用户资料与隐私设置
+      description: 供边车查询本地用户的公开资料、影子用户标记、不可登录属性及跨站私聊/已读/在线隐私开关。
+      parameters:
+        - name: local_user_id
+          in: path
+          required: true
+          description: 站点本地用户 ID。
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        "200":
+          description: 本地用户资料与隐私设置
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LocalUser"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /rooms/{room_id}:
+    get:
+      operationId: getRoom
+      tags: [queries]
+      summary: 查询本地房间元信息与联邦状态
+      description: 返回房间当前是否开启联邦、关联的 `federation_room_id`、归属角色与只读归档状态。
+      parameters:
+        - $ref: "#/components/parameters/RoomID"
+      responses:
+        "200":
+          description: 房间信息
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Room"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /rooms/{room_id}/members:
+    get:
+      operationId: listRoomMembers
+      tags: [queries]
+      summary: 查询房间成员列表
+      description: 返回房间内所有成员（含本地用户与影子用户）的角色、活跃与禁言状态。
+      parameters:
+        - $ref: "#/components/parameters/RoomID"
+      responses:
+        "200":
+          description: 房间成员列表
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RoomMemberListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /rooms/{room_id}/federation:
+    put:
+      operationId: enableRoomFederation
+      tags: [federation]
+      summary: 开启或更新房间联邦配置
+      description: 为房间绑定 `federation_room_id` 并设置归属角色；影子用户不得作为操作者调用（返回 `403 SHADOW_USER_FORBIDDEN`）。首次开启或状态变更须在同事务写入发件箱。
+      parameters:
+        - $ref: "#/components/parameters/RoomID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EnableFederationRequest"
+      responses:
+        "200":
+          description: 开启联邦后的房间状态
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Room"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      operationId: disableRoomFederation
+      tags: [federation]
+      summary: 退出房间联邦并将镜像房间转为只读归档
+      description: "幂等退出联邦；镜像房间保留历史消息并标记 `read_only: true`，停止产生新的联邦出站事件。"
+      parameters:
+        - $ref: "#/components/parameters/RoomID"
+        - name: actor_local_user_id
+          in: query
+          required: false
+          description: 执行退出的本地管理员用户 ID（不得为影子用户）。
+          schema:
+            type: string
+      responses:
+        "200":
+          description: 退出联邦后的房间状态
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Room"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /rooms/{room_id}/invitations:
+    post:
+      operationId: inviteRemoteUser
+      tags: [federation]
+      summary: 邀请远端用户加入联邦房间
+      description: 仅已开启联邦的房间可发起邀请；影子用户无权操作（返回 `403 SHADOW_USER_FORBIDDEN`）。按 `txn_id` 幂等，并在同事务写入 `kizuna.room.invite` 发件箱事件。
+      parameters:
+        - $ref: "#/components/parameters/RoomID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InviteRemoteUserRequest"
+      responses:
+        "200":
+          description: 已幂等存在的邀请记录
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InvitationRecord"
+        "201":
+          description: 新创建的邀请记录
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InvitationRecord"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /direct-messages:
+    post:
+      operationId: openDirectMessage
+      tags: [federation]
+      summary: 发起跨站私聊
+      description: 发起方站点为本端用户与远端用户创建由发起方持有的联邦私聊房间；影子用户不得发起（`403 SHADOW_USER_FORBIDDEN`）。按 `txn_id` 幂等并写入发件箱。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OpenDirectMessageRequest"
+      responses:
+        "200":
+          description: 已幂等存在的私聊房间
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Room"
+        "201":
+          description: 新创建的私聊房间
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Room"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+webhooks:
+  outboxEventPush:
+    post:
+      operationId: pushOutboxEvents
+      tags: [outbox]
+      summary: 站点主动向本机边车推送发件箱事件（可选低延迟路径）
+      description: |
+        站点可在写入发件箱后额外调用本机边车的推送端点降低延迟；推送失败不影响可靠性（边车仍经 `GET /outbox` 保底拉取），边车按 `event_id` 对两路事件去重。
+        请求同样必须携带共享密钥 `Authorization: Bearer <shared-secret>`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PushEventsRequest"
+      responses:
+        "202":
+          description: 边车已受理并记录去重
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PushEventsResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: 边车与站点共享的静态高熵密钥（仅限内网通信，服务端必须常量时间比对）。
+
+  parameters:
+    RoomID:
+      name: room_id
+      in: path
+      required: true
+      description: 站点本地房间 ID。
+      schema:
+        type: string
+        minLength: 1
+    MessageFederationID:
+      name: federation_id
+      in: path
+      required: true
+      description: 联邦消息 ID（`<ulid>@<origin_domain>`）。
+      schema:
+        type: string
+        minLength: 3
+    AfterCursor:
+      name: after
+      in: query
+      required: false
+      description: 分页游标，为空表示从第一页开始。
+      schema:
+        type: string
+    PageLimit:
+      name: limit
+      in: query
+      required: false
+      description: 单页最大条数（默认 100，范围 1–500）。
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 500
+        default: 100
+
+  responses:
+    BadRequest:
+      description: 请求参数或请求体校验失败
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Unauthorized:
+      description: 共享密钥缺失或校验失败
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Forbidden:
+      description: 权限不足或影子用户越权操作
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotFound:
+      description: 目标用户、房间或联邦映射不存在
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Conflict:
+      description: 资源状态冲突（如房间已归档或未开启联邦）
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+  schemas:
+    RoomKind:
+      type: string
+      description: 房间类型：`group` 群房间，`direct` 跨站私聊房间。
+      enum: [group, direct]
+
+    FederationRole:
+      type: string
+      description: 站点对该联邦房间的归属角色：`none` 未开启联邦，`owner` 持有方，`mirror` 镜像方。
+      enum: [none, owner, mirror]
+
+    MemberRole:
+      type: string
+      description: 房间成员角色：`owner` 房主，`admin` 管理员，`member` 普通成员。
+      enum: [owner, admin, member]
+
+    MemberChangeAction:
+      type: string
+      description: 持有方广播的成员变更动作。
+      enum: [join, leave, kick, mute, unmute, role]
+
+    ReactionAction:
+      type: string
+      description: 表情反应操作类型。
+      enum: [add, remove]
+
+    EphemeralKind:
+      type: string
+      description: 瞬态通道事件种类。
+      enum: [typing, presence]
+
+    ErrorCode:
+      type: string
+      description: 适配接口统一机器可读错误码。
+      enum:
+        - INVALID_REQUEST
+        - UNAUTHORIZED
+        - FORBIDDEN
+        - SHADOW_USER_FORBIDDEN
+        - NOT_FOUND
+        - CONFLICT
+        - ROOM_ARCHIVED
+        - DM_FORBIDDEN
+        - CAPABILITY_UNSUPPORTED
+        - INTERNAL_ERROR
+
+    ErrorDetail:
+      type: object
+      description: 标准错误明细。
+      required: [code, message, retryable]
+      properties:
+        code:
+          $ref: "#/components/schemas/ErrorCode"
+        message:
+          type: string
+          description: 人类可读的错误说明。
+        retryable:
+          type: boolean
+          description: 调用方是否应退避重试。
+
+    ErrorResponse:
+      type: object
+      description: 所有非 2xx 响应的统一错误外层包装。
+      required: [error]
+      properties:
+        error:
+          $ref: "#/components/schemas/ErrorDetail"
+
+    CapabilitiesResponse:
+      type: object
+      description: 站点适配器版本与已实现能力声明。
+      required: [adapter_version, capabilities, supports_push]
+      properties:
+        adapter_version:
+          type: string
+          description: 适配接口主版本，当前固定为 `v1`。
+        capabilities:
+          type: array
+          description: 站点已支持的联邦能力标识列表。
+          items:
+            type: string
+        supports_push:
+          type: boolean
+          description: 站点是否实现了可选的推送路径。
+
+    OutboxEvent:
+      type: object
+      description: 站点业务事务写入发件箱的一条出站事件。
+      required:
+        - cursor
+        - event_id
+        - event_type
+        - local_room_id
+        - actor_local_user_id
+        - occurred_at
+        - payload
+        - fallback_text
+      properties:
+        cursor:
+          type: string
+          description: 发件箱单调递增游标，由站点在事务内单调分配。
+        event_id:
+          type: string
+          description: 全局唯一出站事件 ID，边车按此字段对发件箱与推送两路去重。
+        event_type:
+          type: string
+          description: 命名空间化事件类型（如 `kizuna.message.text`）。
+        local_room_id:
+          type: string
+          description: 事件所属本地房间 ID。
+        federation_room_id:
+          type: string
+          description: 房间绑定的联邦房间 ID（如已开启联邦）。
+        actor_local_user_id:
+          type: string
+          description: 触发事件的本地用户 ID。
+        txn_id:
+          type: string
+          description: 发送方本地事务幂等键，用于提交去重和回声确认。
+        occurred_at:
+          type: string
+          format: date-time
+          description: 事件发生时间（RFC 3339 UTC）。
+        payload:
+          type: object
+          additionalProperties: true
+          description: 事件类型对应的结构化负载对象。
+        fallback_text:
+          type: string
+          description: 必填回退纯文本摘要。
+
+    OutboxResponse:
+      type: object
+      description: 发件箱长轮询拉取响应。
+      required: [events, next_cursor, has_more]
+      properties:
+        events:
+          type: array
+          description: 按游标严格递增排序的出站事件列表（无事件时为空数组）。
+          items:
+            $ref: "#/components/schemas/OutboxEvent"
+        next_cursor:
+          type: string
+          description: 本批最后一条事件的游标；无新事件时原样返回请求中的 `after`。
+        has_more:
+          type: boolean
+          description: 当前是否仍有后续未拉取事件。
+
+    PushEventsRequest:
+      type: object
+      description: 站点可选推送路径发送给边车的事件批。
+      required: [events]
+      properties:
+        events:
+          type: array
+          description: 与发件箱同结构的出站事件列表。
+          items:
+            $ref: "#/components/schemas/OutboxEvent"
+
+    PushEventsResponse:
+      type: object
+      description: 边车受理推送事件的响应。
+      required: [accepted_ids]
+      properties:
+        accepted_ids:
+          type: array
+          description: 边车已受理并记录去重的 `event_id` 列表。
+          items:
+            type: string
+
+    UpsertShadowUserRequest:
+      type: object
+      description: 幂等创建或更新影子用户的请求。
+      required: [federation_id, display_name]
+      properties:
+        federation_id:
+          type: string
+          description: 远端用户联邦地址（`name@domain`），由边车提供且站点必须持久化。
+        display_name:
+          type: string
+          description: 展示昵称。
+        avatar_url:
+          type: string
+          description: 经边车代理后的头像 URL。
+        bio:
+          type: string
+          description: 用户简介。
+
+    ShadowUser:
+      type: object
+      description: 站点持久化的不可登录远端影子用户。
+      required:
+        - local_user_id
+        - federation_id
+        - display_name
+        - can_login
+        - anonymized
+        - updated_at
+      properties:
+        local_user_id:
+          type: string
+          description: 站点分配的本地用户 ID，对同一 `federation_id` 必须持久稳定。
+        federation_id:
+          type: string
+          description: 远端用户联邦地址（`name@domain`）。
+        display_name:
+          type: string
+          description: 当前展示昵称。
+        avatar_url:
+          type: string
+          description: 当前头像 URL；匿名化后必须为空。
+        bio:
+          type: string
+          description: 当前简介。
+        can_login:
+          type: boolean
+          description: 是否允许登录；影子用户必须恒为 `false`。
+        anonymized:
+          type: boolean
+          description: 是否已完成注销匿名化。
+        updated_at:
+          type: string
+          format: date-time
+          description: 最近更新时间（RFC 3339 UTC）。
+
+    ShadowUserListResponse:
+      type: object
+      description: 影子用户映射分页列表。
+      required: [items, next_cursor, has_more]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ShadowUser"
+        next_cursor:
+          type: string
+          description: 下一页游标，无更多数据时可为空。
+        has_more:
+          type: boolean
+          description: 是否还有后续分页。
+
+    AnonymizeShadowUserRequest:
+      type: object
+      description: 匿名化影子用户请求。
+      required: [event_federation_id]
+      properties:
+        event_federation_id:
+          type: string
+          description: 对应 `kizuna.user.deleted` 事件的联邦 ID（幂等键）。
+        placeholder_name:
+          type: string
+          description: 可选匿名展示名，缺省时由站点使用「已注销用户」。
+
+    UpsertMirrorRoomRequest:
+      type: object
+      description: 幂等创建或更新本地镜像房间的请求。
+      required: [federation_room_id, owner_domain, name, kind]
+      properties:
+        federation_room_id:
+          type: string
+          description: 持有方分配的联邦房间 ID（`<ulid>@<owner_domain>`），站点必须持久化。
+        owner_domain:
+          type: string
+          description: 持有方服务器域名。
+        name:
+          type: string
+          description: 房间显示名称。
+        kind:
+          $ref: "#/components/schemas/RoomKind"
+
+    MirrorRoom:
+      type: object
+      description: 站点持久化的本地镜像房间映射。
+      required:
+        - local_room_id
+        - federation_room_id
+        - owner_domain
+        - name
+        - kind
+        - read_only
+        - updated_at
+      properties:
+        local_room_id:
+          type: string
+          description: 站点分配的本地房间 ID，对同一 `federation_room_id` 必须持久稳定。
+        federation_room_id:
+          type: string
+          description: 联邦房间 ID。
+        owner_domain:
+          type: string
+          description: 持有方服务器域名。
+        name:
+          type: string
+          description: 房间名称。
+        kind:
+          $ref: "#/components/schemas/RoomKind"
+        read_only:
+          type: boolean
+          description: 退出联邦后为 `true`（只读归档）。
+        updated_at:
+          type: string
+          format: date-time
+          description: 最近更新时间（RFC 3339 UTC）。
+
+    MirrorRoomListResponse:
+      type: object
+      description: 镜像房间映射分页列表。
+      required: [items, next_cursor, has_more]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/MirrorRoom"
+        next_cursor:
+          type: string
+          description: 下一页游标。
+        has_more:
+          type: boolean
+          description: 是否还有后续分页。
+
+    WriteMessageRequest:
+      type: object
+      description: 边车以影子用户身份代写入站消息的请求。
+      required:
+        - federation_id
+        - seq
+        - sender_federation_id
+        - event_type
+        - content
+        - fallback_text
+        - origin_ts
+      properties:
+        federation_id:
+          type: string
+          description: 联邦消息 ID（`<ulid>@<origin_domain>`），站点必须持久化并按其幂等去重。
+        seq:
+          type: integer
+          format: int64
+          minimum: 1
+          description: 持有方分配的房间内单调序号。
+        sender_federation_id:
+          type: string
+          description: 发送者影子用户的联邦地址（`name@domain`）。
+        event_type:
+          type: string
+          description: 命名空间化事件类型。
+        content:
+          type: object
+          additionalProperties: true
+          description: 消息负载 JSON 对象。
+        fallback_text:
+          type: string
+          description: 必填纯文本回退摘要。
+        reply_to_federation_id:
+          type: string
+          description: 被引用消息的联邦 ID（可选）。
+        origin_ts:
+          type: integer
+          format: int64
+          description: 事件源产生时间（UTC 毫秒时间戳）。
+
+    AckMessageRequest:
+      type: object
+      description: 回声确认请求，将本地待确认消息凭 `txn_id` 落定并绑定 `federation_id` 与 `seq`。
+      required: [txn_id, federation_id, seq]
+      properties:
+        txn_id:
+          type: string
+          description: 发送方本地生成的事务幂等键。
+        federation_id:
+          type: string
+          description: 持有方确认后落定的联邦消息 ID，站点必须持久化。
+        seq:
+          type: integer
+          format: int64
+          minimum: 1
+          description: 持有方分配的房间序号。
+
+    MessageRecord:
+      type: object
+      description: 站点已持久化的联邦消息映射记录。
+      required:
+        - local_message_id
+        - local_room_id
+        - federation_id
+        - seq
+        - sender_local_user_id
+        - event_type
+        - content
+        - fallback_text
+        - edited
+        - redacted
+        - created_at
+      properties:
+        local_message_id:
+          type: string
+          description: 站点本地消息 ID（同一 `federation_id` 幂等返回同一值）。
+        local_room_id:
+          type: string
+          description: 所属本地房间 ID。
+        federation_id:
+          type: string
+          description: 持久化保存的联邦消息 ID。
+        seq:
+          type: integer
+          format: int64
+          description: 持有方分配的房间序号。
+        sender_local_user_id:
+          type: string
+          description: 发送者本地用户 ID（本地用户或影子用户）。
+        sender_federation_id:
+          type: string
+          description: 发送者联邦地址（影子用户必填）。
+        event_type:
+          type: string
+          description: 事件类型。
+        content:
+          type: object
+          additionalProperties: true
+          description: 当前消息负载对象；撤回后为空对象。
+        fallback_text:
+          type: string
+          description: 当前回退文本；撤回后置空。
+        reply_to_federation_id:
+          type: string
+          description: 被引用消息的联邦 ID。
+        txn_id:
+          type: string
+          description: 回声确认关联的本地事务 ID。
+        edited:
+          type: boolean
+          description: 是否经历过编辑。
+        redacted:
+          type: boolean
+          description: 是否已被撤回。
+        created_at:
+          type: string
+          format: date-time
+          description: 消息落盘时间（RFC 3339 UTC）。
+
+    MessageListResponse:
+      type: object
+      description: 房间联邦消息映射分页列表。
+      required: [items, next_cursor, has_more]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/MessageRecord"
+        next_cursor:
+          type: string
+          description: 下一页游标。
+        has_more:
+          type: boolean
+          description: 是否还有后续分页。
+
+    EditMessageRequest:
+      type: object
+      description: 代写编辑消息请求。
+      required: [edit_federation_id, sender_federation_id, seq, content, fallback_text]
+      properties:
+        edit_federation_id:
+          type: string
+          description: 编辑事件联邦 ID（幂等键）。
+        sender_federation_id:
+          type: string
+          description: 执行编辑的用户联邦地址。
+        seq:
+          type: integer
+          format: int64
+          minimum: 1
+          description: 持有方分配的房间序号。
+        content:
+          type: object
+          additionalProperties: true
+          description: 编辑后的消息内容对象。
+        fallback_text:
+          type: string
+          description: 编辑后的回退文本。
+
+    RedactMessageRequest:
+      type: object
+      description: 代写撤回消息请求。
+      required: [redact_federation_id, sender_federation_id, seq]
+      properties:
+        redact_federation_id:
+          type: string
+          description: 撤回事件联邦 ID（幂等键）。
+        sender_federation_id:
+          type: string
+          description: 发起撤回的用户联邦地址。
+        seq:
+          type: integer
+          format: int64
+          minimum: 1
+          description: 持有方分配的房间序号。
+        reason:
+          type: string
+          description: 可选撤回说明。
+
+    SetReactionRequest:
+      type: object
+      description: 代写消息表情反应添加或移除请求。
+      required: [event_federation_id, sender_federation_id, emoji, action, seq]
+      properties:
+        event_federation_id:
+          type: string
+          description: 反应事件联邦 ID（幂等键）。
+        sender_federation_id:
+          type: string
+          description: 操作用户联邦地址。
+        emoji:
+          type: string
+          description: 表情符号或规范短码。
+        action:
+          $ref: "#/components/schemas/ReactionAction"
+        seq:
+          type: integer
+          format: int64
+          minimum: 1
+          description: 持有方分配的房间序号。
+
+    ReactionRecord:
+      type: object
+      description: 表情反应应用后的当前状态。
+      required: [message_federation_id, sender_federation_id, emoji, active]
+      properties:
+        message_federation_id:
+          type: string
+          description: 目标联邦消息 ID。
+        sender_federation_id:
+          type: string
+          description: 操作用户联邦地址。
+        emoji:
+          type: string
+          description: 表情符号或规范短码。
+        active:
+          type: boolean
+          description: 执行后该表情反应是否有效。
+
+    MemberChangeRequest:
+      type: object
+      description: 代写成员加入、离开、踢出、禁言或角色变更请求。
+      required: [event_federation_id, action, actor_federation_id, seq]
+      properties:
+        event_federation_id:
+          type: string
+          description: 成员变更事件联邦 ID（幂等键）。
+        action:
+          $ref: "#/components/schemas/MemberChangeAction"
+        actor_federation_id:
+          type: string
+          description: 执行变更的操作者联邦地址。
+        role:
+          $ref: "#/components/schemas/MemberRole"
+        muted_until:
+          type: ["string", "null"]
+          format: date-time
+          description: 禁言截止时间（RFC 3339 UTC）；永久禁言或解除禁言时为 null。
+        reason:
+          type: string
+          description: 踢出或禁言原因说明。
+        seq:
+          type: integer
+          format: int64
+          minimum: 1
+          description: 持有方分配的房间序号。
+
+    RoomMember:
+      type: object
+      description: 房间成员记录（本地用户或影子用户）。
+      required: [local_user_id, is_shadow, role, active, muted]
+      properties:
+        local_user_id:
+          type: string
+          description: 成员本地用户 ID。
+        federation_id:
+          type: string
+          description: 远端影子用户的联邦地址（`name@domain`）。
+        is_shadow:
+          type: boolean
+          description: 是否为影子用户。
+        role:
+          $ref: "#/components/schemas/MemberRole"
+        active:
+          type: boolean
+          description: 当前是否在房间内。
+        muted:
+          type: boolean
+          description: 当前是否处于禁言状态。
+        muted_until:
+          type: ["string", "null"]
+          format: date-time
+          description: 禁言截止时间（RFC 3339 UTC）。
+
+    RoomMemberListResponse:
+      type: object
+      description: 房间成员列表响应。
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/RoomMember"
+
+    UpdateReadReceiptRequest:
+      type: object
+      description: 同步远端成员已读水位的请求。
+      required: [federation_user_id, last_read_seq]
+      properties:
+        federation_user_id:
+          type: string
+          description: 远端用户联邦地址。
+        last_read_seq:
+          type: integer
+          format: int64
+          minimum: 1
+          description: 已读房间序号水位。
+        last_read_federation_id:
+          type: string
+          description: 对应最后一条已读消息的联邦 ID（可选）。
+
+    ReadReceipt:
+      type: object
+      description: 房间内某远端成员的当前已读水位。
+      required: [local_room_id, federation_user_id, last_read_seq, updated_at]
+      properties:
+        local_room_id:
+          type: string
+          description: 本地房间 ID。
+        federation_user_id:
+          type: string
+          description: 远端用户联邦地址。
+        last_read_seq:
+          type: integer
+          format: int64
+          description: 单调递增的已读房间序号水位。
+        updated_at:
+          type: string
+          format: date-time
+          description: 水位更新时间（RFC 3339 UTC）。
+
+    EphemeralEventRequest:
+      type: object
+      description: 推送瞬态事件（正在输入或在线状态）的请求。
+      required: [kind, sender_federation_id, active]
+      properties:
+        kind:
+          $ref: "#/components/schemas/EphemeralKind"
+        sender_federation_id:
+          type: string
+          description: 远端用户联邦地址。
+        active:
+          type: boolean
+          description: 正在输入或在线状态值。
+        ttl_ms:
+          type: integer
+          format: int64
+          minimum: 1
+          description: 瞬态状态建议有效期（毫秒）。
+
+    UserPrivacySettings:
+      type: object
+      description: 本地用户的联邦隐私开关。
+      required: [allow_federated_dm, share_read_receipts, share_presence]
+      properties:
+        allow_federated_dm:
+          type: boolean
+          description: 是否允许外站同房间用户发起跨站私聊（默认 `true`）。
+        share_read_receipts:
+          type: boolean
+          description: 是否允许对外发送已读水位。
+        share_presence:
+          type: boolean
+          description: 是否允许对外发送在线状态。
+
+    LocalUser:
+      type: object
+      description: 站点本地用户资料与隐私设置。
+      required: [local_user_id, display_name, is_shadow, can_login, privacy]
+      properties:
+        local_user_id:
+          type: string
+          description: 本地用户 ID。
+        display_name:
+          type: string
+          description: 展示昵称。
+        avatar_url:
+          type: string
+          description: 头像 URL。
+        bio:
+          type: string
+          description: 个人简介。
+        is_shadow:
+          type: boolean
+          description: 是否为影子用户。
+        can_login:
+          type: boolean
+          description: 是否允许登录；当 `is_shadow` 为 `true` 时必须恒为 `false`。
+        federation_id:
+          type: string
+          description: 影子用户对应的远端联邦地址（`name@domain`）。
+        privacy:
+          $ref: "#/components/schemas/UserPrivacySettings"
+
+    Room:
+      type: object
+      description: 本地房间元信息与联邦状态。
+      required: [local_room_id, name, kind, federated, role, read_only]
+      properties:
+        local_room_id:
+          type: string
+          description: 本地房间 ID。
+        name:
+          type: string
+          description: 房间名称。
+        kind:
+          $ref: "#/components/schemas/RoomKind"
+        federated:
+          type: boolean
+          description: 当前是否处于联邦状态。
+        federation_room_id:
+          type: string
+          description: 绑定的联邦房间 ID（未开启联邦时可为空）。
+        role:
+          $ref: "#/components/schemas/FederationRole"
+        owner_domain:
+          type: string
+          description: 持有方服务器域名。
+        read_only:
+          type: boolean
+          description: 退出联邦后镜像房间转为只读归档时为 `true`。
+
+    EnableFederationRequest:
+      type: object
+      description: 为房间开启或更新联邦状态的请求。
+      required: [actor_local_user_id, federation_room_id, role, owner_domain]
+      properties:
+        actor_local_user_id:
+          type: string
+          description: 操作者本地用户 ID；不得为影子用户。
+        federation_room_id:
+          type: string
+          description: 绑定到该房间的联邦房间 ID（`<ulid>@<owner_domain>`）。
+        role:
+          $ref: "#/components/schemas/FederationRole"
+        owner_domain:
+          type: string
+          description: 持有方服务器域名。
+
+    InviteRemoteUserRequest:
+      type: object
+      description: 邀请远端用户加入联邦房间的请求。
+      required: [actor_local_user_id, target_federation_id, txn_id]
+      properties:
+        actor_local_user_id:
+          type: string
+          description: 发起邀请的本地用户 ID；不得为影子用户。
+        target_federation_id:
+          type: string
+          description: 被邀请远端用户的联邦地址（`name@domain`）。
+        txn_id:
+          type: string
+          description: 本次邀请的事务幂等键。
+
+    InvitationRecord:
+      type: object
+      description: 已受理的远端邀请记录。
+      required: [invitation_id, local_room_id, federation_room_id, target_federation_id, txn_id, created_at]
+      properties:
+        invitation_id:
+          type: string
+          description: 站点分配的邀请 ID（按 `txn_id` 幂等返回同一值）。
+        local_room_id:
+          type: string
+          description: 本地房间 ID。
+        federation_room_id:
+          type: string
+          description: 联邦房间 ID。
+        target_federation_id:
+          type: string
+          description: 被邀请的远端用户地址。
+        txn_id:
+          type: string
+          description: 关联的事务幂等键。
+        created_at:
+          type: string
+          format: date-time
+          description: 邀请创建时间（RFC 3339 UTC）。
+
+    OpenDirectMessageRequest:
+      type: object
+      description: 发起跨站私聊请求。
+      required: [initiator_local_user_id, target_federation_id, federation_room_id, txn_id]
+      properties:
+        initiator_local_user_id:
+          type: string
+          description: 发起私聊的本地用户 ID；不得为影子用户。
+        target_federation_id:
+          type: string
+          description: 对端用户联邦地址（`name@domain`）。
+        federation_room_id:
+          type: string
+          description: 发起方站点分配的私聊联邦房间 ID。
+        txn_id:
+          type: string
+          description: 本次发起的事务幂等键。

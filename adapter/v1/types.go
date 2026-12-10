@@ -1,0 +1,468 @@
+package adapterv1
+
+import (
+	"encoding/json"
+	"time"
+)
+
+// ErrorDetail 描述适配接口返回的标准错误明细。
+type ErrorDetail struct {
+	// Code 是机器可读的稳定错误码；必填，由响应方生成。
+	Code ErrorCode `json:"code"`
+	// Message 是面向排障的人类可读错误说明；必填，由响应方生成。
+	Message string `json:"message"`
+	// Retryable 指示调用方是否应按退避策略重试；必填，由响应方生成。
+	Retryable bool `json:"retryable"`
+}
+
+// ErrorResponse 是所有非 2xx 适配接口响应的统一外层包装。
+type ErrorResponse struct {
+	// Error 包含具体的错误明细；必填，由响应方生成。
+	Error ErrorDetail `json:"error"`
+}
+
+// CapabilitiesResponse 声明站点实现的适配接口版本、能力集与推送支持情况。
+type CapabilitiesResponse struct {
+	// AdapterVersion 是适配接口主版本号（固定为 "v1"）；必填，由站点返回。
+	AdapterVersion string `json:"adapter_version"`
+	// Capabilities 是站点已支持的联邦能力标识列表；必填（可为空切片），由站点返回。
+	Capabilities []string `json:"capabilities"`
+	// SupportsPush 表示站点是否额外实现了向边车主动推送事件；必填，由站点返回。
+	SupportsPush bool `json:"supports_push"`
+}
+
+// OutboxEvent 表示站点在业务事务内写入发件箱的单条出站事件。
+type OutboxEvent struct {
+	// Cursor 是发件箱单调递增位置标识；必填，由站点在业务事务内分配且不可倒退。
+	Cursor string `json:"cursor"`
+	// EventID 是全局唯一的出站事件标识，供发件箱与推送两路去重；必填，由站点生成。
+	EventID string `json:"event_id"`
+	// EventType 是命名空间化事件类型（如 "kizuna.message.text"）；必填，由站点生成。
+	EventType string `json:"event_type"`
+	// LocalRoomID 是事件所属的站点本地房间 ID；必填，由站点生成。
+	LocalRoomID string `json:"local_room_id"`
+	// FederationRoomID 是房间绑定的联邦房间 ID（<ulid>@<owner_domain>）；可选，已绑定联邦时必填。
+	FederationRoomID string `json:"federation_room_id,omitempty"`
+	// ActorLocalUserID 是触发该事件的本地用户 ID；必填，由站点生成。
+	ActorLocalUserID string `json:"actor_local_user_id"`
+	// TxnID 是发送方本地事务幂等键，用于提交去重与回声确认；可选，消息与邀请类事件必填。
+	TxnID string `json:"txn_id,omitempty"`
+	// OccurredAt 是事件发生的 RFC 3339 UTC 时间戳；必填，由站点生成。
+	OccurredAt time.Time `json:"occurred_at"`
+	// Payload 是随 EventType 变化的结构化 JSON 对象；必填，由站点生成。
+	Payload json.RawMessage `json:"payload"`
+	// FallbackText 是必填纯文本回退摘要，对端不识别事件类型时直接展示；必填，由站点生成。
+	FallbackText string `json:"fallback_text"`
+}
+
+// OutboxResponse 是 GET /outbox 长轮询拉取的响应体。
+type OutboxResponse struct {
+	// Events 是按游标严格递增排序的事件列表；必填（无事件时须序列化为 []），由站点生成。
+	Events []OutboxEvent `json:"events"`
+	// NextCursor 是下次拉取应传入的 after 游标（无新事件时原样保持输入游标）；必填，由站点生成。
+	NextCursor string `json:"next_cursor"`
+	// HasMore 指示服务端在当前批次后是否仍有未拉取事件；必填，由站点生成。
+	HasMore bool `json:"has_more"`
+}
+
+// PushEventsRequest 是站点可选推送路径（outboxEventPush）发往边车的请求体。
+type PushEventsRequest struct {
+	// Events 是与发件箱结构完全一致的出站事件批；必填且非空，由站点生成。
+	Events []OutboxEvent `json:"events"`
+}
+
+// PushEventsResponse 是边车受理推送事件后的响应体。
+type PushEventsResponse struct {
+	// AcceptedIDs 是边车已受理并记录去重的 event_id 列表；必填，由边车生成。
+	AcceptedIDs []string `json:"accepted_ids"`
+}
+
+// UpsertShadowUserRequest 是边车请求站点创建或更新远端影子用户的载荷。
+type UpsertShadowUserRequest struct {
+	// FederationID 是远端用户联邦地址（name@domain）；必填，由边车提供，站点必须持久化并按其幂等。
+	FederationID string `json:"federation_id"`
+	// DisplayName 是用户当前展示昵称；必填，由边车提供。
+	DisplayName string `json:"display_name"`
+	// AvatarURL 是经边车代理后的头像 URL；可选，由边车提供。
+	AvatarURL string `json:"avatar_url,omitempty"`
+	// Bio 是用户简介；可选，由边车提供。
+	Bio string `json:"bio,omitempty"`
+}
+
+// ShadowUser 表示站点持久化的不可登录远端影子用户。
+type ShadowUser struct {
+	// LocalUserID 是站点分配的本地用户 ID；必填，对同一 FederationID 必须持久稳定。
+	LocalUserID string `json:"local_user_id"`
+	// FederationID 是远端用户联邦地址（name@domain）；必填，站点持久化保存。
+	FederationID string `json:"federation_id"`
+	// DisplayName 是当前展示昵称；必填，由站点返回。
+	DisplayName string `json:"display_name"`
+	// AvatarURL 是当前头像 URL；可选，匿名化后必须置空。
+	AvatarURL string `json:"avatar_url,omitempty"`
+	// Bio 是当前简介；可选，由站点返回。
+	Bio string `json:"bio,omitempty"`
+	// CanLogin 表示是否允许登录；必填，影子用户必须恒为 false。
+	CanLogin bool `json:"can_login"`
+	// Anonymized 表示该影子用户是否已执行注销匿名化；必填，由站点维护。
+	Anonymized bool `json:"anonymized"`
+	// UpdatedAt 是最近一次更新的 RFC 3339 UTC 时间；必填，由站点维护。
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// ShadowUserListResponse 是分页查询影子用户映射的响应体（供边车重建映射）。
+type ShadowUserListResponse struct {
+	// Items 是本页影子用户记录；必填（空页为 []），由站点返回。
+	Items []ShadowUser `json:"items"`
+	// NextCursor 是下一页游标；必填（无下一页可为空串），由站点返回。
+	NextCursor string `json:"next_cursor"`
+	// HasMore 指示是否存在下一页；必填，由站点返回。
+	HasMore bool `json:"has_more"`
+}
+
+// AnonymizeShadowUserRequest 是收到远端账号注销事件后匿名化影子用户的请求。
+type AnonymizeShadowUserRequest struct {
+	// EventFederationID 是 kizuna.user.deleted 事件的联邦 ID（幂等键）；必填，由边车提供。
+	EventFederationID string `json:"event_federation_id"`
+	// PlaceholderName 是匿名化后的展示名；可选，缺省由站点使用「已注销用户」。
+	PlaceholderName string `json:"placeholder_name,omitempty"`
+}
+
+// UpsertMirrorRoomRequest 是边车请求站点幂等创建或更新本地镜像房间的载荷。
+type UpsertMirrorRoomRequest struct {
+	// FederationRoomID 是持有方分配的联邦房间 ID（<ulid>@<owner_domain>）；必填，站点必须持久化并按其幂等。
+	FederationRoomID string `json:"federation_room_id"`
+	// OwnerDomain 是房间持有方服务器域名；必填，由边车提供。
+	OwnerDomain string `json:"owner_domain"`
+	// Name 是房间显示名称；必填，由边车提供。
+	Name string `json:"name"`
+	// Kind 是房间类别（group 或 direct）；必填，由边车提供。
+	Kind RoomKind `json:"kind"`
+}
+
+// MirrorRoom 表示站点持久化的本地镜像房间映射。
+type MirrorRoom struct {
+	// LocalRoomID 是站点分配的本地房间 ID；必填，对同一 FederationRoomID 必须持久稳定。
+	LocalRoomID string `json:"local_room_id"`
+	// FederationRoomID 是绑定的联邦房间 ID；必填，站点持久化保存。
+	FederationRoomID string `json:"federation_room_id"`
+	// OwnerDomain 是房间持有方域名；必填，由站点返回。
+	OwnerDomain string `json:"owner_domain"`
+	// Name 是房间显示名称；必填，由站点返回。
+	Name string `json:"name"`
+	// Kind 是房间类别（group 或 direct）；必填，由站点返回。
+	Kind RoomKind `json:"kind"`
+	// ReadOnly 指示该镜像房间是否因退出联邦已转为只读归档；必填，由站点维护。
+	ReadOnly bool `json:"read_only"`
+	// UpdatedAt 是最近更新时间（RFC 3339 UTC）；必填，由站点维护。
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// MirrorRoomListResponse 是分页查询镜像房间映射的响应体（供边车重建映射）。
+type MirrorRoomListResponse struct {
+	// Items 是本页镜像房间列表；必填（空页为 []），由站点返回。
+	Items []MirrorRoom `json:"items"`
+	// NextCursor 是下一页游标；必填，由站点返回。
+	NextCursor string `json:"next_cursor"`
+	// HasMore 指示是否存在下一页；必填，由站点返回。
+	HasMore bool `json:"has_more"`
+}
+
+// WriteMessageRequest 是边车以影子用户身份向房间代写消息的请求。
+type WriteMessageRequest struct {
+	// FederationID 是全局唯一联邦消息 ID（<ulid>@<origin_domain>）；必填，由边车提供，站点必须持久化并按其幂等。
+	FederationID string `json:"federation_id"`
+	// Seq 是持有方分配的房间序号（>= 1）；必填，由边车提供。
+	Seq int64 `json:"seq"`
+	// SenderFederationID 是发送者影子用户的联邦地址（name@domain）；必填，由边车提供。
+	SenderFederationID string `json:"sender_federation_id"`
+	// EventType 是命名空间化事件类型；必填，由边车提供。
+	EventType string `json:"event_type"`
+	// Content 是消息负载 JSON 对象；必填，由边车提供。
+	Content json.RawMessage `json:"content"`
+	// FallbackText 是必填纯文本回退摘要，站点不识别 EventType 时展示；必填，由边车提供。
+	FallbackText string `json:"fallback_text"`
+	// ReplyToFederationID 是被引用消息的联邦 ID；可选，由边车提供。
+	ReplyToFederationID string `json:"reply_to_federation_id,omitempty"`
+	// OriginTS 是事件产生时的 UTC 毫秒时间戳；必填，由边车提供。
+	OriginTS int64 `json:"origin_ts"`
+}
+
+// AckMessageRequest 是回声确认请求，用于将本地待确认消息凭 txn_id 落定。
+type AckMessageRequest struct {
+	// TxnID 是发送方站点在写本地待确认消息时生成的事务幂等键；必填，由边车回传。
+	TxnID string `json:"txn_id"`
+	// FederationID 是持有方确认后落定的联邦消息 ID；必填，站点必须持久化。
+	FederationID string `json:"federation_id"`
+	// Seq 是持有方分配的房间序号（>= 1）；必填，由边车提供。
+	Seq int64 `json:"seq"`
+}
+
+// MessageRecord 表示站点已持久化的联邦消息映射记录。
+type MessageRecord struct {
+	// LocalMessageID 是站点本地消息 ID；必填，对同一 FederationID 必须幂等稳定。
+	LocalMessageID string `json:"local_message_id"`
+	// LocalRoomID 是所属本地房间 ID；必填，由站点返回。
+	LocalRoomID string `json:"local_room_id"`
+	// FederationID 是持久化保存的联邦消息 ID；必填，由站点返回。
+	FederationID string `json:"federation_id"`
+	// Seq 是持有方分配的房间序号；必填，由站点返回。
+	Seq int64 `json:"seq"`
+	// SenderLocalUserID 是发送者的本地用户 ID（本地用户或影子用户）；必填，由站点返回。
+	SenderLocalUserID string `json:"sender_local_user_id"`
+	// SenderFederationID 是发送者的联邦地址；可选，影子用户发言必填。
+	SenderFederationID string `json:"sender_federation_id,omitempty"`
+	// EventType 是消息的事件类型；必填，由站点返回。
+	EventType string `json:"event_type"`
+	// Content 是当前消息负载对象（撤回后为空对象 {}）；必填，由站点返回。
+	Content json.RawMessage `json:"content"`
+	// FallbackText 是当前回退文本（撤回后为空串）；必填，由站点返回。
+	FallbackText string `json:"fallback_text"`
+	// ReplyToFederationID 是被引用消息的联邦 ID；可选，由站点返回。
+	ReplyToFederationID string `json:"reply_to_federation_id,omitempty"`
+	// TxnID 是回声确认关联的本地事务 ID；可选，本地发出的消息落定后保留。
+	TxnID string `json:"txn_id,omitempty"`
+	// Edited 表示消息是否已执行过编辑；必填，由站点维护。
+	Edited bool `json:"edited"`
+	// Redacted 表示消息是否已执行撤回；必填，由站点维护。
+	Redacted bool `json:"redacted"`
+	// CreatedAt 是消息落盘时间（RFC 3339 UTC）；必填，由站点维护。
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// MessageListResponse 是房间联邦消息映射分页列表的响应体。
+type MessageListResponse struct {
+	// Items 是本页消息映射列表；必填（空页为 []），由站点返回。
+	Items []MessageRecord `json:"items"`
+	// NextCursor 是下一页游标；必填，由站点返回。
+	NextCursor string `json:"next_cursor"`
+	// HasMore 指示是否存在下一页；必填，由站点返回。
+	HasMore bool `json:"has_more"`
+}
+
+// EditMessageRequest 是代写编辑消息的请求体。
+type EditMessageRequest struct {
+	// EditFederationID 是本次编辑事件的联邦 ID（幂等键）；必填，由边车提供。
+	EditFederationID string `json:"edit_federation_id"`
+	// SenderFederationID 是执行编辑的用户联邦地址；必填，由边车提供。
+	SenderFederationID string `json:"sender_federation_id"`
+	// Seq 是持有方分配的编辑事件序号（>= 1）；必填，由边车提供。
+	Seq int64 `json:"seq"`
+	// Content 是编辑后的新消息内容对象；必填，由边车提供。
+	Content json.RawMessage `json:"content"`
+	// FallbackText 是编辑后的新回退文本；必填，由边车提供。
+	FallbackText string `json:"fallback_text"`
+}
+
+// RedactMessageRequest 是代写撤回消息的请求体。
+type RedactMessageRequest struct {
+	// RedactFederationID 是本次撤回事件的联邦 ID（幂等键）；必填，由边车提供。
+	RedactFederationID string `json:"redact_federation_id"`
+	// SenderFederationID 是发起撤回的用户联邦地址；必填，由边车提供。
+	SenderFederationID string `json:"sender_federation_id"`
+	// Seq 是持有方分配的撤回事件序号（>= 1）；必填，由边车提供。
+	Seq int64 `json:"seq"`
+	// Reason 是可选撤回原因说明；可选，由边车提供。
+	Reason string `json:"reason,omitempty"`
+}
+
+// SetReactionRequest 是代写消息表情反应添加或移除的请求体。
+type SetReactionRequest struct {
+	// EventFederationID 是本次反应事件的联邦 ID（幂等键）；必填，由边车提供。
+	EventFederationID string `json:"event_federation_id"`
+	// SenderFederationID 是操作用户的联邦地址；必填，由边车提供。
+	SenderFederationID string `json:"sender_federation_id"`
+	// Emoji 是表情符号或规范短码；必填，由边车提供。
+	Emoji string `json:"emoji"`
+	// Action 指定添加（add）或移除（remove）；必填，由边车提供。
+	Action ReactionAction `json:"action"`
+	// Seq 是持有方分配的房间序号（>= 1）；必填，由边车提供。
+	Seq int64 `json:"seq"`
+}
+
+// ReactionRecord 表示消息表情反应执行后的当前状态。
+type ReactionRecord struct {
+	// MessageFederationID 是目标联邦消息 ID；必填，由站点返回。
+	MessageFederationID string `json:"message_federation_id"`
+	// SenderFederationID 是操作用户的联邦地址；必填，由站点返回。
+	SenderFederationID string `json:"sender_federation_id"`
+	// Emoji 是表情符号或规范短码；必填，由站点返回。
+	Emoji string `json:"emoji"`
+	// Active 表示执行后该反应是否处于激活状态；必填，由站点返回。
+	Active bool `json:"active"`
+}
+
+// MemberChangeRequest 是代写成员加入、离开、踢出、禁言或角色变更的请求体。
+type MemberChangeRequest struct {
+	// EventFederationID 是本次成员事件的联邦 ID（幂等键）；必填，由边车提供。
+	EventFederationID string `json:"event_federation_id"`
+	// Action 指定变更动作（join/leave/kick/mute/unmute/role）；必填，由边车提供。
+	Action MemberChangeAction `json:"action"`
+	// ActorFederationID 是执行该变更的操作者联邦地址；必填，由边车提供。
+	ActorFederationID string `json:"actor_federation_id"`
+	// Role 是加入或调整角色时的目标角色；可选，由边车提供。
+	Role MemberRole `json:"role,omitempty"`
+	// MutedUntil 是禁言截止的 RFC 3339 UTC 时间；可选，永久禁言或解除禁言时为 nil。
+	MutedUntil *time.Time `json:"muted_until,omitempty"`
+	// Reason 是踢出或禁言的原因说明；可选，由边车提供。
+	Reason string `json:"reason,omitempty"`
+	// Seq 是持有方分配的房间序号（>= 1）；必填，由边车提供。
+	Seq int64 `json:"seq"`
+}
+
+// RoomMember 表示房间内单个成员（本地用户或影子用户）的状态。
+type RoomMember struct {
+	// LocalUserID 是成员的本地用户 ID；必填，由站点返回。
+	LocalUserID string `json:"local_user_id"`
+	// FederationID 是远端影子用户的联邦地址（name@domain）；可选，影子用户必填。
+	FederationID string `json:"federation_id,omitempty"`
+	// IsShadow 指示该成员是否为影子用户；必填，由站点返回。
+	IsShadow bool `json:"is_shadow"`
+	// Role 是成员在房间内的当前角色；必填，由站点返回。
+	Role MemberRole `json:"role"`
+	// Active 指示成员当前是否仍在房间内；必填，由站点返回。
+	Active bool `json:"active"`
+	// Muted 指示成员当前是否被禁言；必填，由站点返回。
+	Muted bool `json:"muted"`
+	// MutedUntil 是禁言截止时间（RFC 3339 UTC）；可选，未设置期限或未禁言时为 nil。
+	MutedUntil *time.Time `json:"muted_until,omitempty"`
+}
+
+// RoomMemberListResponse 是查询房间成员列表的响应体。
+type RoomMemberListResponse struct {
+	// Items 是房间成员列表；必填（空时为 []），由站点返回。
+	Items []RoomMember `json:"items"`
+}
+
+// UpdateReadReceiptRequest 是同步远端成员已读水位的请求体。
+type UpdateReadReceiptRequest struct {
+	// FederationUserID 是远端用户的联邦地址；必填，由边车提供。
+	FederationUserID string `json:"federation_user_id"`
+	// LastReadSeq 是远端用户的已读房间序号水位（>= 1）；必填，由边车提供。
+	LastReadSeq int64 `json:"last_read_seq"`
+	// LastReadFederationID 是对应的最后一条已读消息联邦 ID；可选，由边车提供。
+	LastReadFederationID string `json:"last_read_federation_id,omitempty"`
+}
+
+// ReadReceipt 表示房间内某远端成员的当前已读水位。
+type ReadReceipt struct {
+	// LocalRoomID 是本地房间 ID；必填，由站点返回。
+	LocalRoomID string `json:"local_room_id"`
+	// FederationUserID 是远端用户联邦地址；必填，由站点返回。
+	FederationUserID string `json:"federation_user_id"`
+	// LastReadSeq 是单调递增的已读房间序号；必填，由站点返回。
+	LastReadSeq int64 `json:"last_read_seq"`
+	// UpdatedAt 是水位更新时间（RFC 3339 UTC）；必填，由站点维护。
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// EphemeralEventRequest 是向站点推送瞬态事件（正在输入或在线状态）的请求体。
+type EphemeralEventRequest struct {
+	// Kind 指定瞬态事件类别（typing 或 presence）；必填，由边车提供。
+	Kind EphemeralKind `json:"kind"`
+	// SenderFederationID 是事件来源远端用户地址；必填，由边车提供。
+	SenderFederationID string `json:"sender_federation_id"`
+	// Active 表示是否正在输入或是否在线；必填，由边车提供。
+	Active bool `json:"active"`
+	// TTLMS 是瞬态状态建议有效期（单位：毫秒，> 0）；可选，由边车提供。
+	TTLMS int64 `json:"ttl_ms,omitempty"`
+}
+
+// UserPrivacySettings 表示本地用户的联邦隐私偏好设置。
+type UserPrivacySettings struct {
+	// AllowFederatedDM 表示是否允许同联邦房间的外站用户发起私聊（默认 true）；必填，由站点维护。
+	AllowFederatedDM bool `json:"allow_federated_dm"`
+	// ShareReadReceipts 表示是否允许跨站外发已读水位；必填，由站点维护。
+	ShareReadReceipts bool `json:"share_read_receipts"`
+	// SharePresence 表示是否允许跨站外发在线状态；必填，由站点维护。
+	SharePresence bool `json:"share_presence"`
+}
+
+// LocalUser 表示站点查询接口返回的本地用户资料与隐私设置。
+type LocalUser struct {
+	// LocalUserID 是站点本地用户 ID；必填，由站点返回。
+	LocalUserID string `json:"local_user_id"`
+	// DisplayName 是展示昵称；必填，由站点返回。
+	DisplayName string `json:"display_name"`
+	// AvatarURL 是头像 URL；可选，由站点返回。
+	AvatarURL string `json:"avatar_url,omitempty"`
+	// Bio 是用户简介；可选，由站点返回。
+	Bio string `json:"bio,omitempty"`
+	// IsShadow 指示该用户是否为影子用户；必填，由站点返回。
+	IsShadow bool `json:"is_shadow"`
+	// CanLogin 指示该用户是否允许登录；必填，当 IsShadow 为 true 时必须恒为 false。
+	CanLogin bool `json:"can_login"`
+	// FederationID 是影子用户绑定的远端联邦地址；可选，影子用户必填。
+	FederationID string `json:"federation_id,omitempty"`
+	// Privacy 是用户的联邦隐私开关；必填，由站点返回。
+	Privacy UserPrivacySettings `json:"privacy"`
+}
+
+// Room 表示站点本地房间的元信息与联邦状态。
+type Room struct {
+	// LocalRoomID 是站点本地房间 ID；必填，由站点返回。
+	LocalRoomID string `json:"local_room_id"`
+	// Name 是房间名称；必填，由站点返回。
+	Name string `json:"name"`
+	// Kind 是房间类别（group 或 direct）；必填，由站点返回。
+	Kind RoomKind `json:"kind"`
+	// Federated 表示房间当前是否开启联邦；必填，由站点返回。
+	Federated bool `json:"federated"`
+	// FederationRoomID 是绑定的联邦房间 ID；可选，开启联邦或历史归档房间必填。
+	FederationRoomID string `json:"federation_room_id,omitempty"`
+	// Role 表示本站在该房间中的联邦角色（none/owner/mirror）；必填，由站点返回。
+	Role FederationRole `json:"role"`
+	// OwnerDomain 是持有方服务器域名；可选，开启联邦时必填。
+	OwnerDomain string `json:"owner_domain,omitempty"`
+	// ReadOnly 指示退出联邦后的镜像房间是否处于只读归档状态；必填，由站点维护。
+	ReadOnly bool `json:"read_only"`
+}
+
+// EnableFederationRequest 是为本地房间开启或更新联邦配置的请求体。
+type EnableFederationRequest struct {
+	// ActorLocalUserID 是发起操作的本地用户 ID；必填，不得为影子用户。
+	ActorLocalUserID string `json:"actor_local_user_id"`
+	// FederationRoomID 是绑定给该房间的联邦房间 ID（<ulid>@<owner_domain>）；必填，由边车提供。
+	FederationRoomID string `json:"federation_room_id"`
+	// Role 是本站在该房间中的联邦角色（owner 或 mirror）；必填，由边车提供。
+	Role FederationRole `json:"role"`
+	// OwnerDomain 是持有方服务器域名；必填，由边车提供。
+	OwnerDomain string `json:"owner_domain"`
+}
+
+// InviteRemoteUserRequest 是邀请远端用户加入联邦房间的请求体。
+type InviteRemoteUserRequest struct {
+	// ActorLocalUserID 是发起邀请的本地用户 ID；必填，不得为影子用户。
+	ActorLocalUserID string `json:"actor_local_user_id"`
+	// TargetFederationID 是被邀请远端用户的联邦地址（name@domain）；必填，由调用方提供。
+	TargetFederationID string `json:"target_federation_id"`
+	// TxnID 是本次邀请的事务幂等键；必填，由调用方提供。
+	TxnID string `json:"txn_id"`
+}
+
+// InvitationRecord 表示已受理的远端邀请记录。
+type InvitationRecord struct {
+	// InvitationID 是站点分配的邀请记录 ID；必填，按 TxnID 幂等稳定。
+	InvitationID string `json:"invitation_id"`
+	// LocalRoomID 是本地房间 ID；必填，由站点返回。
+	LocalRoomID string `json:"local_room_id"`
+	// FederationRoomID 是联邦房间 ID；必填，由站点返回。
+	FederationRoomID string `json:"federation_room_id"`
+	// TargetFederationID 是被邀请的远端用户地址；必填，由站点返回。
+	TargetFederationID string `json:"target_federation_id"`
+	// TxnID 是关联的事务幂等键；必填，由站点返回。
+	TxnID string `json:"txn_id"`
+	// CreatedAt 是邀请创建时间（RFC 3339 UTC）；必填，由站点维护。
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// OpenDirectMessageRequest 是发起跨站私聊的请求体。
+type OpenDirectMessageRequest struct {
+	// InitiatorLocalUserID 是发起私聊的本地用户 ID；必填，不得为影子用户。
+	InitiatorLocalUserID string `json:"initiator_local_user_id"`
+	// TargetFederationID 是对端用户的联邦地址（name@domain）；必填，由调用方提供。
+	TargetFederationID string `json:"target_federation_id"`
+	// FederationRoomID 是发起方分配的私聊联邦房间 ID；必填，由调用方提供。
+	FederationRoomID string `json:"federation_room_id"`
+	// TxnID 是本次发起的事务幂等键；必填，由调用方提供。
+	TxnID string `json:"txn_id"`
+}
