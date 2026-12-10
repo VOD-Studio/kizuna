@@ -1,0 +1,292 @@
+// Package store 定义边车的领域仓储接口（ADR-0005）。
+//
+// 业务逻辑只依赖本包的接口；SQL 方言与迁移放在各驱动子包中（当前为 sqlite）。
+// 映射表（room_map、user_map、message_map）可以从站点适配接口重建；
+// 房间状态、事件日志与投递游标不可从站点重建，持有方依靠快照保护。
+package store
+
+import (
+	"context"
+	"errors"
+	"time"
+)
+
+// ErrNotFound 表示查询的记录不存在。
+var ErrNotFound = errors.New("store: not found")
+
+// ErrConflict 表示写入违反唯一性约束（如同一房间序号已有不同事件）。
+var ErrConflict = errors.New("store: conflict")
+
+// Role 是本服务器在某个联邦房间中的角色。
+type Role string
+
+// 房间角色。
+const (
+	RoleOwner  Role = "owner"
+	RoleMirror Role = "mirror"
+)
+
+// RoomState 是联邦房间在本服务器上的生命周期状态。
+type RoomState string
+
+// 房间状态。
+const (
+	// RoomActive 表示正常联邦中。
+	RoomActive RoomState = "active"
+	// RoomLeft 仅用于镜像方：本站已没有有效成员，等待再次被邀请。
+	RoomLeft RoomState = "left"
+	// RoomArchived 表示已退出联邦、只读归档。
+	RoomArchived RoomState = "archived"
+)
+
+// Room 是一个联邦房间在本服务器上的状态。
+type Room struct {
+	// ID 是联邦房间 ID（<ulid>@<owner_domain>）。
+	ID string
+	// Role 是本服务器的角色。
+	Role Role
+	// OwnerDomain 是持有方域名。
+	OwnerDomain string
+	// Kind 是房间类别（group 或 direct）。
+	Kind string
+	// Name 是房间名称。
+	Name string
+	// State 是生命周期状态。
+	State RoomState
+	// LastSeq 对持有方是最后分配的序号，对镜像方是已连续存储的最高序号。
+	LastSeq int64
+	// BaseSeq 是镜像方当前加入点减一；不可见区间的事件不会被请求或应用。
+	BaseSeq int64
+	// AppliedSeq 是已按序应用到本地站点的最高序号，恒不大于 LastSeq。
+	AppliedSeq int64
+	// ApplyAttempts、ApplyNextAt、ApplyError 记录应用到站点的退避状态。
+	ApplyAttempts int
+	ApplyNextAt   time.Time
+	ApplyError    string
+	// BackfillNeeded 表示镜像方检测到缺口或需要追平，等待向持有方补发。
+	BackfillNeeded bool
+	// BackfillAttempts 与 BackfillNextAt 记录补发的退避状态。
+	BackfillAttempts int
+	BackfillNextAt   time.Time
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
+
+// Event 是事件日志中的一条持久化房间事件。
+type Event struct {
+	RoomID string
+	Seq    int64
+	// ID 是事件联邦 ID；无效墓碑使用合成 ID。
+	ID     string
+	Sender string
+	TxnID  string
+	Type   string
+	// Body 是完整的 JSON 事件信封。
+	Body []byte
+	// Invalid 表示该序号上的事件无法解析或校验失败，以墓碑占位保持序号连续，应用时跳过。
+	Invalid bool
+}
+
+// Member 是联邦房间成员的状态。
+type Member struct {
+	RoomID string
+	// UserID 是成员联邦地址。
+	UserID string
+	// Domain 是成员所属服务器域名。
+	Domain     string
+	Role       string
+	Active     bool
+	Muted      bool
+	MutedUntil *time.Time
+	// SinceSeq 是成员最近一次加入的事件序号；UpdatedSeq 是最近一次状态变更的序号。
+	SinceSeq   int64
+	UpdatedSeq int64
+}
+
+// RoomServer 是持有方为每个参与服务器维护的可见窗口与投递游标。
+type RoomServer struct {
+	RoomID string
+	Server string
+	// SinceSeq 与 UntilSeq 构成可见窗口；UntilSeq 为 0 表示窗口仍开放。
+	SinceSeq int64
+	UntilSeq int64
+	// DeliveredSeq 是对端已确认的最高序号。
+	DeliveredSeq  int64
+	Attempts      int
+	NextAttemptAt time.Time
+	LastError     string
+}
+
+// Delivery 是一个到期的投递任务：某房间需要向某服务器投递 (DeliveredSeq, EndSeq] 区间。
+type Delivery struct {
+	RoomServer
+	// EndSeq 是本次可投递的最高序号：min(房间 LastSeq, 窗口 UntilSeq)。
+	EndSeq int64
+}
+
+// SubmitItem 是镜像方等待提交给持有方的本地事件。
+type SubmitItem struct {
+	ID            int64
+	RoomID        string
+	Owner         string
+	EventID       string
+	Body          []byte
+	Attempts      int
+	NextAttemptAt time.Time
+	LastError     string
+	CreatedAt     time.Time
+}
+
+// DeadLetter 记录无法自动处理的事件，供运维排查。
+type DeadLetter struct {
+	ID int64
+	// Kind 是来源环节，如 outbox、submit、deliver、apply。
+	Kind      string
+	RoomID    string
+	EventID   string
+	Peer      string
+	Code      string
+	Message   string
+	Body      []byte
+	CreatedAt time.Time
+}
+
+// UserMapping 是远端用户在本地站点的影子用户映射与资料缓存。
+type UserMapping struct {
+	FederationID string
+	LocalUserID  string
+	DisplayName  string
+	// ProfileStale 表示资料是回退值或已过期，需要后台重新拉取。
+	ProfileStale    bool
+	RefreshAttempts int
+	NextRefreshAt   time.Time
+	UpdatedAt       time.Time
+}
+
+// MessageMapping 是联邦消息与本地消息的映射。
+type MessageMapping struct {
+	FederationID   string
+	RoomID         string
+	LocalMessageID string
+	Seq            int64
+}
+
+// PeerKey 是缓存的对端公钥。
+type PeerKey struct {
+	Domain    string
+	KID       string
+	PublicKey []byte
+	Status    string
+	// NotBefore 与 ExpiresAt 为零值表示未设置。
+	NotBefore time.Time
+	ExpiresAt time.Time
+	FetchedAt time.Time
+}
+
+// Store 是边车存储的入口。Update 与 View 不可嵌套调用。
+type Store interface {
+	// Update 在一个写事务中执行 fn；fn 返回错误时回滚。
+	Update(ctx context.Context, fn func(Tx) error) error
+	// View 在一个只读语义的事务中执行 fn。
+	View(ctx context.Context, fn func(Tx) error) error
+	// Snapshot 生成一致性快照到 path（文件不得已存在）。
+	Snapshot(ctx context.Context, path string) error
+	// Close 关闭存储。
+	Close() error
+}
+
+// Tx 聚合事务内可用的全部仓储。
+type Tx interface {
+	KVRepo
+	RoomRepo
+	EventRepo
+	MemberRepo
+	DeliveryRepo
+	MappingRepo
+	SecurityRepo
+}
+
+// KVRepo 保存零散的单值状态（如发件箱游标）与发件箱去重表。
+type KVRepo interface {
+	GetKV(ctx context.Context, key string) (string, bool, error)
+	SetKV(ctx context.Context, key, value string) error
+	// MarkOutboxSeen 记录发件箱事件已处理；首次记录返回 true。
+	MarkOutboxSeen(ctx context.Context, eventID string, now time.Time) (bool, error)
+}
+
+// RoomRepo 管理联邦房间状态。
+type RoomRepo interface {
+	GetRoom(ctx context.Context, roomID string) (Room, error)
+	InsertRoom(ctx context.Context, r Room) error
+	UpdateRoom(ctx context.Context, r Room) error
+	ListRooms(ctx context.Context) ([]Room, error)
+	// ListRoomsToApply 返回存在未应用事件且退避已到期的房间。
+	ListRoomsToApply(ctx context.Context, now time.Time) ([]Room, error)
+	// ListRoomsToBackfill 返回由 owner 持有、需要补发且退避已到期的镜像房间。
+	ListRoomsToBackfill(ctx context.Context, owner string, now time.Time) ([]Room, error)
+}
+
+// EventRepo 管理房间事件日志。
+type EventRepo interface {
+	// InsertEvent 写入事件；同一 (房间, 序号) 已存在相同事件时返回 false，存在不同事件时返回 ErrConflict。
+	InsertEvent(ctx context.Context, e Event, now time.Time) (bool, error)
+	GetEvent(ctx context.Context, roomID string, seq int64) (Event, error)
+	GetEventByID(ctx context.Context, eventID string) (Event, error)
+	GetEventByTxn(ctx context.Context, roomID, sender, txnID string) (Event, error)
+	// ListEvents 返回 (afterSeq, toSeq] 区间内按序号升序的事件，最多 limit 条。
+	ListEvents(ctx context.Context, roomID string, afterSeq, toSeq int64, limit int) ([]Event, error)
+	// MaxStoredSeq 返回房间内已存储的最高序号（可能不连续）。
+	MaxStoredSeq(ctx context.Context, roomID string) (int64, error)
+}
+
+// MemberRepo 管理联邦房间成员。
+type MemberRepo interface {
+	UpsertMember(ctx context.Context, m Member) error
+	GetMember(ctx context.Context, roomID, userID string) (Member, error)
+	ListMembers(ctx context.Context, roomID string, activeOnly bool) ([]Member, error)
+	// UserSharesRoomWith 判断 userID 是否与 domain 所属服务器至少同在一个联邦房间。
+	UserSharesRoomWith(ctx context.Context, userID, domain string) (bool, error)
+}
+
+// DeliveryRepo 管理持有方投递游标、镜像方提交队列与死信。
+type DeliveryRepo interface {
+	UpsertRoomServer(ctx context.Context, rs RoomServer) error
+	GetRoomServer(ctx context.Context, roomID, server string) (RoomServer, error)
+	ListRoomServers(ctx context.Context, roomID string) ([]RoomServer, error)
+	// ListDueDeliveries 返回需要向 server 投递且退避已到期的房间。
+	ListDueDeliveries(ctx context.Context, server string, now time.Time) ([]Delivery, error)
+	EnqueueSubmit(ctx context.Context, item SubmitItem) error
+	// NextSubmit 返回 owner 队列中最早的到期条目；队首未到期时返回 ErrNotFound，保证同一持有方的提交顺序。
+	NextSubmit(ctx context.Context, owner string, now time.Time) (SubmitItem, error)
+	UpdateSubmit(ctx context.Context, item SubmitItem) error
+	DeleteSubmit(ctx context.Context, id int64) error
+	CountSubmits(ctx context.Context) (int, error)
+	AddDeadLetter(ctx context.Context, dl DeadLetter) error
+	ListDeadLetters(ctx context.Context, limit int) ([]DeadLetter, error)
+}
+
+// MappingRepo 管理可从站点重建的 ID 映射。
+type MappingRepo interface {
+	SetRoomMapping(ctx context.Context, roomID, localRoomID string) error
+	GetLocalRoomID(ctx context.Context, roomID string) (string, error)
+	GetRoomIDByLocal(ctx context.Context, localRoomID string) (string, error)
+	GetUserMapping(ctx context.Context, federationID string) (UserMapping, error)
+	UpsertUserMapping(ctx context.Context, u UserMapping) error
+	// ListUsersToRefresh 返回资料过期且退避已到期的影子用户。
+	ListUsersToRefresh(ctx context.Context, now time.Time, limit int) ([]UserMapping, error)
+	UpsertMessageMapping(ctx context.Context, m MessageMapping) error
+	GetMessageMapping(ctx context.Context, federationID string) (MessageMapping, error)
+	// ClearMappings 清空全部映射表，供重建流程使用。
+	ClearMappings(ctx context.Context) error
+	// CountMappings 返回房间、用户、消息三张映射表的行数。
+	CountMappings(ctx context.Context) (rooms, users, messages int, err error)
+}
+
+// SecurityRepo 管理防重放 nonce 与对端公钥缓存。
+type SecurityRepo interface {
+	// InsertNonce 记录 (domain, nonce)；已存在时返回 false，表示重放。
+	InsertNonce(ctx context.Context, domain, nonce string, expiresAt time.Time) (bool, error)
+	PurgeNonces(ctx context.Context, now time.Time) (int64, error)
+	ReplacePeerKeys(ctx context.Context, domain string, keys []PeerKey) error
+	ListPeerKeys(ctx context.Context, domain string) ([]PeerKey, error)
+}
