@@ -4,10 +4,10 @@
 
 ## 已就绪能力
 
-- **边车核心**：RFC 9421 签名与防重放、对端白名单、持有方定序、投递与补发、宕机恢复、群房间文字消息与真实身份、可从站点重建的 ID 映射；部署见[部署指南](docs/guides/deployment.md)
-- **协议规范与架构决策**：[服务器间协议 v1](docs/protocol/v1.md)、[架构决策记录](docs/README.md) 与 [领域术语表](CONTEXT.md)
-- **适配接口契约与 Go 类型包**：[OpenAPI 3.1 规范](api/adapter/v1/openapi.yaml) 与零内部依赖类型包 `github.com/VOD-Studio/kizuna/adapter/v1`
-- **黑盒一致性测试套件与内存参考站点**：通过 `kizuna conformance` 对任一站点适配接口跑验收，输出人类可读与 JSON 报告
+- **边车核心与富消息**：RFC 9421 签名防重放、白名单、持有方定序、投递补发与宕机恢复、图片/贴纸签名媒体代理、引用降级、编辑撤回、表情反应、拍一拍、持有方权威计票投票、资料同步与能力协商回退
+- **跨站私聊与状态同步**：发起方持有私聊（共同房间与隐私开关双侧校验）、已读水位断线最终一致与隐私开关、正在输入与在线状态瞬态通道（不补发、不外发离线时间）
+- **治理、隐私与运维**：踢人/禁言/角色/撤销邀请广播、用户/服务器屏蔽与解封补发、账号注销匿名化、退出联邦只读归档、内网管理接口与运维 CLI、Prometheus `/metrics` 指标；部署见[部署指南](docs/guides/deployment.md)
+- **协议规范、契约与一致性套件**：[服务器间协议 v1](docs/protocol/v1.md)、[OpenAPI 3.1](api/adapter/v1/openapi.yaml)、零依赖 Go 类型包 `adapter/v1` 及黑盒验收工具 `kizuna conformance`
 
 ## 运行边车
 

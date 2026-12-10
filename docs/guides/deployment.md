@@ -58,11 +58,15 @@ location /_kizuna/           { proxy_pass http://kizuna:8448; client_max_body_si
 
 | 方向 | 地址 | 说明 |
 |---|---|---|
-| 边车 → 站点 | `site.adapter_url` | 适配接口，Bearer 共享密钥 |
-| 站点 → 边车（可选） | `http://kizuna:8449/local/v1/outbox/push` | 写入发件箱后推送，消除长轮询延迟；边车只用它唤醒拉取，事件一律按游标顺序处理 |
-| 站点 → 边车 | `POST http://kizuna:8449/local/v1/rooms/{local_room_id}/federate` | 请求体 `{"actor_local_user_id": "..."}`；边车生成联邦房间 ID 并回调 `PUT /rooms/{room_id}/federation` |
+| 边车 → 站点 | `site.adapter_url` | 适配接口（含 `GET /media/{media_id}` 本地媒体拉取），Bearer 共享密钥 |
+| 站点 → 边车（可选） | `POST http://kizuna:8449/local/v1/outbox/push` | 写入发件箱后推送，消除长轮询延迟；边车按游标顺序处理并按 `event_id` 去重 |
+| 站点 → 边车 | `POST http://kizuna:8449/local/v1/rooms/{local_room_id}/federate` | 为本地群开启联邦，请求体 `{"actor_local_user_id": "..."}` |
+| 站点 → 边车 | `POST http://kizuna:8449/local/v1/rooms/{local_room_id}/unfederate` | 退出房间联邦，镜像房间转为只读归档并停止投递 |
+| 站点 → 边车 | `POST http://kizuna:8449/local/v1/direct-messages` | 发起跨站私聊（校验共同联邦房间与接收方 `allow_federated_dm` 开关） |
+| 站点 → 边车 | `POST http://kizuna:8449/local/v1/ephemeral` | 低延迟推送正在输入/在线状态（瞬态通道，不重试不补发，遵守 `share_presence`） |
+| 客户端/站点 → 边车 | `GET http://kizuna:8449/local/v1/media/{media_id}?exp=...&sig=...` | 签名媒体代理访问，规避防盗链与明文外链；受大小、MIME 与缓存上限约束 |
 
-开启联邦以后，站点照常在发件箱里写入本地消息、邀请、加入与离开，边车会把它们转发给持有方或对端。运维也可以在命令行开启联邦：
+开启联邦以后，站点在发件箱写入消息（文字、图片、贴纸、引用、编辑、撤回、反应、拍一拍、投票）、已读水位、资料变更、账号注销、治理与退出联邦事件，边车自动完成签名、定序、投递与补发。
 
 ```bash
 kizuna room federate --config /etc/kizuna/config.yaml --room <本地房间 ID> --actor <本地用户 ID>
@@ -70,24 +74,46 @@ kizuna room federate --config /etc/kizuna/config.yaml --room <本地房间 ID> -
 
 ## 4. 与对端建立联邦
 
-双方互相把对方加入 `peers`（域名 + endpoint），并确认能访问对方的 well-known：
+双方互相把对方加入 `peers`（配置文件或运行期 `kizuna peers add`），并确认能访问对方的 well-known：
 
 ```bash
 curl -s https://site-b.example/.well-known/kizuna | jq '.server, .capabilities, [.keys[].kid]'
 ```
 
-`capabilities` 是边车已实现的能力与站点声明能力的交集。
+`capabilities` 是边车已实现的能力与站点声明能力的交集；对端不支持某项扩展能力时自动按 `fallback_text` 降级显示。
 
-## 运维
+## 5. 运维与监控
 
-| 任务 | 命令或端点 |
+| 任务 | CLI / 内网接口（8449，Bearer 鉴权） |
 |---|---|
-| 运行状态、待提交事件、未应用与未投递事件、最近的死信 | `kizuna status`（`GET /local/v1/status`） |
-| 存活与就绪探针 | `GET /healthz`、`GET /readyz`（站点不可达时就绪返回 503） |
-| 立即生成快照 | `kizuna snapshot`；定时快照保存在 `storage.snapshot.dir` |
-| 从站点重建 ID 映射 | `kizuna mappings rebuild`；边车启动时若映射表为空，也会自动重建 |
+| 运行状态与死信概览 | `kizuna status`（`GET /local/v1/status`） |
+| 存活与就绪探针 | `GET /healthz`、`GET /readyz`（站点不可达时返回 503） |
+| Prometheus 监控指标 | `GET /metrics`（无需鉴权，仅内网监听） |
+| 联邦房间状态与退出联邦 | `kizuna room list` / `kizuna room unfederate`（`GET /local/v1/rooms`） |
+| 白名单对端动态管理 | `kizuna peers list\|add\|remove`（`/local/v1/peers`） |
+| 用户/服务器屏蔽与解封 | `kizuna blocks list\|add\|remove`（`/local/v1/blocks`；解封服务器自动补发） |
+| 死信查看、重放与清理 | `kizuna dead-letters list\|replay\|delete`（`/local/v1/dead-letters`） |
+| 立即生成快照 / 重建映射 | `kizuna snapshot` / `kizuna mappings rebuild` |
+
+### Prometheus 指标
+
+在同机内网 Prometheus 配置抓取 `kizuna:8449/metrics`：
+
+```yaml
+scrape_configs:
+  - job_name: kizuna
+    static_configs:
+      - targets: ["kizuna:8449"]
+```
+
+核心指标：
+- 队列深度：`kizuna_submit_queue_depth`、`kizuna_undelivered_events`、`kizuna_unapplied_events`、`kizuna_dead_letters_total`
+- 投递延迟与失败率：`kizuna_delivery_duration_seconds`（Histogram）、`kizuna_deliveries_total{result="success|error"}`、`kizuna_submits_total{result="success|error"}`
+- 治理与媒体代理：`kizuna_blocked_events_total{kind="user|server"}`、`kizuna_media_proxy_requests_total{result="hit|miss|rejected|error"}`
 
 ### 密钥轮换
+
+支持 CLI 或内网管理接口（`/local/v1/keys/*`，调用后立即生效无需重启）：
 
 ```bash
 kizuna keys prepare           # 1. 预发布：新增 verify_only 密钥，至少等待 1 小时（对端缓存上限）
@@ -103,14 +129,14 @@ kizuna keys retire <旧 kid>   # 3. 退场：重叠期（至少 1 小时）后�
 |---|---|
 | 仅映射表 | 自动或执行 `kizuna mappings rebuild`，依据站点持久化的 `federation_id` 重建 |
 | 镜像房间状态 | 重建映射时从站点消息恢复，然后向持有方补发 |
-| 持有房间的事件日志 | 只能从快照恢复：停止边车，用最近的快照文件替换 `storage.path`，再启动。映射重建的输出或启动日志中出现 `orphan_owner_rooms` 时说明需要恢复快照 |
+| 持有房间的事件日志 | 停止边车，用最近的快照文件替换 `storage.path`，再启动。映射重建输出 `orphan_owner_rooms` 时说明需要恢复快照 |
 
-### 死信
+### 死信查看与重放
 
-无法自动处理的事件会写入死信，不会阻塞后续事件，常见原因如下：
+无法自动处理的事件会写入死信，不会阻塞后续事件。排查恢复后可按 ID 重放或清理：
 
-- 对端拒绝了本站提交的事件，例如发送者已被移出群聊。
-- 站点拒绝了代写请求，例如回声确认找不到对应的待确认消息。
-- 本站发件箱里出现了当前版本尚未支持的事件类型。
-
-`kizuna status` 会列出最近的死信及原因。
+```bash
+kizuna dead-letters list --config /etc/kizuna/config.yaml
+kizuna dead-letters replay --config /etc/kizuna/config.yaml --id <死信 ID>
+kizuna dead-letters delete --config /etc/kizuna/config.yaml --id <死信 ID>
+```

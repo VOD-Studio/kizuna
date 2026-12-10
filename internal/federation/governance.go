@@ -1020,7 +1020,7 @@ func (e *Engine) AddPeer(ctx context.Context, cfg config.Peer) error {
 	}); err != nil {
 		return err
 	}
-	e.ensurePeerWorkers(cfg.Domain)
+	e.ensurePeerWorkers(ctx, cfg.Domain)
 	return nil
 }
 

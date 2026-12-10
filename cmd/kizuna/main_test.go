@@ -137,3 +137,20 @@ func TestKeysLifecycleCLI(t *testing.T) {
 		t.Fatalf("unknown room subcommand exit = %d, want 2", code)
 	}
 }
+
+func TestAdminSubcommandValidation(t *testing.T) {
+	for _, args := range [][]string{
+		{"peers"},
+		{"peers", "unknown"},
+		{"blocks"},
+		{"blocks", "unknown"},
+		{"dead-letters"},
+		{"dead-letters", "unknown"},
+		{"room", "unknown"},
+	} {
+		var out, errOut bytes.Buffer
+		if code := run(args, &out, &errOut); code != 2 {
+			t.Errorf("run(%v) exit = %d, want 2", args, code)
+		}
+	}
+}

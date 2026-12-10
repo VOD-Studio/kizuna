@@ -168,7 +168,7 @@ func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request, origin stri
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
+	_, _ = w.Write(data) //nolint:gosec // 媒体字节已通过 MIME 白名单与内容嗅探，并设置 X-Content-Type-Options: nosniff。
 }
 
 func (s *Server) handleEphemeral(w http.ResponseWriter, r *http.Request, origin string, body []byte) {

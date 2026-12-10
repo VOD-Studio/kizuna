@@ -14,15 +14,32 @@ import (
 
 // 本地接口路径；只在内网监听，与适配接口共用同一共享密钥。
 const (
-	PathPush       = "/local/v1/outbox/push"
-	PathFederate   = "/local/v1/rooms/{local_room_id}/federate"
-	PathRebuild    = "/local/v1/mappings/rebuild"
-	PathStatus     = "/local/v1/status"
-	PathSnapshot   = "/local/v1/snapshot"
-	PathHealth     = "/healthz"
-	PathReadiness  = "/readyz"
-	maxPushEvents  = 200
-	maxLocalBodyMB = 4
+	PathPush        = "/local/v1/outbox/push"
+	PathFederate    = "/local/v1/rooms/{local_room_id}/federate"
+	PathUnfederate  = "/local/v1/rooms/{local_room_id}/unfederate"
+	PathRooms       = "/local/v1/rooms"
+	PathDMOpen      = "/local/v1/direct-messages"
+	PathEphemeral   = "/local/v1/ephemeral"
+	PathMedia       = "/local/v1/media/{media_id}"
+	PathPeers       = "/local/v1/peers"
+	PathPeerItem    = "/local/v1/peers/{domain}"
+	PathKeys        = "/local/v1/keys"
+	PathKeysPrepare = "/local/v1/keys/prepare"
+	PathKeyActivate = "/local/v1/keys/{kid}/activate"
+	PathKeyRetire   = "/local/v1/keys/{kid}/retire"
+	PathDeadLetters = "/local/v1/dead-letters"
+	PathDeadReplay  = "/local/v1/dead-letters/{id}/replay"
+	PathDeadItem    = "/local/v1/dead-letters/{id}"
+	PathBlocks      = "/local/v1/blocks"
+	PathBlockItem   = "/local/v1/blocks/{kind}/{target}"
+	PathRebuild     = "/local/v1/mappings/rebuild"
+	PathStatus      = "/local/v1/status"
+	PathSnapshot    = "/local/v1/snapshot"
+	PathMetrics     = "/metrics"
+	PathHealth      = "/healthz"
+	PathReadiness   = "/readyz"
+	maxPushEvents   = 200
+	maxLocalBodyMB  = 4
 )
 
 // FederateRequest 是开启联邦的请求体。
@@ -57,8 +74,28 @@ func (a *App) localRoutes() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	mux.HandleFunc("GET "+PathReadiness, a.handleReady)
+	mux.HandleFunc("GET "+PathMetrics, a.handleMetrics)
+	// 签名媒体代理端点使用 HMAC-SHA256 查询参数鉴权，供站点/客户端直接渲染远端图片。
+	mux.Handle("GET "+PathMedia, a.media)
 	mux.HandleFunc("POST "+PathPush, a.auth(a.handlePush))
 	mux.HandleFunc("POST "+PathFederate, a.auth(a.handleFederate))
+	mux.HandleFunc("POST "+PathUnfederate, a.auth(a.handleUnfederate))
+	mux.HandleFunc("GET "+PathRooms, a.auth(a.handleListRooms))
+	mux.HandleFunc("POST "+PathDMOpen, a.auth(a.handleOpenDM))
+	mux.HandleFunc("POST "+PathEphemeral, a.auth(a.handleLocalEphemeral))
+	mux.HandleFunc("GET "+PathPeers, a.auth(a.handleListPeers))
+	mux.HandleFunc("POST "+PathPeers, a.auth(a.handleAddPeer))
+	mux.HandleFunc("DELETE "+PathPeerItem, a.auth(a.handleRemovePeer))
+	mux.HandleFunc("GET "+PathKeys, a.auth(a.handleListKeys))
+	mux.HandleFunc("POST "+PathKeysPrepare, a.auth(a.handlePrepareKey))
+	mux.HandleFunc("POST "+PathKeyActivate, a.auth(a.handleActivateKey))
+	mux.HandleFunc("POST "+PathKeyRetire, a.auth(a.handleRetireKey))
+	mux.HandleFunc("GET "+PathDeadLetters, a.auth(a.handleListDeadLetters))
+	mux.HandleFunc("POST "+PathDeadReplay, a.auth(a.handleReplayDeadLetter))
+	mux.HandleFunc("DELETE "+PathDeadItem, a.auth(a.handleDeleteDeadLetter))
+	mux.HandleFunc("GET "+PathBlocks, a.auth(a.handleListBlocks))
+	mux.HandleFunc("POST "+PathBlocks, a.auth(a.handleAddBlock))
+	mux.HandleFunc("DELETE "+PathBlockItem, a.auth(a.handleRemoveBlock))
 	mux.HandleFunc("POST "+PathRebuild, a.auth(a.handleRebuild))
 	mux.HandleFunc("POST "+PathSnapshot, a.auth(a.handleSnapshot))
 	mux.HandleFunc("GET "+PathStatus, a.auth(a.handleStatus))

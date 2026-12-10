@@ -19,6 +19,7 @@ import (
 	"github.com/VOD-Studio/kizuna/internal/config"
 	"github.com/VOD-Studio/kizuna/internal/federation"
 	"github.com/VOD-Studio/kizuna/internal/keys"
+	"github.com/VOD-Studio/kizuna/internal/media"
 	"github.com/VOD-Studio/kizuna/internal/protocol"
 	"github.com/VOD-Studio/kizuna/internal/s2s"
 	"github.com/VOD-Studio/kizuna/internal/site"
@@ -27,14 +28,17 @@ import (
 
 // App 是一个完整装配的边车实例。
 type App struct {
-	cfg    *config.Config
-	log    *slog.Logger
-	now    func() time.Time
-	db     *sqlite.DB
-	keys   *keys.Manager
-	engine *federation.Engine
-	public http.Handler
-	local  http.Handler
+	cfg     *config.Config
+	log     *slog.Logger
+	now     func() time.Time
+	db      *sqlite.DB
+	keys    *keys.Manager
+	peers   *s2s.Peers
+	media   *media.Proxy
+	metrics *federation.Metrics
+	engine  *federation.Engine
+	public  http.Handler
+	local   http.Handler
 }
 
 // Option 调整装配（测试用）。
@@ -77,16 +81,51 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts ...Opti
 	keyCache := s2s.NewKeyCache(peers, httpClient, db, o.now)
 	remote := s2s.NewClient(peers, s2s.NewSigner(cfg.Server.Domain, km, o.now), httpClient)
 	siteClient := site.NewClient(cfg.Site.AdapterURL, cfg.Site.Secret, cfg.Tuning.OutboxWait+cfg.Tuning.RequestTimeout)
+	metrics := federation.NewMetrics()
+	proxyBase := cfg.Media.ProxyBaseURL
+	if proxyBase == "" {
+		proxyBase = defaultLocalBaseURL(cfg.Server.LocalListen)
+	}
+	mediaProxy := media.New(media.Options{
+		Domain:        cfg.Server.Domain,
+		Secret:        cfg.Site.Secret,
+		ProxyBaseURL:  proxyBase,
+		URLTTL:        cfg.Media.URLTTL,
+		MaxFileBytes:  cfg.Media.MaxFileBytes,
+		MaxCacheBytes: cfg.Media.MaxCacheBytes,
+		AllowedMIME:   cfg.Media.AllowedMIME,
+		Local:         siteClient,
+		Remote:        remote,
+		Peers:         peers,
+		Now:           o.now,
+		OnMetric:      metrics.ObserveMedia,
+	})
 	engine := federation.New(federation.Options{
-		Domain: cfg.Server.Domain, Peers: peers.Domains(), Store: db, Site: siteClient, Remote: remote, Log: log,
+		Domain: cfg.Server.Domain, Peers: peers.Domains(), PeerSet: peers, Media: mediaProxy, Metrics: metrics,
+		Store: db, Site: siteClient, Remote: remote, Log: log,
 		Now: o.now, OutboxWait: cfg.Tuning.OutboxWait, RetryBase: cfg.Tuning.RetryBase, RetryMax: cfg.Tuning.RetryMax,
 	})
 
-	a := &App{cfg: cfg, log: log, now: o.now, db: db, keys: km, engine: engine}
+	a := &App{cfg: cfg, log: log, now: o.now, db: db, keys: km, peers: peers, media: mediaProxy, metrics: metrics, engine: engine}
 	verifier := s2s.NewVerifier(publicOrigin, peers, keyCache, db, o.now)
+	verifier.SetBlockedHook(func(domain string) {
+		metrics.ObserveBlocked("server")
+		log.Warn("dropped S2S request from blocked server", "peer", domain)
+	})
 	a.public = s2s.NewServer(verifier, engine, a.wellKnown, log).Routes()
 	a.local = a.localRoutes()
 	return a, nil
+}
+
+func defaultLocalBaseURL(localListen string) string {
+	host, port, err := net.SplitHostPort(localListen)
+	if err != nil {
+		return "http://127.0.0.1:8449"
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port)
 }
 
 // Engine 返回联邦引擎（测试与运维用）。

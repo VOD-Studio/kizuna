@@ -116,8 +116,10 @@ func (t *txn) ListRooms(ctx context.Context) ([]store.Room, error) {
 }
 
 func (t *txn) ListRoomsToApply(ctx context.Context, now time.Time) ([]store.Room, error) {
+	// 已归档房间仍须把已落库的尾部事件（包括触发归档的 kizuna.room.unfederate）应用到本地站点，
+	// 完成后 applied_seq == last_seq，且归档房间不会再增长 last_seq。
 	return t.queryRooms(ctx, `SELECT `+roomColumns+` FROM rooms
-		WHERE applied_seq < last_seq AND apply_next_at <= ? AND state <> 'archived' ORDER BY updated_at`, millis(now))
+		WHERE applied_seq < last_seq AND apply_next_at <= ? ORDER BY updated_at`, millis(now))
 }
 
 func (t *txn) ListRoomsToBackfill(ctx context.Context, owner string, now time.Time) ([]store.Room, error) {

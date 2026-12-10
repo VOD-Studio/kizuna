@@ -168,16 +168,22 @@ func (e *Engine) Run(ctx context.Context) error {
 	start("capabilities", e.runCapabilityRefresh)
 	start("maintenance", e.runMaintenance)
 	for _, p := range initialPeers {
-		e.ensurePeerWorkers(p)
+		e.ensurePeerWorkers(ctx, p)
 	}
 	<-ctx.Done()
+	e.peersMu.Lock()
+	for p, cancel := range e.peerCancel {
+		cancel()
+		delete(e.peerCancel, p)
+	}
+	e.peersMu.Unlock()
 	wg.Wait()
 	e.peerWG.Wait()
 	return nil
 }
 
 // ensurePeerWorkers 为指定对端域名按需创建唤醒通道并启动投递/提交/补发工作者。
-func (e *Engine) ensurePeerWorkers(peer string) {
+func (e *Engine) ensurePeerWorkers(_ context.Context, peer string) { //nolint:contextcheck // 后台对端工作者生命周期绑定引擎 Run 上下文，而非单次 HTTP 请求上下文。
 	e.peersMu.Lock()
 	defer e.peersMu.Unlock()
 	if !slices.Contains(e.peers, peer) {
@@ -188,13 +194,15 @@ func (e *Engine) ensurePeerWorkers(peer string) {
 		e.submitWake[peer] = make(chan struct{}, 1)
 		e.backfillWake[peer] = make(chan struct{}, 1)
 	}
-	if e.runCtx == nil {
+	parent := e.runCtx
+	if parent == nil {
 		return
 	}
+	// pctx 故意派生自引擎生命周期上下文 parent。
 	if _, running := e.peerCancel[peer]; running {
 		return
 	}
-	pctx, cancel := context.WithCancel(e.runCtx)
+	pctx, cancel := context.WithCancel(parent) //nolint:gosec // cancel 保存在 e.peerCancel，由 stopPeerWorkers 或 Run 退出统一调用。
 	e.peerCancel[peer] = cancel
 	dw, sw, bw := e.deliverWake[peer], e.submitWake[peer], e.backfillWake[peer]
 	e.peerWG.Go(func() { e.loop(pctx, dw, func(c context.Context) bool { return e.deliverStep(c, peer) }) })
@@ -251,7 +259,7 @@ func (e *Engine) startup(ctx context.Context) error {
 				continue
 			}
 		}
-		e.ensurePeerWorkers(dp.Domain)
+		e.ensurePeerWorkers(ctx, dp.Domain)
 	}
 	for _, b := range blocks {
 		if b.Kind == store.BlockKindServer && e.peerSet != nil {
