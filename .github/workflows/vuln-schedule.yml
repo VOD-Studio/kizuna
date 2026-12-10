@@ -40,6 +40,5 @@ jobs:
           mkdir -p "$HOME/.local/bin"
           GOBIN="$HOME/.local/bin" GOMODCACHE=/tmp/tool-modcache GOCACHE=/tmp/tool-gocache \
             go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
-          rm -rf /tmp/tool-modcache /tmp/tool-gocache
       - name: 运行漏洞扫描
         run: PATH="$HOME/.local/bin:$PATH" make vuln
