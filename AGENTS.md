@@ -20,6 +20,9 @@ Go 版本以 `go.mod` 为准。本机没有 Go 时先问用户用本机还是容
 | 边车 / 协议实现 | `go test ./...`、`go vet ./...`（装了 golangci-lint 就用 `golangci-lint run`） |
 | 适配接口（OpenAPI 或类型包） | 上一行的检查，再加一致性测试套件对参考实现跑一遍 |
 | 纯文档 | 核对内容与链接 |
+| CI / 发版配置 | `make actionlint`；改了 `.goreleaser.yaml` 或 `Dockerfile.release` 再跑 `goreleaser check` 与 `make snapshot` |
+
+提交前可以用 `make check` 一次跑完格式、tidy、vet、lint 和测试。合并门禁是 CI 的 `CI OK`。
 
 ## 分支命名
 
@@ -58,11 +61,17 @@ Go 版本以 `go.mod` 为准。本机没有 Go 时先问用户用本机还是容
 
 ### 提交信息
 
-用中文 Conventional Commits：`<type>(<scope>): <subject>`。scope 取最小改动单元；标题用祈使句，尽量控制在 50 字以内，不要用 `+`、`、` 或连接词堆砌多个独立要点。正文用条目列出改动事实，决策理由写进 PR 或 ADR。纯文档或流程规则用 `docs`，不用会触发发版的 type。不加 `Co-Authored-By`。
+用中文 Conventional Commits：`<type>(<scope>): <subject>`，CI 会逐条校验。scope 取最小改动单元；标题用祈使句，尽量控制在 50 字以内，不要用 `+`、`、` 或连接词堆砌多个独立要点。正文用条目列出改动事实，决策理由写进 PR 或 ADR。纯文档或流程规则用 `docs`，不用会触发发版的 type。不加 `Co-Authored-By`。
 
 ## 代码注释规范
 
 注释写契约、不变量和陷阱，不复述函数签名。协议消息类型和适配接口类型的每个字段都要注明语义与约束（是否必填、单位、取值范围、谁负责生成）。
+
+## 版本与发版
+
+- 版本由 release-please 计算，配置为 `always-bump-patch`：含 `feat` / `fix` / `perf` / `refactor` / `revert` / `deps` 的批次只升补丁位，`docs` / `ci` / `chore` 等不发版；升次版本或主版本由用户用 `Release-As` 指定。规则与操作见[发版手册](docs/guides/release.md)。
+- release PR 由维护者决定何时合并，合并即发版。不要替用户合并 release PR；用户没有要求时，也不要写 `Release-As`。
+- 依赖升级用 `deps` 前缀（会发版），只影响 CI 的改动用 `ci`。
 
 ## 议题与合并
 

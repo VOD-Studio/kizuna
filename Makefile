@@ -1,0 +1,70 @@
+# 工具版本的唯一来源：CI 通过 `make -s ci-env >> "$GITHUB_ENV"` 读取，workflow 里不得再写死。
+GOLANGCI_LINT_VERSION := v2.12.2
+GOVULNCHECK_VERSION   := v1.6.0
+GORELEASER_VERSION    := 2.17.1
+COSIGN_VERSION        := v3.1.2
+ACTIONLINT_VERSION    := v1.7.12
+
+.DEFAULT_GOAL := help
+.PHONY: help build test vet lint fmt fmt-check tidy-check vuln actionlint snapshot check ci-env install-tools
+
+## help: 列出可用目标
+help:
+	@grep -E '^## ' $(MAKEFILE_LIST) | sed 's/^## /  /'
+
+## build: 构建到 bin/kizuna
+build:
+	go build -trimpath -o bin/kizuna ./cmd/kizuna
+
+## test: 运行测试（含竞态检测与覆盖率）
+test:
+	go test -race -count=1 -coverprofile=coverage.out ./...
+
+## vet: go vet
+vet:
+	go vet ./...
+
+## lint: golangci-lint
+lint:
+	golangci-lint run
+
+## fmt: 格式化代码
+fmt:
+	gofmt -w .
+
+## fmt-check: 检查格式（不写回）
+fmt-check:
+	@out="$$(gofmt -l .)"; if [ -n "$$out" ]; then echo "以下文件未格式化:"; echo "$$out"; exit 1; fi
+
+## tidy-check: 检查 go.mod / go.sum 是否整洁
+tidy-check:
+	go mod tidy -diff
+
+## vuln: govulncheck 依赖漏洞扫描
+vuln:
+	govulncheck ./...
+
+## actionlint: 检查 GitHub Actions workflow
+actionlint:
+	actionlint
+
+## snapshot: 本地演练发版构建（不签名、不推送）
+snapshot:
+	goreleaser release --snapshot --clean --skip=docker,sign,publish
+
+## check: 提交前的完整本地检查
+check: fmt-check tidy-check vet lint test
+
+## ci-env: 打印工具版本为 KEY=VALUE，供 CI 写入 $GITHUB_ENV
+ci-env:
+	@echo "GOLANGCI_LINT_VERSION=$(GOLANGCI_LINT_VERSION)"
+	@echo "GOVULNCHECK_VERSION=$(GOVULNCHECK_VERSION)"
+	@echo "GORELEASER_VERSION=$(GORELEASER_VERSION)"
+	@echo "COSIGN_VERSION=$(COSIGN_VERSION)"
+	@echo "ACTIONLINT_VERSION=$(ACTIONLINT_VERSION)"
+
+## install-tools: 安装上述固定版本的开发工具
+install-tools:
+	go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+	go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
+	go install github.com/rhysd/actionlint/cmd/actionlint@$(ACTIONLINT_VERSION)

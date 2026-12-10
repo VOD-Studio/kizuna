@@ -1,0 +1,67 @@
+name: Release Please
+
+# 发版由人控制：main 上的可发版提交（feat/fix/perf/refactor/revert/deps）只会累积进一个 release PR，
+# 维护者决定何时合并它；合并即发版。docs/ci/chore 等提交不触发版本。
+on:
+  push:
+    branches: [main]
+  # push 偶发未触发时的手动兜底：gh workflow run release-please.yml
+  workflow_dispatch:
+
+# 不取消进行中的 run：release PR 合并后的那次 run 要负责创建 Release。
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release-please:
+    if: github.repository == 'VOD-Studio/kizuna' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write       # 维护 release PR 分支、创建 tag 与草稿 Release
+      pull-requests: write  # 创建与更新 release PR
+      issues: write         # 维护 autorelease 标签
+      actions: write        # 为 release PR 派发 CI
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - id: release
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5
+        with:
+          target-branch: main
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+      # GITHUB_TOKEN 推送的提交不会触发 pull_request 事件，release PR 的 CI 要手动派发，
+      # 否则 `CI OK` 永远不会出现，release PR 无法合并。
+      - name: 为 release PR 派发 CI
+        if: steps.release.outputs.prs_created == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          branch=$(gh pr list --state open --base main --label "autorelease: pending" \
+            --json headRefName --jq '.[0].headRefName // empty')
+          if [ -z "$branch" ]; then
+            echo "::warning::没有找到待合并的 release PR"
+            exit 0
+          fi
+          gh workflow run ci.yml --ref "$branch"
+          echo "已为 ${branch} 派发 CI"
+
+  release:
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.release-please.outputs.tag_name }}
