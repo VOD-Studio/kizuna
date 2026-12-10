@@ -6,7 +6,7 @@ COSIGN_VERSION        := v3.1.2
 ACTIONLINT_VERSION    := v1.7.12
 
 .DEFAULT_GOAL := help
-.PHONY: help build test vet lint fmt fmt-check tidy-check vuln actionlint snapshot check ci-env install-tools
+.PHONY: help build test vet lint fmt fmt-check tidy-check vuln actionlint openapi-lint snapshot check ci-env install-tools
 
 ## help: 列出可用目标
 help:
@@ -47,6 +47,10 @@ vuln:
 ## actionlint: 检查 GitHub Actions workflow
 actionlint:
 	actionlint
+
+## openapi-lint: 用 Redocly CLI 校验 OpenAPI 3.1 规范（需本机 Node/npx）
+openapi-lint:
+	npx --yes @redocly/cli@2.90.0 lint api/adapter/v1/openapi.yaml
 
 ## snapshot: 本地演练发版构建（不签名、不推送）
 snapshot:

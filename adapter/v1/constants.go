@@ -1,0 +1,129 @@
+package adapterv1
+
+// 适配接口版本与鉴权常量。
+const (
+	// AdapterVersion 是当前适配接口契约的主版本号。
+	AdapterVersion = "v1"
+
+	// HeaderAuthorization 是适配接口共享密钥鉴权请求头名称。
+	HeaderAuthorization = "Authorization"
+
+	// AuthSchemeBearer 是 Authorization 请求头使用的前缀（含尾部空格）。
+	AuthSchemeBearer = "Bearer "
+)
+
+// 标准联邦能力标识，用于 GET /capabilities 与 /.well-known/kizuna 能力协商。
+const (
+	CapabilityCoreText       = "core.text"
+	CapabilityCoreMedia      = "core.media"
+	CapabilityCoreReply      = "core.reply"
+	CapabilityCoreEdit       = "core.edit"
+	CapabilityCoreRedact     = "core.redact"
+	CapabilityCoreRead       = "core.read"
+	CapabilityCoreEphemeral  = "core.ephemeral"
+	CapabilityCoreDM         = "core.dm"
+	CapabilityCoreGovernance = "core.governance"
+	CapabilityExtReaction    = "ext.reaction"
+	CapabilityExtSticker     = "ext.sticker"
+	CapabilityExtPat         = "ext.pat"
+	CapabilityExtPoll        = "ext.poll"
+)
+
+// v1 命名空间事件类型常量。
+const (
+	EventMessageText   = "kizuna.message.text"
+	EventMessageMedia  = "kizuna.message.media"
+	EventMessageEdit   = "kizuna.message.edit"
+	EventMessageRedact = "kizuna.message.redact"
+	// EventRoomFederated 仅在站点发件箱内通知本机边车开启联邦，不经 S2S 协议外发。
+	EventRoomFederated     = "kizuna.room.federated"
+	EventRoomUnfederated   = "kizuna.room.unfederate"
+	EventRoomInvite        = "kizuna.room.invite"
+	EventMemberJoin        = "kizuna.member.join"
+	EventMemberLeave       = "kizuna.member.leave"
+	EventMemberKick        = "kizuna.member.kick"
+	EventMemberMute        = "kizuna.member.mute"
+	EventMemberRole        = "kizuna.member.role"
+	EventDMOpen            = "kizuna.dm.open"
+	EventReadAdvance       = "kizuna.read.advance"
+	EventUserProfile       = "kizuna.user.profile"
+	EventUserDeleted       = "kizuna.user.deleted"
+	EventExtReactionSet    = "kizuna.ext.reaction.set"
+	EventExtSticker        = "kizuna.ext.sticker"
+	EventExtPat            = "kizuna.ext.pat"
+	EventExtPollCreate     = "kizuna.ext.poll.create"
+	EventExtPollVote       = "kizuna.ext.poll.vote"
+	EventExtPollClose      = "kizuna.ext.poll.close"
+	EventEphemeralTyping   = "kizuna.ephemeral.typing"
+	EventEphemeralPresence = "kizuna.ephemeral.presence"
+)
+
+// RoomKind 表示房间类别。
+type RoomKind string
+
+const (
+	RoomKindGroup  RoomKind = "group"
+	RoomKindDirect RoomKind = "direct"
+)
+
+// FederationRole 表示站点对某个房间的联邦归属角色。
+type FederationRole string
+
+const (
+	FederationRoleNone   FederationRole = "none"
+	FederationRoleOwner  FederationRole = "owner"
+	FederationRoleMirror FederationRole = "mirror"
+)
+
+// MemberRole 表示成员在房间内的权限角色。
+type MemberRole string
+
+const (
+	MemberRoleOwner  MemberRole = "owner"
+	MemberRoleAdmin  MemberRole = "admin"
+	MemberRoleMember MemberRole = "member"
+)
+
+// MemberChangeAction 表示持有方广播的成员变更动作。
+type MemberChangeAction string
+
+const (
+	MemberActionJoin   MemberChangeAction = "join"
+	MemberActionLeave  MemberChangeAction = "leave"
+	MemberActionKick   MemberChangeAction = "kick"
+	MemberActionMute   MemberChangeAction = "mute"
+	MemberActionUnmute MemberChangeAction = "unmute"
+	MemberActionRole   MemberChangeAction = "role"
+)
+
+// ReactionAction 表示表情反应操作类型。
+type ReactionAction string
+
+const (
+	ReactionActionAdd    ReactionAction = "add"
+	ReactionActionRemove ReactionAction = "remove"
+)
+
+// EphemeralKind 表示瞬态通道事件种类。
+type EphemeralKind string
+
+const (
+	EphemeralKindTyping   EphemeralKind = "typing"
+	EphemeralKindPresence EphemeralKind = "presence"
+)
+
+// ErrorCode 是适配接口统一机器可读错误码。
+type ErrorCode string
+
+const (
+	ErrorCodeInvalidRequest        ErrorCode = "INVALID_REQUEST"
+	ErrorCodeUnauthorized          ErrorCode = "UNAUTHORIZED"
+	ErrorCodeForbidden             ErrorCode = "FORBIDDEN"
+	ErrorCodeShadowUserForbidden   ErrorCode = "SHADOW_USER_FORBIDDEN"
+	ErrorCodeNotFound              ErrorCode = "NOT_FOUND"
+	ErrorCodeConflict              ErrorCode = "CONFLICT"
+	ErrorCodeRoomArchived          ErrorCode = "ROOM_ARCHIVED"
+	ErrorCodeDMForbidden           ErrorCode = "DM_FORBIDDEN"
+	ErrorCodeCapabilityUnsupported ErrorCode = "CAPABILITY_UNSUPPORTED"
+	ErrorCodeInternalError         ErrorCode = "INTERNAL_ERROR"
+)

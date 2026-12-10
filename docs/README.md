@@ -1,0 +1,22 @@
+# 文档索引
+
+## 术语与架构决策
+
+- [领域术语表](../CONTEXT.md)：全仓库统一中英文术语与禁止混用的同义词
+- [ADR-0001：房间归属制与消息流](adr/0001-room-ownership-and-message-flow.md)
+- [ADR-0002：RFC 9421 签名、密钥发布与轮换、防重放](adr/0002-http-signatures-and-key-lifecycle.md)
+- [ADR-0003：事件信封、序号与补发](adr/0003-event-envelope-sequence-and-backfill.md)
+- [ADR-0004：版本与能力协商](adr/0004-versioning-and-capability-negotiation.md)
+- [ADR-0005：边车存储与可重建映射](adr/0005-sidecar-storage-and-rebuildable-mappings.md)
+- [ADR-0006：明文 HTTP 的例外开关](adr/0006-insecure-http-escape-hatch.md)
+
+## 协议与契约
+
+- [服务器间协议 v1 参考文档](protocol/v1.md)：发现端点、签名格式、事件信封、业务端点与错误码
+- [适配接口 OpenAPI 3.1 规范](../api/adapter/v1/openapi.yaml)：边车与站点后端之间的内网 HTTP 契约
+
+## 运维与协作
+
+- [发版手册](guides/release.md)
+- [文档责任地图](agents/docs-map.md)
+- [任务跟踪指南](agents/issue-tracker.md)
