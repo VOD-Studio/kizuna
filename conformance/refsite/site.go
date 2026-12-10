@@ -1,0 +1,423 @@
+// Package refsite 提供 Kizuna 适配接口 v1 的完整内存参考站点实现。
+//
+// 参考站点供一致性测试套件自检，以及后续边车端到端测试作为站点替身使用，
+// 不包含任何具体业务站点的假设或依赖。
+package refsite
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	adapterv1 "github.com/VOD-Studio/kizuna/adapter/v1"
+)
+
+// 默认内置测试夹具常量，便于一致性测试套件一键自检。
+const (
+	DefaultLocalUserID  = "local-user-1"
+	DefaultRoomID       = "local-room-1"
+	DefaultPendingTxnID = "txn-seed-1"
+	LoginProbePath      = "/_refsite/login"
+)
+
+// Options 配置内存参考站点实例。
+type Options struct {
+	// Secret 是适配接口 Bearer 鉴权共享密钥；为空时自动生成随机高熵密钥，可通过 Site.Secret 获取。
+	Secret string
+	// Capabilities 允许覆盖站点在 GET /capabilities 声明的能力集合；为空时启用全部 v1 能力。
+	Capabilities []string
+	// PushURL 若非空，写入发件箱时将异步调用该地址执行可选推送路径。
+	PushURL string
+	// PushClient 用于推送请求的 HTTP 客户端；为空时使用带 5 秒超时的默认客户端。
+	PushClient *http.Client
+}
+
+// Site 是并发安全的内存参考站点，完整实现适配接口 v1 契约。
+type Site struct {
+	secret       string
+	capabilities []string
+	pushURL      string
+	pushClient   *http.Client
+
+	mu           sync.Mutex
+	nextID       uint64
+	outboxSeq    uint64
+	outbox       []adapterv1.OutboxEvent
+	outboxNotify chan struct{}
+
+	users           map[string]*localUserState
+	shadowByFedID   map[string]string // federation_id -> local_user_id
+	shadowOrder     []string          // federation_id 按首次创建排序，用于稳定分页
+	anonymizedEvts  map[string]bool
+	rooms           map[string]*roomState
+	mirrorByFedID   map[string]string // federation_room_id -> local_room_id
+	mirrorOrder     []string          // federation_room_id 按首次创建排序
+	invitationsByTx map[string]adapterv1.InvitationRecord
+	dmByTxn         map[string]string // txn_id -> local_room_id
+}
+
+type localUserState struct {
+	user       adapterv1.LocalUser
+	anonymized bool
+	updatedAt  time.Time
+}
+
+type roomState struct {
+	room           adapterv1.Room
+	updatedAt      time.Time
+	members        map[string]*adapterv1.RoomMember // key: local_user_id
+	memberEvents   map[string]bool
+	messages       map[string]*adapterv1.MessageRecord // key: local_message_id
+	msgByFedID     map[string]string                   // federation_id -> local_message_id
+	msgByTxnID     map[string]string                   // txn_id -> local_message_id
+	msgOrder       []string                            // local_message_id 写入顺序
+	editEvents     map[string]bool
+	redactEvents   map[string]bool
+	reactionEvents map[string]adapterv1.ReactionRecord
+	reactions      map[string]bool // key: msgFedID + "|" + senderFedID + "|" + emoji
+	readReceipts   map[string]adapterv1.ReadReceipt
+}
+
+// AllCapabilities 返回参考站点默认支持的全部 v1 能力列表。
+func AllCapabilities() []string {
+	return []string{
+		adapterv1.CapabilityCoreText,
+		adapterv1.CapabilityCoreMedia,
+		adapterv1.CapabilityCoreReply,
+		adapterv1.CapabilityCoreEdit,
+		adapterv1.CapabilityCoreRedact,
+		adapterv1.CapabilityCoreRead,
+		adapterv1.CapabilityCoreEphemeral,
+		adapterv1.CapabilityCoreDM,
+		adapterv1.CapabilityCoreGovernance,
+		adapterv1.CapabilityExtReaction,
+		adapterv1.CapabilityExtSticker,
+		adapterv1.CapabilityExtPat,
+		adapterv1.CapabilityExtPoll,
+	}
+}
+
+// New 创建一个预置默认本地用户、默认房间与一条待确认消息的内存参考站点。
+func New(opts Options) *Site {
+	secret := opts.Secret
+	if secret == "" {
+		var buf [16]byte
+		_, _ = rand.Read(buf[:])
+		secret = hex.EncodeToString(buf[:])
+	}
+	caps := slices.Clone(opts.Capabilities)
+	if len(caps) == 0 {
+		caps = AllCapabilities()
+	}
+	pushClient := opts.PushClient
+	if pushClient == nil {
+		pushClient = &http.Client{Timeout: 5 * time.Second}
+	}
+
+	now := time.Now().UTC()
+	s := &Site{
+		secret:          secret,
+		capabilities:    caps,
+		pushURL:         opts.PushURL,
+		pushClient:      pushClient,
+		outboxNotify:    make(chan struct{}),
+		users:           make(map[string]*localUserState),
+		shadowByFedID:   make(map[string]string),
+		anonymizedEvts:  make(map[string]bool),
+		rooms:           make(map[string]*roomState),
+		mirrorByFedID:   make(map[string]string),
+		invitationsByTx: make(map[string]adapterv1.InvitationRecord),
+		dmByTxn:         make(map[string]string),
+	}
+
+	// 预置一个可登录的普通本地用户与一个本地群房间，便于开箱即跑一致性套件。
+	s.users[DefaultLocalUserID] = &localUserState{
+		user: adapterv1.LocalUser{
+			LocalUserID: DefaultLocalUserID,
+			DisplayName: "Site Local User",
+			IsShadow:    false,
+			CanLogin:    true,
+			Privacy: adapterv1.UserPrivacySettings{
+				AllowFederatedDM:  true,
+				ShareReadReceipts: true,
+				SharePresence:     true,
+			},
+		},
+		updatedAt: now,
+	}
+
+	room := newRoomState(adapterv1.Room{
+		LocalRoomID: DefaultRoomID,
+		Name:        "Reference Local Room",
+		Kind:        adapterv1.RoomKindGroup,
+		Federated:   false,
+		Role:        adapterv1.FederationRoleNone,
+		ReadOnly:    false,
+	}, now)
+	room.members[DefaultLocalUserID] = &adapterv1.RoomMember{
+		LocalUserID: DefaultLocalUserID,
+		IsShadow:    false,
+		Role:        adapterv1.MemberRoleOwner,
+		Active:      true,
+	}
+	// 预置一条待回声确认的本地消息，支持套件验证 POST /rooms/{room_id}/messages/ack。
+	seedMsg := &adapterv1.MessageRecord{
+		LocalMessageID:    "local-msg-seed-1",
+		LocalRoomID:       DefaultRoomID,
+		SenderLocalUserID: DefaultLocalUserID,
+		EventType:         adapterv1.EventMessageText,
+		Content:           json.RawMessage(`{"body":"pending local message"}`),
+		FallbackText:      "pending local message",
+		TxnID:             DefaultPendingTxnID,
+		CreatedAt:         now,
+	}
+	room.messages[seedMsg.LocalMessageID] = seedMsg
+	room.msgByTxnID[DefaultPendingTxnID] = seedMsg.LocalMessageID
+	room.msgOrder = append(room.msgOrder, seedMsg.LocalMessageID)
+
+	s.rooms[DefaultRoomID] = room
+	return s
+}
+
+// Secret 返回当前参考站点生效的共享鉴权密钥。
+func (s *Site) Secret() string {
+	return s.secret
+}
+
+func newRoomState(r adapterv1.Room, now time.Time) *roomState {
+	return &roomState{
+		room:           r,
+		updatedAt:      now,
+		members:        make(map[string]*adapterv1.RoomMember),
+		memberEvents:   make(map[string]bool),
+		messages:       make(map[string]*adapterv1.MessageRecord),
+		msgByFedID:     make(map[string]string),
+		msgByTxnID:     make(map[string]string),
+		editEvents:     make(map[string]bool),
+		redactEvents:   make(map[string]bool),
+		reactionEvents: make(map[string]adapterv1.ReactionRecord),
+		reactions:      make(map[string]bool),
+		readReceipts:   make(map[string]adapterv1.ReadReceipt),
+	}
+}
+
+// LocalSendMessage 模拟本地用户在指定房间发送消息：创建待确认本地消息并在同事务写入发件箱。
+// 供边车集成测试与外部调用方驱动出站流使用。
+func (s *Site) LocalSendMessage(roomID, actorLocalUserID, txnID, body string) (adapterv1.MessageRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	u, ok := s.users[actorLocalUserID]
+	if !ok {
+		return adapterv1.MessageRecord{}, errors.New("actor user not found")
+	}
+	if u.user.IsShadow {
+		return adapterv1.MessageRecord{}, errors.New("shadow user cannot send local message")
+	}
+	rs, ok := s.rooms[roomID]
+	if !ok {
+		return adapterv1.MessageRecord{}, errors.New("room not found")
+	}
+	if rs.room.ReadOnly {
+		return adapterv1.MessageRecord{}, errors.New("room is read-only archive")
+	}
+
+	if existingID, dup := rs.msgByTxnID[txnID]; dup {
+		return *rs.messages[existingID], nil
+	}
+
+	now := time.Now().UTC()
+	payload, _ := json.Marshal(map[string]string{"body": body})
+	msgID := s.allocID("local-msg")
+	rec := &adapterv1.MessageRecord{
+		LocalMessageID:    msgID,
+		LocalRoomID:       roomID,
+		SenderLocalUserID: actorLocalUserID,
+		EventType:         adapterv1.EventMessageText,
+		Content:           payload,
+		FallbackText:      body,
+		TxnID:             txnID,
+		CreatedAt:         now,
+	}
+	rs.messages[msgID] = rec
+	rs.msgByTxnID[txnID] = msgID
+	rs.msgOrder = append(rs.msgOrder, msgID)
+
+	if rs.room.Federated {
+		s.appendOutboxLocked(context.Background(), adapterv1.OutboxEvent{
+			EventType:        adapterv1.EventMessageText,
+			LocalRoomID:      roomID,
+			FederationRoomID: rs.room.FederationRoomID,
+			ActorLocalUserID: actorLocalUserID,
+			TxnID:            txnID,
+			OccurredAt:       now,
+			Payload:          payload,
+			FallbackText:     body,
+		})
+	}
+	return *rec, nil
+}
+
+func (s *Site) allocID(prefix string) string {
+	s.nextID++
+	return fmt.Sprintf("%s-%d", prefix, s.nextID)
+}
+
+func (s *Site) appendOutboxLocked(ctx context.Context, ev adapterv1.OutboxEvent) {
+	s.outboxSeq++
+	ev.Cursor = strconv.FormatUint(s.outboxSeq, 10)
+	ev.EventID = fmt.Sprintf("evt-outbox-%d", s.outboxSeq)
+	if len(ev.Payload) == 0 {
+		ev.Payload = json.RawMessage(`{}`)
+	}
+	s.outbox = append(s.outbox, ev)
+
+	// 广播唤醒所有正在长轮询等待的调用方。
+	close(s.outboxNotify)
+	s.outboxNotify = make(chan struct{})
+
+	if s.pushURL != "" {
+		go s.pushOutboxEvent(context.WithoutCancel(ctx), ev)
+	}
+}
+
+func (s *Site) pushOutboxEvent(parent context.Context, ev adapterv1.OutboxEvent) {
+	body, err := json.Marshal(adapterv1.PushEventsRequest{
+		Events: []adapterv1.OutboxEvent{ev},
+	})
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.pushURL, bytes.NewReader(body))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(adapterv1.HeaderAuthorization, adapterv1.AuthSchemeBearer+s.secret)
+
+	resp, err := s.pushClient.Do(req)
+	if err != nil {
+		return
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+}
+
+func (s *Site) pollOutbox(ctx context.Context, after string, limit, waitSec int) (adapterv1.OutboxResponse, error) {
+	var afterSeq uint64
+	if after != "" {
+		parsed, err := strconv.ParseUint(after, 10, 64)
+		if err != nil {
+			return adapterv1.OutboxResponse{}, fmt.Errorf("invalid cursor %q", after)
+		}
+		afterSeq = parsed
+	}
+
+	var deadline time.Time
+	if waitSec > 0 {
+		deadline = time.Now().Add(time.Duration(waitSec) * time.Second)
+	}
+
+	for {
+		s.mu.Lock()
+		events := make([]adapterv1.OutboxEvent, 0)
+		hasMore := false
+		for _, ev := range s.outbox {
+			seq, _ := strconv.ParseUint(ev.Cursor, 10, 64)
+			if seq <= afterSeq {
+				continue
+			}
+			if len(events) >= limit {
+				hasMore = true
+				break
+			}
+			events = append(events, ev)
+		}
+		notify := s.outboxNotify
+		s.mu.Unlock()
+
+		if len(events) > 0 || waitSec <= 0 {
+			nextCursor := after
+			if len(events) > 0 {
+				nextCursor = events[len(events)-1].Cursor
+			}
+			return adapterv1.OutboxResponse{
+				Events:     events,
+				NextCursor: nextCursor,
+				HasMore:    hasMore,
+			}, nil
+		}
+
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return adapterv1.OutboxResponse{
+				Events:     []adapterv1.OutboxEvent{},
+				NextCursor: after,
+				HasMore:    false,
+			}, nil
+		}
+
+		timer := time.NewTimer(remaining)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return adapterv1.OutboxResponse{}, ctx.Err()
+		case <-notify:
+			timer.Stop()
+		case <-timer.C:
+			return adapterv1.OutboxResponse{
+				Events:     []adapterv1.OutboxEvent{},
+				NextCursor: after,
+				HasMore:    false,
+			}, nil
+		}
+	}
+}
+
+func (s *Site) shadowUserViewLocked(st *localUserState) adapterv1.ShadowUser {
+	return adapterv1.ShadowUser{
+		LocalUserID:  st.user.LocalUserID,
+		FederationID: st.user.FederationID,
+		DisplayName:  st.user.DisplayName,
+		AvatarURL:    st.user.AvatarURL,
+		Bio:          st.user.Bio,
+		CanLogin:     false,
+		Anonymized:   st.anonymized,
+		UpdatedAt:    st.updatedAt,
+	}
+}
+
+func (s *Site) mirrorRoomViewLocked(rs *roomState) adapterv1.MirrorRoom {
+	return adapterv1.MirrorRoom{
+		LocalRoomID:      rs.room.LocalRoomID,
+		FederationRoomID: rs.room.FederationRoomID,
+		OwnerDomain:      rs.room.OwnerDomain,
+		Name:             rs.room.Name,
+		Kind:             rs.room.Kind,
+		ReadOnly:         rs.room.ReadOnly,
+		UpdatedAt:        rs.updatedAt,
+	}
+}
+
+func validateFedID(s string) bool {
+	s = strings.TrimSpace(s)
+	if len(s) < 3 || strings.ContainsAny(s, "/ \t\r\n") {
+		return false
+	}
+	parts := strings.Split(s, "@")
+	return len(parts) == 2 && parts[0] != "" && parts[1] != ""
+}
