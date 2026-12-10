@@ -228,7 +228,7 @@ type RoomRepo interface {
 
 // EventRepo 管理房间事件日志。
 type EventRepo interface {
-	// InsertEvent 写入事件；同一 (房间, 序号) 已存在相同事件时返回 false，存在不同事件时返回 ErrConflict。
+	// InsertEvent 写入事件；同一 (房间, 序号) 已存在同 ID 事件时返回 false，存在其他事件时返回 ErrConflict。
 	InsertEvent(ctx context.Context, e Event, now time.Time) (bool, error)
 	GetEvent(ctx context.Context, roomID string, seq int64) (Event, error)
 	GetEventByID(ctx context.Context, eventID string) (Event, error)

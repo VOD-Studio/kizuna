@@ -1,7 +1,6 @@
 package sqlite
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -147,7 +146,8 @@ func (t *txn) InsertEvent(ctx context.Context, e store.Event, now time.Time) (bo
 	existing, err := t.GetEvent(ctx, e.RoomID, e.Seq)
 	switch {
 	case err == nil:
-		if existing.ID == e.ID && bytes.Equal(existing.Body, e.Body) {
+		// 同一序号上的同一事件 ID 即为重复：不同节点对同一事件的 JSON 编码可能有字节差异，不能按正文比较。
+		if existing.ID == e.ID {
 			return false, nil
 		}
 		return false, fmt.Errorf("%w: room %s seq %d already holds event %s", store.ErrConflict, e.RoomID, e.Seq, existing.ID)
