@@ -134,8 +134,20 @@ func (e *Engine) handleLocal(ctx context.Context, ev adapterv1.OutboxEvent) erro
 	switch ev.EventType {
 	case adapterv1.EventRoomFederated:
 		return e.localRoomFederated(ctx, ev)
+	case adapterv1.EventRoomUnfederated:
+		return e.localUnfederate(ctx, ev)
 	case adapterv1.EventRoomInvite, adapterv1.EventMemberJoin, adapterv1.EventMemberLeave:
 		return e.localMembership(ctx, ev)
+	case adapterv1.EventMemberKick, adapterv1.EventMemberMute, adapterv1.EventMemberRole, adapterv1.EventRoomInviteRevoke:
+		return e.localGovernance(ctx, ev)
+	case adapterv1.EventDMOpen:
+		return e.localDMOpen(ctx, ev)
+	case adapterv1.EventReadAdvance:
+		return e.localReadAdvance(ctx, ev)
+	case adapterv1.EventEphemeralTyping, adapterv1.EventEphemeralPresence:
+		return e.localEphemeral(ctx, ev)
+	case adapterv1.EventUserProfile, adapterv1.EventUserDeleted:
+		return e.localUserLifecycle(ctx, ev)
 	}
 	if info, known := protocol.Lookup(ev.EventType); known && !submittable(ev.EventType) {
 		return permanent(string(adapterv1.ErrorCodeCapabilityUnsupported), "event type %s (%s) is not supported by this sidecar version", ev.EventType, info.Capability)
@@ -306,14 +318,12 @@ func (e *Engine) localMessage(ctx context.Context, ev adapterv1.OutboxEvent) err
 	if strings.TrimSpace(ev.FallbackText) == "" {
 		return permanent(string(adapterv1.ErrorCodeInvalidRequest), "fallback_text is required")
 	}
-	if ev.EventType == adapterv1.EventMessageText {
-		var c adapterv1.TextMessageContent
-		if err := json.Unmarshal(ev.Payload, &c); err != nil || strings.TrimSpace(c.Body) == "" {
-			return permanent(string(adapterv1.ErrorCodeInvalidRequest), "text message requires a non-empty body")
-		}
+	content, err := e.prepareOutboundContent(ev.EventType, ev.Payload)
+	if err != nil {
+		return err
 	}
 	return e.emitLocal(ctx, ev, protocol.Event{
-		Type: ev.EventType, Sender: actor, TxnID: ev.TxnID, Content: ev.Payload, FallbackText: ev.FallbackText,
+		Type: ev.EventType, Sender: actor, TxnID: ev.TxnID, Content: content, FallbackText: ev.FallbackText,
 	})
 }
 

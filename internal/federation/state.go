@@ -66,7 +66,7 @@ func (e *Engine) sequence(ctx context.Context, tx store.Tx, room store.Room, ev 
 	if prev, found, err := existingEvent(ctx, tx, ev); err != nil || found {
 		return prev, false, err
 	}
-	if err := e.completeOwnerContent(ctx, tx, room, &ev); err != nil {
+	if err := e.completeOwnerContent(ctx, tx, room, &ev, now); err != nil {
 		return protocol.Event{}, false, err
 	}
 	ev.Seq = room.LastSeq + 1
@@ -75,7 +75,7 @@ func (e *Engine) sequence(ctx context.Context, tx store.Tx, room store.Room, ev 
 	}
 	room.LastSeq = ev.Seq
 	room.UpdatedAt = now
-	if err := e.applyStateEffects(ctx, tx, &room, ev); err != nil {
+	if err := e.applyStateEffects(ctx, tx, &room, ev, now); err != nil {
 		return protocol.Event{}, false, err
 	}
 	if err := tx.UpdateRoom(ctx, room); err != nil {
@@ -85,7 +85,7 @@ func (e *Engine) sequence(ctx context.Context, tx store.Tx, room store.Room, ev 
 }
 
 // completeOwnerContent 由持有方补全并校验成员类事件的内容（邀请快照、自我加入与离开约束）。
-func (e *Engine) completeOwnerContent(ctx context.Context, tx store.Tx, room store.Room, ev *protocol.Event) error {
+func (e *Engine) completeOwnerContent(ctx context.Context, tx store.Tx, room store.Room, ev *protocol.Event, now time.Time) error {
 	reject := func(code, format string, args ...any) error {
 		return protocol.Errorf(http.StatusForbidden, code, false, format, args...)
 	}
@@ -100,7 +100,7 @@ func (e *Engine) completeOwnerContent(ctx context.Context, tx store.Tx, room sto
 			return protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "invalid invite target %q", c.Target)
 		}
 		// 只能邀请本站或白名单对端的用户：持有方不会向白名单外的服务器投递，邀请了也收不到任何消息。
-		if targetDomain != e.domain && !slices.Contains(e.peers, targetDomain) {
+		if targetDomain != e.domain && !e.isPeerAllowed(targetDomain) {
 			return reject(protocol.CodePermissionDenied, "server %s is not an allowed peer of the owning server", targetDomain)
 		}
 		if m, err := tx.GetMember(ctx, room.ID, c.Target); err == nil && m.Active {
@@ -144,6 +144,19 @@ func (e *Engine) completeOwnerContent(ctx context.Context, tx store.Tx, room sto
 		if m, err := tx.GetMember(ctx, room.ID, c.Target); err != nil || !m.Active {
 			return reject(protocol.CodeSenderNotMember, "%s is not a member", c.Target)
 		}
+	case adapterv1.EventMessageEdit,
+		adapterv1.EventMessageRedact,
+		adapterv1.EventExtReactionSet,
+		adapterv1.EventExtPat,
+		adapterv1.EventExtPollCreate,
+		adapterv1.EventExtPollVote,
+		adapterv1.EventExtPollClose:
+		return e.validateAndCompleteRichOwner(ctx, tx, room, ev, now)
+	case adapterv1.EventMemberKick,
+		adapterv1.EventMemberMute,
+		adapterv1.EventMemberRole,
+		adapterv1.EventRoomInviteRevoke:
+		return e.validateGovernanceOwner(ctx, tx, room, ev)
 	}
 	return nil
 }
@@ -169,8 +182,7 @@ func mustJSON(v any) json.RawMessage {
 
 // applyStateEffects 按序把事件对成员表与可见窗口的影响写入存储；持有方与镜像方共用。
 // 调用时 room.LastSeq 已推进到 ev.Seq。
-func (e *Engine) applyStateEffects(ctx context.Context, tx store.Tx, room *store.Room, ev protocol.Event) error {
-	// 内容无法解析的事件不改变成员状态；持有方定序前已校验过内容，这里只防御畸形输入。
+func (e *Engine) applyStateEffects(ctx context.Context, tx store.Tx, room *store.Room, ev protocol.Event, now time.Time) error {
 	switch ev.Type {
 	case adapterv1.EventRoomInvite:
 		c, ok := decodeContent[protocol.InviteContent](ev)
@@ -232,6 +244,14 @@ func (e *Engine) applyStateEffects(ctx context.Context, tx store.Tx, room *store
 			// 本站最后一个成员离开：镜像房间进入 left，等待再次被邀请时以新的加入点重新开始。
 			room.State = store.RoomLeft
 		}
+	case adapterv1.EventExtPollCreate, adapterv1.EventExtPollVote, adapterv1.EventExtPollClose:
+		return applyPollStateEffect(ctx, tx, room, ev, now)
+	case adapterv1.EventMemberKick,
+		adapterv1.EventMemberMute,
+		adapterv1.EventMemberRole,
+		adapterv1.EventRoomInviteRevoke,
+		adapterv1.EventRoomUnfederated:
+		return e.applyGovernanceStateEffect(ctx, tx, room, ev)
 	}
 	return nil
 }
@@ -389,7 +409,7 @@ func (e *Engine) advanceMirror(ctx context.Context, tx store.Tx, room store.Room
 			if err != nil {
 				return err
 			}
-			if err := e.applyStateEffects(ctx, tx, &room, ev); err != nil {
+			if err := e.applyStateEffects(ctx, tx, &room, ev, now); err != nil {
 				return err
 			}
 		}

@@ -59,6 +59,21 @@ func (h *fakeHandler) Profile(_ context.Context, origin, user string) (protocol.
 	return protocol.Profile{FederationID: user, DisplayName: "Alice"}, nil
 }
 
+func (h *fakeHandler) Media(_ context.Context, origin, _ string) (string, []byte, *protocol.Error) {
+	h.record(origin)
+	return "image/png", []byte("png"), nil
+}
+
+func (h *fakeHandler) Ephemeral(_ context.Context, origin string, _ protocol.EphemeralEvent) *protocol.Error {
+	h.record(origin)
+	return nil
+}
+
+func (h *fakeHandler) DMOpen(_ context.Context, origin string, _ protocol.DMOpenRequest) (protocol.DMOpenResponse, *protocol.Error) {
+	h.record(origin)
+	return protocol.DMOpenResponse{Allowed: true}, nil
+}
+
 // testServer 是一个具备身份（密钥、well-known）与服务端路由的测试服务器。
 type testServer struct {
 	domain  string

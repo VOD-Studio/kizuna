@@ -14,7 +14,10 @@ import (
 	"time"
 
 	adapterv1 "github.com/VOD-Studio/kizuna/adapter/v1"
+	"github.com/VOD-Studio/kizuna/internal/config"
+	"github.com/VOD-Studio/kizuna/internal/media"
 	"github.com/VOD-Studio/kizuna/internal/protocol"
+	"github.com/VOD-Studio/kizuna/internal/s2s"
 	"github.com/VOD-Studio/kizuna/internal/store"
 )
 
@@ -24,16 +27,24 @@ type Site interface {
 	PollOutbox(ctx context.Context, after string, limit int, wait time.Duration) (adapterv1.OutboxResponse, error)
 	UpsertShadowUser(ctx context.Context, req adapterv1.UpsertShadowUserRequest) (adapterv1.ShadowUser, error)
 	ListShadowUsers(ctx context.Context, after string, limit int) (adapterv1.ShadowUserListResponse, error)
+	AnonymizeShadowUser(ctx context.Context, federationID string, req adapterv1.AnonymizeShadowUserRequest) (adapterv1.ShadowUser, error)
 	UpsertMirrorRoom(ctx context.Context, req adapterv1.UpsertMirrorRoomRequest) (adapterv1.MirrorRoom, error)
 	WriteMessage(ctx context.Context, localRoomID string, req adapterv1.WriteMessageRequest) (adapterv1.MessageRecord, error)
 	AckMessage(ctx context.Context, localRoomID string, req adapterv1.AckMessageRequest) (adapterv1.MessageRecord, error)
+	EditMessage(ctx context.Context, localRoomID, federationID string, req adapterv1.EditMessageRequest) (adapterv1.MessageRecord, error)
+	RedactMessage(ctx context.Context, localRoomID, federationID string, req adapterv1.RedactMessageRequest) (adapterv1.MessageRecord, error)
+	SetReaction(ctx context.Context, localRoomID, federationID string, req adapterv1.SetReactionRequest) (adapterv1.ReactionRecord, error)
 	ListRoomMessages(ctx context.Context, localRoomID, after string, limit int) (adapterv1.MessageListResponse, error)
 	ApplyMemberChange(ctx context.Context, localRoomID, target string, req adapterv1.MemberChangeRequest) (adapterv1.RoomMember, error)
+	UpdateReadReceipt(ctx context.Context, localRoomID string, req adapterv1.UpdateReadReceiptRequest) (adapterv1.ReadReceipt, error)
+	PushEphemeral(ctx context.Context, localRoomID string, req adapterv1.EphemeralEventRequest) error
 	GetLocalUser(ctx context.Context, localUserID string) (adapterv1.LocalUser, error)
 	ListFederatedRooms(ctx context.Context, after string, limit int) (adapterv1.RoomListResponse, error)
 	GetRoom(ctx context.Context, localRoomID string) (adapterv1.Room, error)
 	ListRoomMembers(ctx context.Context, localRoomID string) (adapterv1.RoomMemberListResponse, error)
 	EnableFederation(ctx context.Context, localRoomID string, req adapterv1.EnableFederationRequest) (adapterv1.Room, error)
+	DisableFederation(ctx context.Context, localRoomID, actorLocalUserID string) (adapterv1.Room, error)
+	OpenDirectMessage(ctx context.Context, req adapterv1.OpenDirectMessageRequest) (adapterv1.Room, error)
 }
 
 // Remote 是引擎依赖的服务器间客户端（由 s2s.Client 实现）；返回的错误应为 *protocol.Error。
@@ -42,6 +53,8 @@ type Remote interface {
 	Deliver(ctx context.Context, peer string, events []protocol.Event) (protocol.DeliverResponse, error)
 	Backfill(ctx context.Context, owner, room string, after int64, limit int) (protocol.BackfillResponse, error)
 	Profile(ctx context.Context, user string) (protocol.Profile, error)
+	SendEphemeral(ctx context.Context, peer string, ev protocol.EphemeralEvent) error
+	DMOpen(ctx context.Context, peer string, req protocol.DMOpenRequest) (protocol.DMOpenResponse, error)
 }
 
 // Options 配置联邦引擎。
@@ -49,11 +62,14 @@ type Options struct {
 	// Domain 是本服务器的联邦域名。
 	Domain string
 	// Peers 是白名单对端域名；每个对端有独立的投递、提交与补发工作者。
-	Peers  []string
-	Store  store.Store
-	Site   Site
-	Remote Remote
-	Log    *slog.Logger
+	Peers   []string
+	PeerSet *s2s.Peers
+	Media   *media.Proxy
+	Metrics *Metrics
+	Store   store.Store
+	Site    Site
+	Remote  Remote
+	Log     *slog.Logger
 	// Now 返回当前时间，测试可注入。
 	Now func() time.Time
 	// OutboxWait 是发件箱长轮询等待时间。
@@ -65,22 +81,29 @@ type Options struct {
 
 // Engine 是联邦引擎。
 type Engine struct {
-	domain string
-	peers  []string
-	store  store.Store
-	site   Site
-	remote Remote
-	log    *slog.Logger
-	now    func() time.Time
-	wait   time.Duration
-	base   time.Duration
-	max    time.Duration
+	domain  string
+	peersMu sync.RWMutex
+	peers   []string
+	peerSet *s2s.Peers
+	media   *media.Proxy
+	metrics *Metrics
+	store   store.Store
+	site    Site
+	remote  Remote
+	log     *slog.Logger
+	now     func() time.Time
+	wait    time.Duration
+	base    time.Duration
+	max     time.Duration
 
 	applyWake    chan struct{}
 	refreshWake  chan struct{}
 	deliverWake  map[string]chan struct{}
 	submitWake   map[string]chan struct{}
 	backfillWake map[string]chan struct{}
+	peerCancel   map[string]context.CancelFunc
+	runCtx       context.Context
+	peerWG       sync.WaitGroup
 
 	waker outboxWaker
 
@@ -96,11 +119,16 @@ func New(o Options) *Engine {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
+	if o.Metrics == nil {
+		o.Metrics = NewMetrics()
+	}
 	e := &Engine{
-		domain: o.Domain, peers: slices.Clone(o.Peers), store: o.Store, site: o.Site, remote: o.Remote,
+		domain: o.Domain, peers: slices.Clone(o.Peers), peerSet: o.PeerSet, media: o.Media, metrics: o.Metrics,
+		store: o.Store, site: o.Site, remote: o.Remote,
 		log: o.Log, now: func() time.Time { return o.Now().UTC() }, wait: o.OutboxWait, base: o.RetryBase, max: o.RetryMax,
 		applyWake: make(chan struct{}, 1), refreshWake: make(chan struct{}, 1),
-		deliverWake: map[string]chan struct{}{}, submitWake: map[string]chan struct{}{}, backfillWake: map[string]chan struct{}{},
+		deliverWake: map[string]chan struct{}{}, submitWake: map[string]chan struct{}{},
+		backfillWake: map[string]chan struct{}{}, peerCancel: map[string]context.CancelFunc{},
 	}
 	for _, p := range e.peers {
 		e.deliverWake[p] = make(chan struct{}, 1)
@@ -113,12 +141,20 @@ func New(o Options) *Engine {
 // Domain 返回本服务器域名。
 func (e *Engine) Domain() string { return e.domain }
 
+// Metrics 返回引擎的 Prometheus 指标收集器。
+func (e *Engine) Metrics() *Metrics { return e.metrics }
+
 // Run 启动全部后台工作者，阻塞到 ctx 取消。
 func (e *Engine) Run(ctx context.Context) error {
 	e.refreshCapabilities(ctx)
 	if err := e.startup(ctx); err != nil {
 		return err
 	}
+	e.peersMu.Lock()
+	e.runCtx = ctx
+	initialPeers := slices.Clone(e.peers)
+	e.peersMu.Unlock()
+
 	var wg sync.WaitGroup
 	start := func(name string, fn func(context.Context)) {
 		wg.Go(func() {
@@ -131,20 +167,50 @@ func (e *Engine) Run(ctx context.Context) error {
 	start("profiles", func(ctx context.Context) { e.loop(ctx, e.refreshWake, e.refreshProfilesStep) })
 	start("capabilities", e.runCapabilityRefresh)
 	start("maintenance", e.runMaintenance)
-	for _, p := range e.peers {
-		start("deliver:"+p, func(ctx context.Context) {
-			e.loop(ctx, e.deliverWake[p], func(ctx context.Context) bool { return e.deliverStep(ctx, p) })
-		})
-		start("submit:"+p, func(ctx context.Context) {
-			e.loop(ctx, e.submitWake[p], func(ctx context.Context) bool { return e.submitStep(ctx, p) })
-		})
-		start("backfill:"+p, func(ctx context.Context) {
-			e.loop(ctx, e.backfillWake[p], func(ctx context.Context) bool { return e.backfillStep(ctx, p) })
-		})
+	for _, p := range initialPeers {
+		e.ensurePeerWorkers(p)
 	}
 	<-ctx.Done()
 	wg.Wait()
+	e.peerWG.Wait()
 	return nil
+}
+
+// ensurePeerWorkers 为指定对端域名按需创建唤醒通道并启动投递/提交/补发工作者。
+func (e *Engine) ensurePeerWorkers(peer string) {
+	e.peersMu.Lock()
+	defer e.peersMu.Unlock()
+	if !slices.Contains(e.peers, peer) {
+		e.peers = append(e.peers, peer)
+	}
+	if _, ok := e.deliverWake[peer]; !ok {
+		e.deliverWake[peer] = make(chan struct{}, 1)
+		e.submitWake[peer] = make(chan struct{}, 1)
+		e.backfillWake[peer] = make(chan struct{}, 1)
+	}
+	if e.runCtx == nil {
+		return
+	}
+	if _, running := e.peerCancel[peer]; running {
+		return
+	}
+	pctx, cancel := context.WithCancel(e.runCtx)
+	e.peerCancel[peer] = cancel
+	dw, sw, bw := e.deliverWake[peer], e.submitWake[peer], e.backfillWake[peer]
+	e.peerWG.Go(func() { e.loop(pctx, dw, func(c context.Context) bool { return e.deliverStep(c, peer) }) })
+	e.peerWG.Go(func() { e.loop(pctx, sw, func(c context.Context) bool { return e.submitStep(c, peer) }) })
+	e.peerWG.Go(func() { e.loop(pctx, bw, func(c context.Context) bool { return e.backfillStep(c, peer) }) })
+}
+
+// stopPeerWorkers 停止指定对端的工作者。
+func (e *Engine) stopPeerWorkers(peer string) {
+	e.peersMu.Lock()
+	defer e.peersMu.Unlock()
+	if cancel, ok := e.peerCancel[peer]; ok {
+		cancel()
+		delete(e.peerCancel, peer)
+	}
+	e.peers = slices.DeleteFunc(e.peers, func(d string) bool { return d == peer })
 }
 
 // startup 在工作者启动前执行：必要时从站点重建映射，并标记所有镜像房间需要追平。
@@ -161,6 +227,35 @@ func (e *Engine) startup(ctx context.Context) error {
 		if _, err := e.RebuildMappings(ctx); err != nil {
 			// 站点暂时不可达时不阻止启动：映射会在首次需要时按房间状态重新建立。
 			e.log.Warn("mapping rebuild at startup failed", "error", err)
+		}
+	}
+	// 加载持久化的动态白名单对端与服务器屏蔽表，保持重启后状态一致。
+	var (
+		dynPeers []store.DynamicPeer
+		blocks   []store.Block
+	)
+	if err := e.store.View(ctx, func(tx store.Tx) error {
+		var err error
+		if dynPeers, err = tx.ListDynamicPeers(ctx); err != nil {
+			return err
+		}
+		blocks, err = tx.ListBlocks(ctx)
+		return err
+	}); err != nil {
+		return err
+	}
+	for _, dp := range dynPeers {
+		if e.peerSet != nil {
+			if err := e.peerSet.Add(config.Peer{Domain: dp.Domain, Endpoint: dp.Endpoint, AllowInsecureHTTP: dp.AllowInsecureHTTP}); err != nil {
+				e.log.Warn("restore dynamic peer failed", "domain", dp.Domain, "error", err)
+				continue
+			}
+		}
+		e.ensurePeerWorkers(dp.Domain)
+	}
+	for _, b := range blocks {
+		if b.Kind == store.BlockKindServer && e.peerSet != nil {
+			e.peerSet.SetBlocked(b.Target, true)
 		}
 	}
 	now := e.now()
@@ -212,10 +307,27 @@ func notify(ch chan struct{}) {
 	}
 }
 
-func (e *Engine) wakeApply()            { notify(e.applyWake) }
-func (e *Engine) wakeDeliver(p string)  { notify(e.deliverWake[p]) }
-func (e *Engine) wakeSubmit(p string)   { notify(e.submitWake[p]) }
-func (e *Engine) wakeBackfill(p string) { notify(e.backfillWake[p]) }
+func (e *Engine) wakeApply() { notify(e.applyWake) }
+func (e *Engine) wakeDeliver(p string) {
+	e.peersMu.RLock()
+	ch := e.deliverWake[p]
+	e.peersMu.RUnlock()
+	notify(ch)
+}
+
+func (e *Engine) wakeSubmit(p string) {
+	e.peersMu.RLock()
+	ch := e.submitWake[p]
+	e.peersMu.RUnlock()
+	notify(ch)
+}
+
+func (e *Engine) wakeBackfill(p string) {
+	e.peersMu.RLock()
+	ch := e.backfillWake[p]
+	e.peersMu.RUnlock()
+	notify(ch)
+}
 
 // backoff 返回第 attempts 次失败后的等待时间：指数增长、上限 RetryMax、±20% 抖动。
 func (e *Engine) backoff(attempts int) time.Duration {

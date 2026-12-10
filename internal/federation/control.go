@@ -46,6 +46,8 @@ type Stats struct {
 	UnappliedEvents int64 `json:"unapplied_events"`
 	// UndeliveredEvents 是持有方尚未被各参与服务器确认的事件数之和。
 	UndeliveredEvents int64 `json:"undelivered_events"`
+	// DeadLetters 是当前死信表中的事件总数。
+	DeadLetters int `json:"dead_letters"`
 }
 
 // Stats 汇总运行状态。
@@ -75,7 +77,10 @@ func (e *Engine) Stats(ctx context.Context) (Stats, error) {
 			}
 			s.UnappliedEvents += r.LastSeq - r.AppliedSeq
 		}
-		s.PendingSubmits, err = tx.CountSubmits(ctx)
+		if s.PendingSubmits, err = tx.CountSubmits(ctx); err != nil {
+			return err
+		}
+		s.DeadLetters, err = tx.CountDeadLetters(ctx)
 		return err
 	})
 	return s, err
