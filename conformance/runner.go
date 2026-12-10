@@ -14,7 +14,7 @@ import (
 	adapterv1 "github.com/VOD-Studio/kizuna/adapter/v1"
 )
 
-// Run 使用默认注册的 P0 一致性测试用例集对目标站点执行黑盒验收。
+// Run 使用默认注册的一致性测试用例集对目标站点执行黑盒验收。
 func Run(ctx context.Context, cfg Config) (Report, error) {
 	return RunCases(ctx, cfg, DefaultCases())
 }
@@ -26,6 +26,19 @@ func RunCases(ctx context.Context, cfg Config, cases []Case) (Report, error) {
 	}
 	if strings.TrimSpace(cfg.Secret) == "" {
 		return Report{}, errors.New("conformance: Secret is required")
+	}
+
+	knownGroups := make(map[string]bool)
+	for _, g := range Groups(cases) {
+		knownGroups[g] = true
+	}
+	groups := normalizeList(cfg.Groups)
+	groupSet := make(map[string]bool, len(groups))
+	for _, g := range groups {
+		if !knownGroups[g] {
+			return Report{}, fmt.Errorf("conformance: unknown group %q (available: %s)", g, strings.Join(Groups(cases), ", "))
+		}
+		groupSet[g] = true
 	}
 
 	httpClient := cfg.HTTPClient
@@ -46,25 +59,22 @@ func RunCases(ctx context.Context, cfg Config, cases []Case) (Report, error) {
 	started := time.Now().UTC()
 
 	// 未显式指定能力列表时，自动调用 GET /capabilities 探测站点能力。
+	// 若探测失败，则保留错误原因：凡是依赖能力的用例不得静默跳过，必须标记失败，避免不可达目标假阳 PASS。
+	var capProbeErr error
 	activeCaps := cfg.Capabilities
 	if activeCaps == nil {
 		capsResp, _, err := client.GetCapabilities(ctx)
-		if err == nil && capsResp.Capabilities != nil {
-			activeCaps = capsResp.Capabilities
-		} else {
+		if err != nil {
+			capProbeErr = err
 			activeCaps = []string{}
+		} else {
+			activeCaps = capsResp.Capabilities
 		}
 	}
 	activeCaps = normalizeList(activeCaps)
 	capSet := make(map[string]bool, len(activeCaps))
 	for _, c := range activeCaps {
 		capSet[c] = true
-	}
-
-	groups := normalizeList(cfg.Groups)
-	groupSet := make(map[string]bool, len(groups))
-	for _, g := range groups {
-		groupSet[g] = true
 	}
 
 	env := &Env{
@@ -84,6 +94,20 @@ func RunCases(ctx context.Context, cfg Config, cases []Case) (Report, error) {
 
 	for _, tc := range cases {
 		if len(groupSet) > 0 && !groupSet[tc.Group] {
+			continue
+		}
+
+		if len(tc.Capabilities) > 0 && capProbeErr != nil {
+			res := Result{
+				ID:          tc.ID,
+				Group:       tc.Group,
+				Description: tc.Description,
+				Status:      StatusFail,
+				Reason:      fmt.Sprintf("failed to probe GET /capabilities: %v", capProbeErr),
+			}
+			report.Results = append(report.Results, res)
+			report.Summary.Total++
+			report.Summary.Failed++
 			continue
 		}
 

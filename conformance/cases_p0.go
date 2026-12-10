@@ -87,7 +87,7 @@ func DefaultCases() []Case {
 		{
 			ID:          "queries.local_user_room_and_members",
 			Group:       "queries",
-			Description: "本地用户资料与隐私设置、房间状态及成员列表查询符合契约",
+			Description: "本地用户资料与隐私设置、联邦房间重建列表及成员查询符合契约",
 			Run:         caseQueriesLocalUserRoomAndMembers,
 		},
 		{
@@ -183,7 +183,10 @@ func caseShadowUserIdempotentAndPersistence(ctx context.Context, env *Env) error
 		return fmt.Errorf("GET /shadow-users/%s mismatch: %+v", fedID, got)
 	}
 
-	found, err := findShadowUserInList(ctx, env.Client, fedID)
+	found, err := findInPages(ctx, func(ctx context.Context, cursor string) ([]adapterv1.ShadowUser, string, bool, error) {
+		page, _, err := env.Client.ListShadowUsers(ctx, cursor, 100)
+		return page.Items, page.NextCursor, page.HasMore, err
+	}, func(u adapterv1.ShadowUser) bool { return u.FederationID == fedID })
 	if err != nil {
 		return err
 	}
@@ -223,7 +226,7 @@ func caseShadowUserCannotLogin(ctx context.Context, env *Env) error {
 		return fmt.Errorf("GET /users/%s returned is_shadow=%v can_login=%v, want is_shadow=true can_login=false", shadow.LocalUserID, localUser.IsShadow, localUser.CanLogin)
 	}
 
-	// 验证影子用户不能以本地操作者身份开启联邦或发起邀请。
+	// 验证影子用户不能以本地操作者身份开启联邦。
 	if env.Config.RoomID != "" {
 		resp, err := env.Client.Do(ctx, http.MethodPut, "/rooms/"+env.Config.RoomID+"/federation", adapterv1.EnableFederationRequest{
 			ActorLocalUserID: shadow.LocalUserID,
@@ -310,7 +313,10 @@ func caseMirrorRoomIdempotentAndPersistence(ctx context.Context, env *Env) error
 		return fmt.Errorf("GET /mirror-rooms/%s mismatch: %+v", fedRoomID, got)
 	}
 
-	found, err := findMirrorRoomInList(ctx, env.Client, fedRoomID)
+	found, err := findInPages(ctx, func(ctx context.Context, cursor string) ([]adapterv1.MirrorRoom, string, bool, error) {
+		page, _, err := env.Client.ListMirrorRooms(ctx, cursor, 100)
+		return page.Items, page.NextCursor, page.HasMore, err
+	}, func(r adapterv1.MirrorRoom) bool { return r.FederationRoomID == fedRoomID })
 	if err != nil {
 		return err
 	}
@@ -385,20 +391,20 @@ func caseMessageIdempotentWriteAndPersistence(ctx context.Context, env *Env) err
 
 func caseMessageAckIdempotentAndPersistence(ctx context.Context, env *Env) error {
 	if env.Config.RoomID == "" || env.Config.PendingTxnID == "" {
-		// 未提供待确认消息夹具时，仍验证未知 txn_id 返回 404 NOT_FOUND。
-		_, room, err := setupShadowAndMirrorRoom(ctx, env, "ack404")
-		if err != nil {
-			return err
-		}
-		resp, err := env.Client.Do(ctx, http.MethodPost, "/rooms/"+room.LocalRoomID+"/messages/ack", adapterv1.AckMessageRequest{
-			TxnID:        "nonexistent-txn-" + env.RunID,
-			FederationID: fmt.Sprintf("01J9Z8ACK%s00@site-a.example", strings.ToUpper(env.RunID)),
-			Seq:          1,
-		})
-		if err != nil {
-			return err
-		}
-		return assertErrorResponse(resp, http.StatusNotFound, adapterv1.ErrorCodeNotFound)
+		return Skip("requires RoomID and PendingTxnID fixtures to verify echo ack persistence")
+	}
+
+	// 先验证未知 txn_id 返回 404 NOT_FOUND。
+	unknownResp, err := env.Client.Do(ctx, http.MethodPost, "/rooms/"+env.Config.RoomID+"/messages/ack", adapterv1.AckMessageRequest{
+		TxnID:        "nonexistent-txn-" + env.RunID,
+		FederationID: fmt.Sprintf("01J9Z8ACK%s00@site-a.example", strings.ToUpper(env.RunID)),
+		Seq:          1,
+	})
+	if err != nil {
+		return err
+	}
+	if err := assertErrorResponse(unknownResp, http.StatusNotFound, adapterv1.ErrorCodeNotFound); err != nil {
+		return fmt.Errorf("unknown txn_id ack: %w", err)
 	}
 
 	ackFedID := fmt.Sprintf("01J9Z8ACK%s01@site-a.example", strings.ToUpper(env.RunID))
@@ -671,12 +677,36 @@ func caseQueriesLocalUserRoomAndMembers(ctx context.Context, env *Env) error {
 		return fmt.Errorf("unexpected local user response: %+v", user)
 	}
 
+	fedRoomID := fmt.Sprintf("01J9Z8ROOM%s@site-a.example", strings.ToUpper(env.RunID))
+	if _, _, err := env.Client.EnableRoomFederation(ctx, env.Config.RoomID, adapterv1.EnableFederationRequest{
+		ActorLocalUserID: env.Config.LocalUserID,
+		FederationRoomID: fedRoomID,
+		Role:             adapterv1.FederationRoleOwner,
+		OwnerDomain:      "site-a.example",
+	}); err != nil {
+		return fmt.Errorf("enable federation before room query: %w", err)
+	}
+
 	room, _, err := env.Client.GetRoom(ctx, env.Config.RoomID)
 	if err != nil {
 		return err
 	}
-	if room.LocalRoomID != env.Config.RoomID {
-		return fmt.Errorf("GET /rooms/%s returned local_room_id=%q", env.Config.RoomID, room.LocalRoomID)
+	if room.LocalRoomID != env.Config.RoomID || room.FederationRoomID != fedRoomID {
+		return fmt.Errorf("GET /rooms/%s returned %+v", env.Config.RoomID, room)
+	}
+
+	// 验证可通过 GET /rooms?role=owner 重建持有方联邦房间映射。
+	foundOwnerRoom, err := findInPages(ctx, func(ctx context.Context, cursor string) ([]adapterv1.Room, string, bool, error) {
+		page, _, err := env.Client.ListFederatedRooms(ctx, adapterv1.FederationRoleOwner, cursor, 100)
+		return page.Items, page.NextCursor, page.HasMore, err
+	}, func(r adapterv1.Room) bool {
+		return r.LocalRoomID == env.Config.RoomID && r.FederationRoomID == fedRoomID
+	})
+	if err != nil {
+		return err
+	}
+	if !foundOwnerRoom {
+		return fmt.Errorf("owner room %q (%s) not found via paginated GET /rooms?role=owner", env.Config.RoomID, fedRoomID)
 	}
 
 	members, _, err := env.Client.ListRoomMembers(ctx, env.Config.RoomID)
@@ -846,42 +876,26 @@ func drainOutboxTail(ctx context.Context, client *Client) (string, error) {
 	return cursor, nil
 }
 
-func findShadowUserInList(ctx context.Context, client *Client, fedID string) (bool, error) {
+func findInPages[T any](
+	ctx context.Context,
+	fetch func(ctx context.Context, cursor string) (items []T, nextCursor string, hasMore bool, err error),
+	match func(T) bool,
+) (bool, error) {
 	cursor := ""
 	for range 20 {
-		page, _, err := client.ListShadowUsers(ctx, cursor, 100)
+		items, nextCursor, hasMore, err := fetch(ctx, cursor)
 		if err != nil {
 			return false, err
 		}
-		for _, item := range page.Items {
-			if item.FederationID == fedID {
+		for _, item := range items {
+			if match(item) {
 				return true, nil
 			}
 		}
-		if !page.HasMore || page.NextCursor == "" || page.NextCursor == cursor {
+		if !hasMore || nextCursor == "" || nextCursor == cursor {
 			return false, nil
 		}
-		cursor = page.NextCursor
-	}
-	return false, nil
-}
-
-func findMirrorRoomInList(ctx context.Context, client *Client, fedRoomID string) (bool, error) {
-	cursor := ""
-	for range 20 {
-		page, _, err := client.ListMirrorRooms(ctx, cursor, 100)
-		if err != nil {
-			return false, err
-		}
-		for _, item := range page.Items {
-			if item.FederationRoomID == fedRoomID {
-				return true, nil
-			}
-		}
-		if !page.HasMore || page.NextCursor == "" || page.NextCursor == cursor {
-			return false, nil
-		}
-		cursor = page.NextCursor
+		cursor = nextCursor
 	}
 	return false, nil
 }

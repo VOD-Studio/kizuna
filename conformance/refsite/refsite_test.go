@@ -232,7 +232,7 @@ func TestRefSiteFullAdapterContractAndPushPath(t *testing.T) {
 		t.Fatalf("write to archived room: status=%d err=%v want 409", writeArchived.StatusCode, err)
 	}
 
-	// 跨站私聊：影子用户发起被拒 403，普通用户发起成功且触发发件箱与推送回调。
+	// 跨站私聊：影子用户发起被拒 403，普通用户发起成功且触发发件箱与推送路径。
 	dmDenied, err := client.Do(ctx, http.MethodPost, "/direct-messages", adapterv1.OpenDirectMessageRequest{
 		InitiatorLocalUserID: shadow.LocalUserID,
 		TargetFederationID:   "carol@site-b.example",
@@ -267,7 +267,7 @@ func TestRefSiteFullAdapterContractAndPushPath(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	if len(pushedBatch) == 0 {
-		t.Fatal("expected push callback to receive outbox event")
+		t.Fatal("expected push path to receive outbox event")
 	}
 	if gotAuth != adapterv1.AuthSchemeBearer+"push-secret" {
 		t.Fatalf("push Authorization = %q, want Bearer push-secret", gotAuth)
@@ -323,5 +323,153 @@ func TestRefSiteLocalSendMessageAndAckFlow(t *testing.T) {
 	}
 	if acked.LocalMessageID != pending.LocalMessageID || acked.Seq != 7 {
 		t.Fatalf("acked mismatch: %+v", acked)
+	}
+}
+
+func TestRefSiteStateGuards(t *testing.T) {
+	site := refsite.New(refsite.Options{Secret: "guard-secret"})
+	srv := httptest.NewServer(site.Handler())
+	defer srv.Close()
+
+	ctx := context.Background()
+	client := conformance.NewClient(srv.URL, "guard-secret", srv.Client())
+
+	shadow, _, err := client.UpsertShadowUser(ctx, adapterv1.UpsertShadowUserRequest{
+		FederationID: "guard-user@site-b.example",
+		DisplayName:  "Guard User",
+	})
+	if err != nil {
+		t.Fatalf("UpsertShadowUser: %v", err)
+	}
+	mirror, _, err := client.UpsertMirrorRoom(ctx, adapterv1.UpsertMirrorRoomRequest{
+		FederationRoomID: "01J9Z8GUARD000000000000001@site-b.example",
+		OwnerDomain:      "site-b.example",
+		Name:             "Guard Room",
+		Kind:             adapterv1.RoomKindGroup,
+	})
+	if err != nil {
+		t.Fatalf("UpsertMirrorRoom: %v", err)
+	}
+
+	// 1. 非法 role 变更返回 400 且不污染房间成员表。
+	badRole, err := client.Do(ctx, http.MethodPut, "/rooms/"+mirror.LocalRoomID+"/members/"+shadow.FederationID, adapterv1.MemberChangeRequest{
+		EventFederationID: "01J9Z8GRD00000000000000001@site-b.example",
+		Action:            adapterv1.MemberActionRole,
+		ActorFederationID: "admin@site-b.example",
+		Seq:               1,
+	})
+	if err != nil || badRole.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid role action: status=%d err=%v want 400", badRole.StatusCode, err)
+	}
+	members, _, err := client.ListRoomMembers(ctx, mirror.LocalRoomID)
+	if err != nil {
+		t.Fatalf("ListRoomMembers: %v", err)
+	}
+	if len(members.Items) != 0 {
+		t.Fatalf("failed member change polluted room members: %+v", members.Items)
+	}
+
+	// 2. 持有方对本地成员下发禁言命令可被正确应用。
+	localMute, err := client.Do(ctx, http.MethodPut, "/rooms/"+mirror.LocalRoomID+"/members/"+refsite.DefaultLocalUserID+"@site-a.example", adapterv1.MemberChangeRequest{
+		EventFederationID: "01J9Z8GRD00000000000000002@site-b.example",
+		Action:            adapterv1.MemberActionMute,
+		ActorFederationID: "admin@site-b.example",
+		Seq:               2,
+	})
+	if err != nil || localMute.StatusCode != http.StatusOK {
+		t.Fatalf("mute local member: status=%d err=%v body=%s", localMute.StatusCode, err, string(localMute.Body))
+	}
+
+	// 3. 已撤回消息不得再通过编辑复活正文（返回 409 CONFLICT）。
+	msgFedID := "01J9Z8GRD00000000000000003@site-b.example"
+	if _, _, err := client.WriteRoomMessage(ctx, mirror.LocalRoomID, adapterv1.WriteMessageRequest{
+		FederationID:       msgFedID,
+		Seq:                3,
+		SenderFederationID: shadow.FederationID,
+		EventType:          adapterv1.EventMessageText,
+		Content:            json.RawMessage(`{"body":"will redact"}`),
+		FallbackText:       "will redact",
+		OriginTS:           time.Now().UTC().UnixMilli(),
+	}); err != nil {
+		t.Fatalf("WriteRoomMessage: %v", err)
+	}
+	if _, _, err := client.RedactRoomMessage(ctx, mirror.LocalRoomID, msgFedID, adapterv1.RedactMessageRequest{
+		RedactFederationID: "01J9Z8GRD00000000000000004@site-b.example",
+		SenderFederationID: shadow.FederationID,
+		Seq:                4,
+	}); err != nil {
+		t.Fatalf("RedactRoomMessage: %v", err)
+	}
+	editAfterRedact, err := client.Do(ctx, http.MethodPatch, "/rooms/"+mirror.LocalRoomID+"/messages/"+msgFedID, adapterv1.EditMessageRequest{
+		EditFederationID:   "01J9Z8GRD00000000000000005@site-b.example",
+		SenderFederationID: shadow.FederationID,
+		Seq:                5,
+		Content:            json.RawMessage(`{"body":"resurrected"}`),
+		FallbackText:       "resurrected",
+	})
+	if err != nil || editAfterRedact.StatusCode != http.StatusConflict {
+		t.Fatalf("edit after redact: status=%d err=%v want 409", editAfterRedact.StatusCode, err)
+	}
+
+	// 4. 镜像房退出联邦归档后，编辑/撤回/反应/成员变更均返回 409 ROOM_ARCHIVED。
+	if resp, err := client.Do(ctx, http.MethodDelete, "/rooms/"+mirror.LocalRoomID+"/federation", nil); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("disable federation: status=%d err=%v", resp.StatusCode, err)
+	}
+	for _, tc := range []struct {
+		name   string
+		method string
+		path   string
+		body   any
+	}{
+		{
+			name:   "edit",
+			method: http.MethodPatch,
+			path:   "/rooms/" + mirror.LocalRoomID + "/messages/" + msgFedID,
+			body: adapterv1.EditMessageRequest{
+				EditFederationID:   "01J9Z8GRD00000000000000006@site-b.example",
+				SenderFederationID: shadow.FederationID,
+				Seq:                6,
+				Content:            json.RawMessage(`{"body":"x"}`),
+				FallbackText:       "x",
+			},
+		},
+		{
+			name:   "redact",
+			method: http.MethodPost,
+			path:   "/rooms/" + mirror.LocalRoomID + "/messages/" + msgFedID + "/redact",
+			body: adapterv1.RedactMessageRequest{
+				RedactFederationID: "01J9Z8GRD00000000000000007@site-b.example",
+				SenderFederationID: shadow.FederationID,
+				Seq:                7,
+			},
+		},
+		{
+			name:   "reaction",
+			method: http.MethodPut,
+			path:   "/rooms/" + mirror.LocalRoomID + "/messages/" + msgFedID + "/reactions",
+			body: adapterv1.SetReactionRequest{
+				EventFederationID:  "01J9Z8GRD00000000000000008@site-b.example",
+				SenderFederationID: shadow.FederationID,
+				Emoji:              ":+1:",
+				Action:             adapterv1.ReactionActionAdd,
+				Seq:                8,
+			},
+		},
+		{
+			name:   "member",
+			method: http.MethodPut,
+			path:   "/rooms/" + mirror.LocalRoomID + "/members/" + shadow.FederationID,
+			body: adapterv1.MemberChangeRequest{
+				EventFederationID: "01J9Z8GRD00000000000000009@site-b.example",
+				Action:            adapterv1.MemberActionJoin,
+				ActorFederationID: "admin@site-b.example",
+				Seq:               9,
+			},
+		},
+	} {
+		resp, err := client.Do(ctx, tc.method, tc.path, tc.body)
+		if err != nil || resp.StatusCode != http.StatusConflict {
+			t.Errorf("archived room %s: status=%d err=%v want 409", tc.name, resp.StatusCode, err)
+		}
 	}
 }

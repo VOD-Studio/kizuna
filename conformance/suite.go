@@ -103,9 +103,9 @@ type Report struct {
 	Results []Result `json:"results"`
 }
 
-// Passed 在不存在失败用例时返回 true（跳过不视为失败）。
+// Passed 在至少执行了一条用例且不存在失败用例时返回 true（跳过不视为失败）。
 func (r Report) Passed() bool {
-	return r.Summary.Failed == 0
+	return r.Summary.Total > 0 && r.Summary.Failed == 0
 }
 
 // Env 是注入每条测试用例的共享黑盒客户端与运行上下文。

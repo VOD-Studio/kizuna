@@ -214,3 +214,42 @@ func TestSuiteDetectsNonCompliantSiteViolations(t *testing.T) {
 		}
 	}
 }
+
+func TestRunnerRejectsUnknownGroupAndCapabilityProbeFailure(t *testing.T) {
+	cases := []conformance.Case{
+		{
+			ID:           "messages.text",
+			Group:        "write-idempotency",
+			Description:  "需要 core.text 能力的用例",
+			Capabilities: []string{adapterv1.CapabilityCoreText},
+			Run:          func(_ context.Context, _ *conformance.Env) error { return nil },
+		},
+	}
+
+	// 未知分组名必须报错，不得返回 0 用例 PASS。
+	if _, err := conformance.RunCases(context.Background(), conformance.Config{
+		TargetURL: "http://127.0.0.1:0",
+		Secret:    "s",
+		Groups:    []string{"typo-group"},
+	}, cases); err == nil {
+		t.Fatal("expected error for unknown group, got nil")
+	}
+
+	// 能力探测失败时（如目标返回 401），依赖能力的用例必须判 FAIL 而非 SKIP。
+	unauthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer unauthSrv.Close()
+
+	report, err := conformance.RunCases(context.Background(), conformance.Config{
+		TargetURL: unauthSrv.URL,
+		Secret:    "wrong-secret",
+		Groups:    []string{"write-idempotency"},
+	}, cases)
+	if err != nil {
+		t.Fatalf("RunCases error: %v", err)
+	}
+	if report.Passed() || report.Summary.Failed != 1 || report.Summary.Skipped != 0 {
+		t.Fatalf("expected capability probe failure to fail dependent case, got summary: %+v", report.Summary)
+	}
+}

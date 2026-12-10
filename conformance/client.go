@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -15,21 +16,21 @@ import (
 	adapterv1 "github.com/VOD-Studio/kizuna/adapter/v1"
 )
 
-// Client 是面向适配接口 v1 的黑盒 HTTP 客户端。
+// Client 是面向适配接口 v1 的黑盒 HTTP 客户端，用于一致性测试套件与集成验收。
 type Client struct {
 	baseURL    string
 	secret     string
 	httpClient *http.Client
 }
 
-// RawResponse 保留一次 HTTP 交互的状态码、响应头与原始响应体，供黑盒断言使用。
+// RawResponse 保留一次 HTTP 交互的状态码、响应头与原始响应体（上限 4 MiB），供黑盒断言检查错误体。
 type RawResponse struct {
 	StatusCode int
 	Header     http.Header
 	Body       []byte
 }
 
-// NewClient 创建一个指向 baseURL 的适配接口黑盒客户端。
+// NewClient 创建一个指向 baseURL 的适配接口黑盒客户端；httpClient 为空时默认 10 秒超时。
 func NewClient(baseURL, secret string, httpClient *http.Client) *Client {
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 10 * time.Second}
@@ -41,13 +42,22 @@ func NewClient(baseURL, secret string, httpClient *http.Client) *Client {
 	}
 }
 
-// Do 发送带默认共享密钥鉴权的 HTTP 请求并返回原始响应。
+// Do 发送带默认 Bearer 共享密钥鉴权的适配接口请求。
 func (c *Client) Do(ctx context.Context, method, path string, body any) (RawResponse, error) {
-	return c.DoWithAuth(ctx, method, path, body, adapterv1.AuthSchemeBearer+c.secret)
+	return c.sendRequest(ctx, method, c.baseURL+path, body, adapterv1.AuthSchemeBearer+c.secret)
 }
 
-// DoWithAuth 发送可自定义 Authorization 请求头的 HTTP 请求（用于测试鉴权拒绝路径）。
+// DoWithAuth 发送可自定义 Authorization 头的请求（留空表示不带鉴权头，用于测试 401 拒绝路径）。
 func (c *Client) DoWithAuth(ctx context.Context, method, path string, body any, authHeader string) (RawResponse, error) {
+	return c.sendRequest(ctx, method, c.baseURL+path, body, authHeader)
+}
+
+// PostAbsolute 向绝对 URL 发送无适配密钥头的 JSON POST 请求（用于可选登录探针）。
+func (c *Client) PostAbsolute(ctx context.Context, targetURL string, body any) (RawResponse, error) {
+	return c.sendRequest(ctx, http.MethodPost, targetURL, body, "")
+}
+
+func (c *Client) sendRequest(ctx context.Context, method, fullURL string, body any, authHeader string) (RawResponse, error) {
 	var bodyReader io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
@@ -57,7 +67,7 @@ func (c *Client) DoWithAuth(ctx context.Context, method, path string, body any, 
 		bodyReader = bytes.NewReader(data)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bodyReader)
+	req, err := http.NewRequestWithContext(ctx, method, fullURL, bodyReader)
 	if err != nil {
 		return RawResponse{}, fmt.Errorf("build request: %w", err)
 	}
@@ -85,36 +95,7 @@ func (c *Client) DoWithAuth(ctx context.Context, method, path string, body any, 
 	}, nil
 }
 
-// PostAbsolute 向绝对 URL 发送 JSON POST 请求（用于可选登录探针等外部地址）。
-func (c *Client) PostAbsolute(ctx context.Context, targetURL string, body any) (RawResponse, error) {
-	data, err := json.Marshal(body)
-	if err != nil {
-		return RawResponse{}, fmt.Errorf("marshal body: %w", err)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(data))
-	if err != nil {
-		return RawResponse{}, fmt.Errorf("build request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return RawResponse{}, err
-	}
-	defer resp.Body.Close()
-
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return RawResponse{}, fmt.Errorf("read body: %w", err)
-	}
-	return RawResponse{
-		StatusCode: resp.StatusCode,
-		Header:     resp.Header.Clone(),
-		Body:       raw,
-	}, nil
-}
-
-// DecodeJSON 将原始响应体反序列化到 dst 中。
+// DecodeJSON 将原始响应体反序列化到 dst；出错时附带状态码与原始响应体便于定位契约偏差。
 func DecodeJSON[T any](resp RawResponse, dst *T) error {
 	if err := json.Unmarshal(resp.Body, dst); err != nil {
 		return fmt.Errorf("decode JSON (status=%d, body=%q): %w", resp.StatusCode, string(resp.Body), err)
@@ -122,15 +103,14 @@ func DecodeJSON[T any](resp RawResponse, dst *T) error {
 	return nil
 }
 
-// GetCapabilities 调用 GET /capabilities。
-func (c *Client) GetCapabilities(ctx context.Context) (adapterv1.CapabilitiesResponse, RawResponse, error) {
-	var out adapterv1.CapabilitiesResponse
-	resp, err := c.Do(ctx, http.MethodGet, "/capabilities", nil)
+func doJSON[T any](ctx context.Context, c *Client, method, path string, body any, okStatuses ...int) (T, RawResponse, error) {
+	var out T
+	resp, err := c.Do(ctx, method, path, body)
 	if err != nil {
 		return out, resp, err
 	}
-	if resp.StatusCode != http.StatusOK {
-		return out, resp, fmt.Errorf("GET /capabilities status = %d, body = %s", resp.StatusCode, string(resp.Body))
+	if !slices.Contains(okStatuses, resp.StatusCode) {
+		return out, resp, fmt.Errorf("%s %s status = %d, body = %s", method, path, resp.StatusCode, string(resp.Body))
 	}
 	if err := DecodeJSON(resp, &out); err != nil {
 		return out, resp, err
@@ -138,7 +118,12 @@ func (c *Client) GetCapabilities(ctx context.Context) (adapterv1.CapabilitiesRes
 	return out, resp, nil
 }
 
-// PollOutbox 调用 GET /outbox。
+// GetCapabilities 拉取目标站点声明的适配器版本、联邦能力列表与推送路径开关。
+func (c *Client) GetCapabilities(ctx context.Context) (adapterv1.CapabilitiesResponse, RawResponse, error) {
+	return doJSON[adapterv1.CapabilitiesResponse](ctx, c, http.MethodGet, "/capabilities", nil, http.StatusOK)
+}
+
+// PollOutbox 按游标拉取发件箱出站事件；waitSeconds > 0 时触发长轮询等待。
 func (c *Client) PollOutbox(ctx context.Context, after string, limit, waitSeconds int) (adapterv1.OutboxResponse, RawResponse, error) {
 	q := url.Values{}
 	if after != "" {
@@ -150,119 +135,117 @@ func (c *Client) PollOutbox(ctx context.Context, after string, limit, waitSecond
 	if waitSeconds > 0 {
 		q.Set("wait", strconv.Itoa(waitSeconds))
 	}
-	path := "/outbox"
-	if encoded := q.Encode(); encoded != "" {
-		path += "?" + encoded
-	}
-	var out adapterv1.OutboxResponse
-	resp, err := c.Do(ctx, http.MethodGet, path, nil)
-	if err != nil {
-		return out, resp, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return out, resp, fmt.Errorf("GET %s status = %d, body = %s", path, resp.StatusCode, string(resp.Body))
-	}
-	if err := DecodeJSON(resp, &out); err != nil {
-		return out, resp, err
-	}
-	return out, resp, nil
+	return doJSON[adapterv1.OutboxResponse](ctx, c, http.MethodGet, appendQuery("/outbox", q), nil, http.StatusOK)
 }
 
-// UpsertShadowUser 调用 PUT /shadow-users。
+// UpsertShadowUser 按 federation_id 幂等创建或更新远端影子用户。
 func (c *Client) UpsertShadowUser(ctx context.Context, req adapterv1.UpsertShadowUserRequest) (adapterv1.ShadowUser, RawResponse, error) {
-	var out adapterv1.ShadowUser
-	resp, err := c.Do(ctx, http.MethodPut, "/shadow-users", req)
-	if err != nil {
-		return out, resp, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return out, resp, fmt.Errorf("PUT /shadow-users status = %d, body = %s", resp.StatusCode, string(resp.Body))
-	}
-	if err := DecodeJSON(resp, &out); err != nil {
-		return out, resp, err
-	}
-	return out, resp, nil
+	return doJSON[adapterv1.ShadowUser](ctx, c, http.MethodPut, "/shadow-users", req, http.StatusOK)
 }
 
-// GetShadowUser 调用 GET /shadow-users/{federation_id}。
+// GetShadowUser 按联邦地址查询单个已持久化的影子用户映射。
 func (c *Client) GetShadowUser(ctx context.Context, federationID string) (adapterv1.ShadowUser, RawResponse, error) {
-	var out adapterv1.ShadowUser
-	path := "/shadow-users/" + url.PathEscape(federationID)
-	resp, err := c.Do(ctx, http.MethodGet, path, nil)
-	if err != nil {
-		return out, resp, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return out, resp, fmt.Errorf("GET %s status = %d, body = %s", path, resp.StatusCode, string(resp.Body))
-	}
-	if err := DecodeJSON(resp, &out); err != nil {
-		return out, resp, err
-	}
-	return out, resp, nil
+	return doJSON[adapterv1.ShadowUser](ctx, c, http.MethodGet, "/shadow-users/"+url.PathEscape(federationID), nil, http.StatusOK)
 }
 
-// ListShadowUsers 调用 GET /shadow-users。
+// ListShadowUsers 分页拉取所有影子用户映射（供边车丢库重建使用）。
 func (c *Client) ListShadowUsers(ctx context.Context, after string, limit int) (adapterv1.ShadowUserListResponse, RawResponse, error) {
-	q := url.Values{}
-	if after != "" {
-		q.Set("after", after)
-	}
-	if limit > 0 {
-		q.Set("limit", strconv.Itoa(limit))
-	}
-	path := "/shadow-users"
-	if encoded := q.Encode(); encoded != "" {
-		path += "?" + encoded
-	}
-	var out adapterv1.ShadowUserListResponse
-	resp, err := c.Do(ctx, http.MethodGet, path, nil)
-	if err != nil {
-		return out, resp, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return out, resp, fmt.Errorf("GET %s status = %d, body = %s", path, resp.StatusCode, string(resp.Body))
-	}
-	if err := DecodeJSON(resp, &out); err != nil {
-		return out, resp, err
-	}
-	return out, resp, nil
+	return doJSON[adapterv1.ShadowUserListResponse](ctx, c, http.MethodGet, paginatePath("/shadow-users", after, limit), nil, http.StatusOK)
 }
 
-// UpsertMirrorRoom 调用 PUT /mirror-rooms。
+// UpsertMirrorRoom 按 federation_room_id 幂等创建或更新本地镜像房间。
 func (c *Client) UpsertMirrorRoom(ctx context.Context, req adapterv1.UpsertMirrorRoomRequest) (adapterv1.MirrorRoom, RawResponse, error) {
-	var out adapterv1.MirrorRoom
-	resp, err := c.Do(ctx, http.MethodPut, "/mirror-rooms", req)
-	if err != nil {
-		return out, resp, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return out, resp, fmt.Errorf("PUT /mirror-rooms status = %d, body = %s", resp.StatusCode, string(resp.Body))
-	}
-	if err := DecodeJSON(resp, &out); err != nil {
-		return out, resp, err
-	}
-	return out, resp, nil
+	return doJSON[adapterv1.MirrorRoom](ctx, c, http.MethodPut, "/mirror-rooms", req, http.StatusOK)
 }
 
-// GetMirrorRoom 调用 GET /mirror-rooms/{federation_room_id}。
+// GetMirrorRoom 按联邦房间 ID 查询镜像房间映射。
 func (c *Client) GetMirrorRoom(ctx context.Context, federationRoomID string) (adapterv1.MirrorRoom, RawResponse, error) {
-	var out adapterv1.MirrorRoom
-	path := "/mirror-rooms/" + url.PathEscape(federationRoomID)
-	resp, err := c.Do(ctx, http.MethodGet, path, nil)
-	if err != nil {
-		return out, resp, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return out, resp, fmt.Errorf("GET %s status = %d, body = %s", path, resp.StatusCode, string(resp.Body))
-	}
-	if err := DecodeJSON(resp, &out); err != nil {
-		return out, resp, err
-	}
-	return out, resp, nil
+	return doJSON[adapterv1.MirrorRoom](ctx, c, http.MethodGet, "/mirror-rooms/"+url.PathEscape(federationRoomID), nil, http.StatusOK)
 }
 
-// ListMirrorRooms 调用 GET /mirror-rooms。
+// ListMirrorRooms 分页拉取所有镜像房间映射（供边车丢库重建使用）。
 func (c *Client) ListMirrorRooms(ctx context.Context, after string, limit int) (adapterv1.MirrorRoomListResponse, RawResponse, error) {
+	return doJSON[adapterv1.MirrorRoomListResponse](ctx, c, http.MethodGet, paginatePath("/mirror-rooms", after, limit), nil, http.StatusOK)
+}
+
+// ListFederatedRooms 分页拉取已绑定联邦 ID 的房间映射；role 非空时按 owner/mirror 筛选。
+func (c *Client) ListFederatedRooms(ctx context.Context, role adapterv1.FederationRole, after string, limit int) (adapterv1.RoomListResponse, RawResponse, error) {
+	q := url.Values{}
+	if role != "" {
+		q.Set("role", string(role))
+	}
+	if after != "" {
+		q.Set("after", after)
+	}
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	return doJSON[adapterv1.RoomListResponse](ctx, c, http.MethodGet, appendQuery("/rooms", q), nil, http.StatusOK)
+}
+
+// WriteRoomMessage 以影子用户身份向房间代写联邦消息（允许返回 200 幂等或 201 新建）。
+func (c *Client) WriteRoomMessage(ctx context.Context, roomID string, req adapterv1.WriteMessageRequest) (adapterv1.MessageRecord, RawResponse, error) {
+	path := "/rooms/" + url.PathEscape(roomID) + "/messages"
+	return doJSON[adapterv1.MessageRecord](ctx, c, http.MethodPost, path, req, http.StatusOK, http.StatusCreated)
+}
+
+// AckRoomMessage 凭 txn_id 落定本地待确认消息并持久化 federation_id 与 seq。
+func (c *Client) AckRoomMessage(ctx context.Context, roomID string, req adapterv1.AckMessageRequest) (adapterv1.MessageRecord, RawResponse, error) {
+	path := "/rooms/" + url.PathEscape(roomID) + "/messages/ack"
+	return doJSON[adapterv1.MessageRecord](ctx, c, http.MethodPost, path, req, http.StatusOK)
+}
+
+// ListRoomMessages 查询指定房间内已持久化的联邦消息映射；federationID 非空时精确过滤。
+func (c *Client) ListRoomMessages(ctx context.Context, roomID, federationID string) (adapterv1.MessageListResponse, RawResponse, error) {
+	q := url.Values{}
+	if federationID != "" {
+		q.Set("federation_id", federationID)
+	}
+	path := appendQuery("/rooms/"+url.PathEscape(roomID)+"/messages", q)
+	return doJSON[adapterv1.MessageListResponse](ctx, c, http.MethodGet, path, nil, http.StatusOK)
+}
+
+// EditRoomMessage 代写编辑指定联邦消息（按 edit_federation_id 幂等）。
+func (c *Client) EditRoomMessage(ctx context.Context, roomID, federationID string, req adapterv1.EditMessageRequest) (adapterv1.MessageRecord, RawResponse, error) {
+	path := "/rooms/" + url.PathEscape(roomID) + "/messages/" + url.PathEscape(federationID)
+	return doJSON[adapterv1.MessageRecord](ctx, c, http.MethodPatch, path, req, http.StatusOK)
+}
+
+// RedactRoomMessage 代写撤回指定联邦消息（按 redact_federation_id 幂等）。
+func (c *Client) RedactRoomMessage(ctx context.Context, roomID, federationID string, req adapterv1.RedactMessageRequest) (adapterv1.MessageRecord, RawResponse, error) {
+	path := "/rooms/" + url.PathEscape(roomID) + "/messages/" + url.PathEscape(federationID) + "/redact"
+	return doJSON[adapterv1.MessageRecord](ctx, c, http.MethodPost, path, req, http.StatusOK)
+}
+
+// GetLocalUser 查询站点本地用户的资料、影子标记、可登录属性与隐私开关。
+func (c *Client) GetLocalUser(ctx context.Context, localUserID string) (adapterv1.LocalUser, RawResponse, error) {
+	return doJSON[adapterv1.LocalUser](ctx, c, http.MethodGet, "/users/"+url.PathEscape(localUserID), nil, http.StatusOK)
+}
+
+// GetRoom 查询本地房间元信息及联邦归属状态。
+func (c *Client) GetRoom(ctx context.Context, roomID string) (adapterv1.Room, RawResponse, error) {
+	return doJSON[adapterv1.Room](ctx, c, http.MethodGet, "/rooms/"+url.PathEscape(roomID), nil, http.StatusOK)
+}
+
+// ListRoomMembers 查询指定房间的全部成员及其角色与禁言状态。
+func (c *Client) ListRoomMembers(ctx context.Context, roomID string) (adapterv1.RoomMemberListResponse, RawResponse, error) {
+	path := "/rooms/" + url.PathEscape(roomID) + "/members"
+	return doJSON[adapterv1.RoomMemberListResponse](ctx, c, http.MethodGet, path, nil, http.StatusOK)
+}
+
+// EnableRoomFederation 为房间绑定 federation_room_id 并设置归属角色。
+func (c *Client) EnableRoomFederation(ctx context.Context, roomID string, req adapterv1.EnableFederationRequest) (adapterv1.Room, RawResponse, error) {
+	path := "/rooms/" + url.PathEscape(roomID) + "/federation"
+	return doJSON[adapterv1.Room](ctx, c, http.MethodPut, path, req, http.StatusOK)
+}
+
+// InviteRemoteUser 向联邦房间发起远端用户邀请（按 txn_id 幂等，允许返回 200 或 201）。
+func (c *Client) InviteRemoteUser(ctx context.Context, roomID string, req adapterv1.InviteRemoteUserRequest) (adapterv1.InvitationRecord, RawResponse, error) {
+	path := "/rooms/" + url.PathEscape(roomID) + "/invitations"
+	return doJSON[adapterv1.InvitationRecord](ctx, c, http.MethodPost, path, req, http.StatusOK, http.StatusCreated)
+}
+
+func paginatePath(base, after string, limit int) string {
 	q := url.Values{}
 	if after != "" {
 		q.Set("after", after)
@@ -270,193 +253,12 @@ func (c *Client) ListMirrorRooms(ctx context.Context, after string, limit int) (
 	if limit > 0 {
 		q.Set("limit", strconv.Itoa(limit))
 	}
-	path := "/mirror-rooms"
+	return appendQuery(base, q)
+}
+
+func appendQuery(path string, q url.Values) string {
 	if encoded := q.Encode(); encoded != "" {
-		path += "?" + encoded
+		return path + "?" + encoded
 	}
-	var out adapterv1.MirrorRoomListResponse
-	resp, err := c.Do(ctx, http.MethodGet, path, nil)
-	if err != nil {
-		return out, resp, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return out, resp, fmt.Errorf("GET %s status = %d, body = %s", path, resp.StatusCode, string(resp.Body))
-	}
-	if err := DecodeJSON(resp, &out); err != nil {
-		return out, resp, err
-	}
-	return out, resp, nil
-}
-
-// WriteRoomMessage 调用 POST /rooms/{room_id}/messages。
-func (c *Client) WriteRoomMessage(ctx context.Context, roomID string, req adapterv1.WriteMessageRequest) (adapterv1.MessageRecord, RawResponse, error) {
-	var out adapterv1.MessageRecord
-	path := "/rooms/" + url.PathEscape(roomID) + "/messages"
-	resp, err := c.Do(ctx, http.MethodPost, path, req)
-	if err != nil {
-		return out, resp, err
-	}
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return out, resp, fmt.Errorf("POST %s status = %d, body = %s", path, resp.StatusCode, string(resp.Body))
-	}
-	if err := DecodeJSON(resp, &out); err != nil {
-		return out, resp, err
-	}
-	return out, resp, nil
-}
-
-// AckRoomMessage 调用 POST /rooms/{room_id}/messages/ack。
-func (c *Client) AckRoomMessage(ctx context.Context, roomID string, req adapterv1.AckMessageRequest) (adapterv1.MessageRecord, RawResponse, error) {
-	var out adapterv1.MessageRecord
-	path := "/rooms/" + url.PathEscape(roomID) + "/messages/ack"
-	resp, err := c.Do(ctx, http.MethodPost, path, req)
-	if err != nil {
-		return out, resp, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return out, resp, fmt.Errorf("POST %s status = %d, body = %s", path, resp.StatusCode, string(resp.Body))
-	}
-	if err := DecodeJSON(resp, &out); err != nil {
-		return out, resp, err
-	}
-	return out, resp, nil
-}
-
-// ListRoomMessages 调用 GET /rooms/{room_id}/messages。
-func (c *Client) ListRoomMessages(ctx context.Context, roomID, federationID string) (adapterv1.MessageListResponse, RawResponse, error) {
-	path := "/rooms/" + url.PathEscape(roomID) + "/messages"
-	if federationID != "" {
-		path += "?federation_id=" + url.QueryEscape(federationID)
-	}
-	var out adapterv1.MessageListResponse
-	resp, err := c.Do(ctx, http.MethodGet, path, nil)
-	if err != nil {
-		return out, resp, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return out, resp, fmt.Errorf("GET %s status = %d, body = %s", path, resp.StatusCode, string(resp.Body))
-	}
-	if err := DecodeJSON(resp, &out); err != nil {
-		return out, resp, err
-	}
-	return out, resp, nil
-}
-
-// EditRoomMessage 调用 PATCH /rooms/{room_id}/messages/{federation_id}。
-func (c *Client) EditRoomMessage(ctx context.Context, roomID, federationID string, req adapterv1.EditMessageRequest) (adapterv1.MessageRecord, RawResponse, error) {
-	var out adapterv1.MessageRecord
-	path := "/rooms/" + url.PathEscape(roomID) + "/messages/" + url.PathEscape(federationID)
-	resp, err := c.Do(ctx, http.MethodPatch, path, req)
-	if err != nil {
-		return out, resp, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return out, resp, fmt.Errorf("PATCH %s status = %d, body = %s", path, resp.StatusCode, string(resp.Body))
-	}
-	if err := DecodeJSON(resp, &out); err != nil {
-		return out, resp, err
-	}
-	return out, resp, nil
-}
-
-// RedactRoomMessage 调用 POST /rooms/{room_id}/messages/{federation_id}/redact。
-func (c *Client) RedactRoomMessage(ctx context.Context, roomID, federationID string, req adapterv1.RedactMessageRequest) (adapterv1.MessageRecord, RawResponse, error) {
-	var out adapterv1.MessageRecord
-	path := "/rooms/" + url.PathEscape(roomID) + "/messages/" + url.PathEscape(federationID) + "/redact"
-	resp, err := c.Do(ctx, http.MethodPost, path, req)
-	if err != nil {
-		return out, resp, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return out, resp, fmt.Errorf("POST %s status = %d, body = %s", path, resp.StatusCode, string(resp.Body))
-	}
-	if err := DecodeJSON(resp, &out); err != nil {
-		return out, resp, err
-	}
-	return out, resp, nil
-}
-
-// GetLocalUser 调用 GET /users/{local_user_id}。
-func (c *Client) GetLocalUser(ctx context.Context, localUserID string) (adapterv1.LocalUser, RawResponse, error) {
-	var out adapterv1.LocalUser
-	path := "/users/" + url.PathEscape(localUserID)
-	resp, err := c.Do(ctx, http.MethodGet, path, nil)
-	if err != nil {
-		return out, resp, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return out, resp, fmt.Errorf("GET %s status = %d, body = %s", path, resp.StatusCode, string(resp.Body))
-	}
-	if err := DecodeJSON(resp, &out); err != nil {
-		return out, resp, err
-	}
-	return out, resp, nil
-}
-
-// GetRoom 调用 GET /rooms/{room_id}。
-func (c *Client) GetRoom(ctx context.Context, roomID string) (adapterv1.Room, RawResponse, error) {
-	var out adapterv1.Room
-	path := "/rooms/" + url.PathEscape(roomID)
-	resp, err := c.Do(ctx, http.MethodGet, path, nil)
-	if err != nil {
-		return out, resp, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return out, resp, fmt.Errorf("GET %s status = %d, body = %s", path, resp.StatusCode, string(resp.Body))
-	}
-	if err := DecodeJSON(resp, &out); err != nil {
-		return out, resp, err
-	}
-	return out, resp, nil
-}
-
-// ListRoomMembers 调用 GET /rooms/{room_id}/members。
-func (c *Client) ListRoomMembers(ctx context.Context, roomID string) (adapterv1.RoomMemberListResponse, RawResponse, error) {
-	var out adapterv1.RoomMemberListResponse
-	path := "/rooms/" + url.PathEscape(roomID) + "/members"
-	resp, err := c.Do(ctx, http.MethodGet, path, nil)
-	if err != nil {
-		return out, resp, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return out, resp, fmt.Errorf("GET %s status = %d, body = %s", path, resp.StatusCode, string(resp.Body))
-	}
-	if err := DecodeJSON(resp, &out); err != nil {
-		return out, resp, err
-	}
-	return out, resp, nil
-}
-
-// EnableRoomFederation 调用 PUT /rooms/{room_id}/federation。
-func (c *Client) EnableRoomFederation(ctx context.Context, roomID string, req adapterv1.EnableFederationRequest) (adapterv1.Room, RawResponse, error) {
-	var out adapterv1.Room
-	path := "/rooms/" + url.PathEscape(roomID) + "/federation"
-	resp, err := c.Do(ctx, http.MethodPut, path, req)
-	if err != nil {
-		return out, resp, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return out, resp, fmt.Errorf("PUT %s status = %d, body = %s", path, resp.StatusCode, string(resp.Body))
-	}
-	if err := DecodeJSON(resp, &out); err != nil {
-		return out, resp, err
-	}
-	return out, resp, nil
-}
-
-// InviteRemoteUser 调用 POST /rooms/{room_id}/invitations。
-func (c *Client) InviteRemoteUser(ctx context.Context, roomID string, req adapterv1.InviteRemoteUserRequest) (adapterv1.InvitationRecord, RawResponse, error) {
-	var out adapterv1.InvitationRecord
-	path := "/rooms/" + url.PathEscape(roomID) + "/invitations"
-	resp, err := c.Do(ctx, http.MethodPost, path, req)
-	if err != nil {
-		return out, resp, err
-	}
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return out, resp, fmt.Errorf("POST %s status = %d, body = %s", path, resp.StatusCode, string(resp.Body))
-	}
-	if err := DecodeJSON(resp, &out); err != nil {
-		return out, resp, err
-	}
-	return out, resp, nil
+	return path
 }

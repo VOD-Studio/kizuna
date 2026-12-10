@@ -39,8 +39,19 @@ type Options struct {
 	Capabilities []string
 	// PushURL 若非空，写入发件箱时将异步调用该地址执行可选推送路径。
 	PushURL string
-	// PushClient 用于推送请求的 HTTP 客户端；为空时使用带 5 秒超时的默认客户端。
+	// PushClient 用于推送路径请求的 HTTP 客户端；为空时使用带 5 秒超时的默认客户端。
 	PushClient *http.Client
+}
+
+type inviteKey struct {
+	roomID string
+	txnID  string
+}
+
+type reactionKey struct {
+	msgFedID    string
+	senderFedID string
+	emoji       string
 }
 
 // Site 是并发安全的内存参考站点，完整实现适配接口 v1 契约。
@@ -56,15 +67,16 @@ type Site struct {
 	outbox       []adapterv1.OutboxEvent
 	outboxNotify chan struct{}
 
-	users           map[string]*localUserState
-	shadowByFedID   map[string]string // federation_id -> local_user_id
-	shadowOrder     []string          // federation_id 按首次创建排序，用于稳定分页
-	anonymizedEvts  map[string]bool
-	rooms           map[string]*roomState
-	mirrorByFedID   map[string]string // federation_room_id -> local_room_id
-	mirrorOrder     []string          // federation_room_id 按首次创建排序
-	invitationsByTx map[string]adapterv1.InvitationRecord
-	dmByTxn         map[string]string // txn_id -> local_room_id
+	users            map[string]*localUserState
+	shadowByFedID    map[string]string // federation_id -> local_user_id
+	shadowOrder      []string          // federation_id 按首次创建排序，用于稳定分页
+	anonymizedEvts   map[string]bool
+	rooms            map[string]*roomState
+	roomOrder        []string          // local_room_id 按创建顺序排列
+	mirrorByFedID    map[string]string // federation_room_id -> local_room_id
+	mirrorOrder      []string          // federation_room_id 按首次创建排序
+	invitationsByTxn map[inviteKey]adapterv1.InvitationRecord
+	dmByTxn          map[string]string // txn_id -> local_room_id
 }
 
 type localUserState struct {
@@ -80,12 +92,12 @@ type roomState struct {
 	memberEvents   map[string]bool
 	messages       map[string]*adapterv1.MessageRecord // key: local_message_id
 	msgByFedID     map[string]string                   // federation_id -> local_message_id
-	msgByTxnID     map[string]string                   // txn_id -> local_message_id
+	msgByTxn       map[string]string                   // txn_id -> local_message_id
 	msgOrder       []string                            // local_message_id 写入顺序
 	editEvents     map[string]bool
 	redactEvents   map[string]bool
 	reactionEvents map[string]adapterv1.ReactionRecord
-	reactions      map[string]bool // key: msgFedID + "|" + senderFedID + "|" + emoji
+	reactions      map[reactionKey]bool
 	readReceipts   map[string]adapterv1.ReadReceipt
 }
 
@@ -127,18 +139,18 @@ func New(opts Options) *Site {
 
 	now := time.Now().UTC()
 	s := &Site{
-		secret:          secret,
-		capabilities:    caps,
-		pushURL:         opts.PushURL,
-		pushClient:      pushClient,
-		outboxNotify:    make(chan struct{}),
-		users:           make(map[string]*localUserState),
-		shadowByFedID:   make(map[string]string),
-		anonymizedEvts:  make(map[string]bool),
-		rooms:           make(map[string]*roomState),
-		mirrorByFedID:   make(map[string]string),
-		invitationsByTx: make(map[string]adapterv1.InvitationRecord),
-		dmByTxn:         make(map[string]string),
+		secret:           secret,
+		capabilities:     caps,
+		pushURL:          opts.PushURL,
+		pushClient:       pushClient,
+		outboxNotify:     make(chan struct{}),
+		users:            make(map[string]*localUserState),
+		shadowByFedID:    make(map[string]string),
+		anonymizedEvts:   make(map[string]bool),
+		rooms:            make(map[string]*roomState),
+		mirrorByFedID:    make(map[string]string),
+		invitationsByTxn: make(map[inviteKey]adapterv1.InvitationRecord),
+		dmByTxn:          make(map[string]string),
 	}
 
 	// 预置一个可登录的普通本地用户与一个本地群房间，便于开箱即跑一致性套件。
@@ -183,10 +195,11 @@ func New(opts Options) *Site {
 		CreatedAt:         now,
 	}
 	room.messages[seedMsg.LocalMessageID] = seedMsg
-	room.msgByTxnID[DefaultPendingTxnID] = seedMsg.LocalMessageID
+	room.msgByTxn[DefaultPendingTxnID] = seedMsg.LocalMessageID
 	room.msgOrder = append(room.msgOrder, seedMsg.LocalMessageID)
 
 	s.rooms[DefaultRoomID] = room
+	s.roomOrder = append(s.roomOrder, DefaultRoomID)
 	return s
 }
 
@@ -203,11 +216,11 @@ func newRoomState(r adapterv1.Room, now time.Time) *roomState {
 		memberEvents:   make(map[string]bool),
 		messages:       make(map[string]*adapterv1.MessageRecord),
 		msgByFedID:     make(map[string]string),
-		msgByTxnID:     make(map[string]string),
+		msgByTxn:       make(map[string]string),
 		editEvents:     make(map[string]bool),
 		redactEvents:   make(map[string]bool),
 		reactionEvents: make(map[string]adapterv1.ReactionRecord),
-		reactions:      make(map[string]bool),
+		reactions:      make(map[reactionKey]bool),
 		readReceipts:   make(map[string]adapterv1.ReadReceipt),
 	}
 }
@@ -233,7 +246,7 @@ func (s *Site) LocalSendMessage(roomID, actorLocalUserID, txnID, body string) (a
 		return adapterv1.MessageRecord{}, errors.New("room is read-only archive")
 	}
 
-	if existingID, dup := rs.msgByTxnID[txnID]; dup {
+	if existingID, dup := rs.msgByTxn[txnID]; dup {
 		return *rs.messages[existingID], nil
 	}
 
@@ -251,7 +264,7 @@ func (s *Site) LocalSendMessage(roomID, actorLocalUserID, txnID, body string) (a
 		CreatedAt:         now,
 	}
 	rs.messages[msgID] = rec
-	rs.msgByTxnID[txnID] = msgID
+	rs.msgByTxn[txnID] = msgID
 	rs.msgOrder = append(rs.msgOrder, msgID)
 
 	if rs.room.Federated {
@@ -272,6 +285,25 @@ func (s *Site) LocalSendMessage(roomID, actorLocalUserID, txnID, body string) (a
 func (s *Site) allocID(prefix string) string {
 	s.nextID++
 	return fmt.Sprintf("%s-%d", prefix, s.nextID)
+}
+
+func (s *Site) registerMirrorIndexLocked(fedRoomID, localRoomID string) {
+	if _, exists := s.mirrorByFedID[fedRoomID]; !exists {
+		s.mirrorOrder = append(s.mirrorOrder, fedRoomID)
+	}
+	s.mirrorByFedID[fedRoomID] = localRoomID
+}
+
+// requireLocalActorLocked 校验操作者存在且并非影子用户，否则返回对应 HTTP 状态与错误码。
+func (s *Site) requireLocalActorLocked(userID, action string) (int, adapterv1.ErrorCode, string) {
+	actor, ok := s.users[userID]
+	if !ok {
+		return http.StatusNotFound, adapterv1.ErrorCodeNotFound, "actor user not found"
+	}
+	if actor.user.IsShadow {
+		return http.StatusForbidden, adapterv1.ErrorCodeShadowUserForbidden, "shadow users cannot " + action
+	}
+	return 0, "", ""
 }
 
 func (s *Site) appendOutboxLocked(ctx context.Context, ev adapterv1.OutboxEvent) {

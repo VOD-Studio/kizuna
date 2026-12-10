@@ -43,7 +43,7 @@ func runConformance(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&roomID, "room-id", "", "用于联邦开关、发件箱与查询用例的已有本地房间 ID")
 	fs.StringVar(&localUserID, "local-user-id", "", "用于操作与查询的已有本地普通用户 ID（非影子用户）")
 	fs.StringVar(&pendingTxnID, "pending-txn-id", "", "可选：用于验证回声确认的待确认消息 txn_id")
-	fs.StringVar(&loginProbeURL, "login-probe-url", "", "可选：用于验证普通用户可登录而影子用户被拒的登录探测 URL")
+	fs.StringVar(&loginProbeURL, "login-probe-url", "", "可选：登录探测 URL（POST {\"user_id\":\"...\"}，普通用户应返回 200，影子用户应返回 401/403）")
 	fs.StringVar(&groupsCSV, "groups", "", "逗号分隔的用例分组过滤（留空运行全部分组）")
 	fs.StringVar(&capsCSV, "capabilities", "", "逗号分隔的能力开关列表（留空则自动调用目标 GET /capabilities）")
 	fs.StringVar(&format, "format", "text", "标准输出报告格式：text 或 json")
