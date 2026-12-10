@@ -32,3 +32,6 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# 本机私有资料（交接文档、对端服务器细节），不入库
+.local/
