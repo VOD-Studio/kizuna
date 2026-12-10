@@ -29,6 +29,7 @@ func runConformance(args []string, stdout, stderr io.Writer) int {
 		localUserID   string
 		pendingTxnID  string
 		loginProbeURL string
+		siteDomain    string
 		groupsCSV     string
 		capsCSV       string
 		format        string
@@ -44,6 +45,7 @@ func runConformance(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&localUserID, "local-user-id", "", "用于操作与查询的已有本地普通用户 ID（非影子用户）")
 	fs.StringVar(&pendingTxnID, "pending-txn-id", "", "可选：用于验证回声确认的待确认消息 txn_id")
 	fs.StringVar(&loginProbeURL, "login-probe-url", "", "可选：登录探测 URL（POST {\"user_id\":\"...\"}，普通用户应返回 200，影子用户应返回 401/403）")
+	fs.StringVar(&siteDomain, "site-domain", "", "可选：待测站点的联邦域名，用于验证 <local_user_id>@<域名> 解析到本地用户")
 	fs.StringVar(&groupsCSV, "groups", "", "逗号分隔的用例分组过滤（留空运行全部分组）")
 	fs.StringVar(&capsCSV, "capabilities", "", "逗号分隔的能力开关列表（留空则自动调用目标 GET /capabilities）")
 	fs.StringVar(&format, "format", "text", "标准输出报告格式：text 或 json")
@@ -98,6 +100,9 @@ func runConformance(args []string, stdout, stderr io.Writer) int {
 		if loginProbeURL == "" {
 			loginProbeURL = baseURL + refsite.LoginProbePath
 		}
+		if siteDomain == "" {
+			siteDomain = "refsite.example"
+		}
 	} else {
 		if targetURL == "" {
 			fmt.Fprintln(stderr, "必须指定 --target <url> 或使用 --refsite")
@@ -124,6 +129,7 @@ func runConformance(args []string, stdout, stderr io.Writer) int {
 		LocalUserID:   localUserID,
 		PendingTxnID:  pendingTxnID,
 		LoginProbeURL: loginProbeURL,
+		SiteDomain:    siteDomain,
 		Groups:        splitCSV(groupsCSV),
 		Capabilities:  caps,
 		Timeout:       timeout,

@@ -33,6 +33,8 @@ type Config struct {
 	PendingTxnID string
 	// LoginProbeURL 是可选的登录验证端点 URL；配置后套件将验证普通用户可登录而影子用户被拒。
 	LoginProbeURL string
+	// SiteDomain 是待测站点在联邦中使用的域名；配置后套件验证 `<local_user_id>@<SiteDomain>` 能解析到本地用户（ADR-0007）。
+	SiteDomain string
 	// Groups 限定要执行的用例分组；为空表示执行全部分组。
 	Groups []string
 	// Capabilities 显式指定参与筛选的能力集合；为 nil 时由套件调用目标 GET /capabilities 自动探测。

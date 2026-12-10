@@ -14,7 +14,7 @@ import (
 
 // DefaultCases 返回全部已注册的一致性测试用例（按分组有序排列）。
 func DefaultCases() []Case {
-	return []Case{
+	return append([]Case{
 		{
 			ID:          "auth.reject_missing_secret",
 			Group:       "auth",
@@ -104,7 +104,7 @@ func DefaultCases() []Case {
 			Capabilities: []string{adapterv1.CapabilityCoreText, adapterv1.CapabilityCoreRedact},
 			Run:          caseRedactMandatoryExecution,
 		},
-	}
+	}, p1Cases()...)
 }
 
 func caseAuthRejectMissingSecret(ctx context.Context, env *Env) error {

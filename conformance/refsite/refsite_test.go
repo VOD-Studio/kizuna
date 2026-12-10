@@ -14,7 +14,7 @@ import (
 	"github.com/VOD-Studio/kizuna/conformance/refsite"
 )
 
-func TestRefSitePassesAllP0ConformanceCases(t *testing.T) {
+func TestRefSitePassesAllConformanceCases(t *testing.T) {
 	site := refsite.New(refsite.Options{
 		Secret: "refsite-secret",
 	})
@@ -28,6 +28,7 @@ func TestRefSitePassesAllP0ConformanceCases(t *testing.T) {
 		LocalUserID:   refsite.DefaultLocalUserID,
 		PendingTxnID:  refsite.DefaultPendingTxnID,
 		LoginProbeURL: srv.URL + refsite.LoginProbePath,
+		SiteDomain:    "refsite.example",
 	})
 	if err != nil {
 		t.Fatalf("conformance.Run error: %v", err)
@@ -470,6 +471,95 @@ func TestRefSiteStateGuards(t *testing.T) {
 		resp, err := client.Do(ctx, tc.method, tc.path, tc.body)
 		if err != nil || resp.StatusCode != http.StatusConflict {
 			t.Errorf("archived room %s: status=%d err=%v want 409", tc.name, resp.StatusCode, err)
+		}
+	}
+}
+
+func TestRefSiteLocalMembershipEmitsOutboxEvents(t *testing.T) {
+	site := refsite.New(refsite.Options{Secret: "s"})
+	srv := httptest.NewServer(site.Handler())
+	defer srv.Close()
+	client := conformance.NewClient(srv.URL, "s", nil)
+	ctx := context.Background()
+
+	if err := site.AddLocalUser("carol", "Carol"); err != nil {
+		t.Fatal(err)
+	}
+	if err := site.AddLocalUser("carol", "Carol"); err == nil {
+		t.Fatal("AddLocalUser accepted a duplicate user")
+	}
+	if err := site.CreateLocalRoom("room-x", "Room X", "carol"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 未开启联邦时，本地成员变更不写发件箱。
+	if err := site.LocalJoinRoom("room-x", "carol", refsite.DefaultLocalUserID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if resp, _, err := client.PollOutbox(ctx, "", 50, 0); err != nil || len(resp.Events) != 0 {
+		t.Fatalf("unfederated join emitted outbox events: %+v err=%v", resp.Events, err)
+	}
+	if err := site.LocalLeaveRoom("room-x", refsite.DefaultLocalUserID); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := client.EnableRoomFederation(ctx, "room-x", adapterv1.EnableFederationRequest{
+		ActorLocalUserID: "carol",
+		FederationRoomID: "01J9Z8K7M6N5P4Q3R2S1T0VWXY@refsite.example",
+		Role:             adapterv1.FederationRoleOwner,
+		OwnerDomain:      "refsite.example",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := site.LocalJoinRoom("room-x", "carol", refsite.DefaultLocalUserID, adapterv1.MemberRoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	// 已是有效成员时重复加入为空操作，不产生第二条事件。
+	if err := site.LocalJoinRoom("room-x", "carol", refsite.DefaultLocalUserID, adapterv1.MemberRoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	if err := site.LocalLeaveRoom("room-x", refsite.DefaultLocalUserID); err != nil {
+		t.Fatal(err)
+	}
+	if err := site.LocalLeaveRoom("room-x", refsite.DefaultLocalUserID); err == nil {
+		t.Fatal("LocalLeaveRoom accepted an inactive member")
+	}
+
+	resp, _, err := client.PollOutbox(ctx, "", 50, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var types []string
+	for _, ev := range resp.Events {
+		types = append(types, ev.EventType)
+	}
+	want := []string{adapterv1.EventRoomFederated, adapterv1.EventMemberJoin, adapterv1.EventMemberLeave}
+	if len(types) != len(want) {
+		t.Fatalf("outbox event types = %v, want %v", types, want)
+	}
+	for i := range want {
+		if types[i] != want[i] {
+			t.Fatalf("outbox event types = %v, want %v", types, want)
+		}
+	}
+
+	var join adapterv1.MemberChangePayload
+	if err := json.Unmarshal(resp.Events[1].Payload, &join); err != nil {
+		t.Fatal(err)
+	}
+	if join.TargetLocalUserID != refsite.DefaultLocalUserID || join.Role != adapterv1.MemberRoleAdmin || resp.Events[1].ActorLocalUserID != "carol" {
+		t.Fatalf("join event mismatch: payload=%+v actor=%q", join, resp.Events[1].ActorLocalUserID)
+	}
+	var leave adapterv1.MemberChangePayload
+	if err := json.Unmarshal(resp.Events[2].Payload, &leave); err != nil {
+		t.Fatal(err)
+	}
+	if leave.TargetLocalUserID != refsite.DefaultLocalUserID || resp.Events[2].ActorLocalUserID != refsite.DefaultLocalUserID {
+		t.Fatalf("leave event mismatch: payload=%+v actor=%q", leave, resp.Events[2].ActorLocalUserID)
+	}
+	for _, ev := range resp.Events {
+		if ev.FederationRoomID != "01J9Z8K7M6N5P4Q3R2S1T0VWXY@refsite.example" || ev.FallbackText == "" {
+			t.Fatalf("event missing federation room or fallback text: %+v", ev)
 		}
 	}
 }

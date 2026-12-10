@@ -52,10 +52,10 @@ func (s *Site) handleEnableRoomFederation(w http.ResponseWriter, r *http.Request
 	}
 
 	if changed {
-		payload, _ := json.Marshal(map[string]any{
-			"federation_room_id": req.FederationRoomID,
-			"role":               req.Role,
-			"owner_domain":       req.OwnerDomain,
+		payload, _ := json.Marshal(adapterv1.RoomFederatedPayload{
+			FederationRoomID: req.FederationRoomID,
+			Role:             req.Role,
+			OwnerDomain:      req.OwnerDomain,
 		})
 		s.appendOutboxLocked(r.Context(), adapterv1.OutboxEvent{
 			EventType:        adapterv1.EventRoomFederated,
@@ -98,7 +98,7 @@ func (s *Site) handleDisableRoomFederation(w http.ResponseWriter, r *http.Reques
 	rs.updatedAt = time.Now().UTC()
 
 	if wasFederated && actorID != "" {
-		payload, _ := json.Marshal(map[string]any{"federation_room_id": rs.room.FederationRoomID})
+		payload, _ := json.Marshal(adapterv1.RoomUnfederatedPayload{FederationRoomID: rs.room.FederationRoomID})
 		s.appendOutboxLocked(r.Context(), adapterv1.OutboxEvent{
 			EventType:        adapterv1.EventRoomUnfederated,
 			LocalRoomID:      roomID,
@@ -160,9 +160,9 @@ func (s *Site) handleInviteRemoteUser(w http.ResponseWriter, r *http.Request) {
 	}
 	s.invitationsByTxn[key] = inv
 
-	payload, _ := json.Marshal(map[string]string{
-		"invitation_id":        inv.InvitationID,
-		"target_federation_id": req.TargetFederationID,
+	payload, _ := json.Marshal(adapterv1.RoomInvitePayload{
+		InvitationID:       inv.InvitationID,
+		TargetFederationID: req.TargetFederationID,
 	})
 	s.appendOutboxLocked(r.Context(), adapterv1.OutboxEvent{
 		EventType:        adapterv1.EventRoomInvite,
