@@ -104,7 +104,7 @@ func DefaultCases() []Case {
 			Capabilities: []string{adapterv1.CapabilityCoreText, adapterv1.CapabilityCoreRedact},
 			Run:          caseRedactMandatoryExecution,
 		},
-	}, p1Cases()...)
+	}, append(append(append(p1Cases(), p2Cases()...), p3Cases()...), p4Cases()...)...)
 }
 
 func caseAuthRejectMissingSecret(ctx context.Context, env *Env) error {

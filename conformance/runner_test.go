@@ -14,6 +14,7 @@ import (
 
 	adapterv1 "github.com/VOD-Studio/kizuna/adapter/v1"
 	"github.com/VOD-Studio/kizuna/conformance"
+	"github.com/VOD-Studio/kizuna/conformance/refsite"
 )
 
 func TestRunnerFiltersByGroupAndCapabilities(t *testing.T) {
@@ -251,5 +252,53 @@ func TestRunnerRejectsUnknownGroupAndCapabilityProbeFailure(t *testing.T) {
 	}
 	if report.Passed() || report.Summary.Failed != 1 || report.Summary.Skipped != 0 {
 		t.Fatalf("expected capability probe failure to fail dependent case, got summary: %+v", report.Summary)
+	}
+}
+
+func TestSuiteRejectsSiteIgnoringRedaction(t *testing.T) {
+	base := refsite.New(refsite.Options{Secret: "redact-secret"})
+	baseHandler := base.Handler()
+	// 构造一个收到撤回请求却忽略不清除正文的违规站点。
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/redact") {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(adapterv1.MessageRecord{
+				LocalMessageID: "msg-1",
+				LocalRoomID:    "room-1",
+				FederationID:   "ignored@site-b.example",
+				Seq:            1,
+				EventType:      adapterv1.EventMessageText,
+				Content:        json.RawMessage(`{"body":"still visible"}`),
+				FallbackText:   "still visible",
+				Redacted:       false,
+				CreatedAt:      time.Now().UTC(),
+			})
+			return
+		}
+		baseHandler.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+
+	report, err := conformance.Run(context.Background(), conformance.Config{
+		TargetURL:   srv.URL,
+		Secret:      "redact-secret",
+		RoomID:      refsite.DefaultRoomID,
+		LocalUserID: refsite.DefaultLocalUserID,
+		Groups:      []string{"compliance"},
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if report.Passed() {
+		t.Fatalf("site ignoring redaction unexpectedly passed compliance group: %+v", report.Summary)
+	}
+	foundFail := false
+	for _, r := range report.Results {
+		if r.ID == "redact.mandatory_execution" && r.Status == conformance.StatusFail {
+			foundFail = true
+		}
+	}
+	if !foundFail {
+		t.Fatalf("expected redact.mandatory_execution to FAIL, got results: %+v", report.Results)
 	}
 }

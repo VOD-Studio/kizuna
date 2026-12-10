@@ -54,6 +54,18 @@ type reactionKey struct {
 	emoji       string
 }
 
+// RecordedEphemeral 记录站点收到的瞬态通道事件（供测试断言）。
+type RecordedEphemeral struct {
+	LocalRoomID string
+	Event       adapterv1.EphemeralEventRequest
+	ReceivedAt  time.Time
+}
+
+type mediaBlob struct {
+	ContentType string
+	Data        []byte
+}
+
 // Site 是并发安全的内存参考站点，完整实现适配接口 v1 契约。
 type Site struct {
 	secret       string
@@ -76,7 +88,8 @@ type Site struct {
 	mirrorByFedID    map[string]string // federation_room_id -> local_room_id
 	mirrorOrder      []string          // federation_room_id 按首次创建排序
 	invitationsByTxn map[inviteKey]adapterv1.InvitationRecord
-	dmByTxn          map[string]string // txn_id -> local_room_id
+	dmByTxn          map[string]string    // txn_id -> local_room_id
+	media            map[string]mediaBlob // local_media_id -> blob
 }
 
 type localUserState struct {
@@ -99,6 +112,7 @@ type roomState struct {
 	reactionEvents map[string]adapterv1.ReactionRecord
 	reactions      map[reactionKey]bool
 	readReceipts   map[string]adapterv1.ReadReceipt
+	ephemerals     []RecordedEphemeral
 }
 
 // AllCapabilities 返回参考站点默认支持的全部 v1 能力列表。
@@ -151,6 +165,7 @@ func New(opts Options) *Site {
 		mirrorByFedID:    make(map[string]string),
 		invitationsByTxn: make(map[inviteKey]adapterv1.InvitationRecord),
 		dmByTxn:          make(map[string]string),
+		media:            make(map[string]mediaBlob),
 	}
 
 	// 预置一个可登录的普通本地用户与一个本地群房间，便于开箱即跑一致性套件。
@@ -225,61 +240,11 @@ func newRoomState(r adapterv1.Room, now time.Time) *roomState {
 	}
 }
 
-// LocalSendMessage 模拟本地用户在指定房间发送消息：创建待确认本地消息并在同事务写入发件箱。
+// LocalSendMessage 模拟本地用户在指定房间发送纯文本消息：创建待确认本地消息并在同事务写入发件箱。
 // 供边车集成测试与外部调用方驱动出站流使用。
 func (s *Site) LocalSendMessage(roomID, actorLocalUserID, txnID, body string) (adapterv1.MessageRecord, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	u, ok := s.users[actorLocalUserID]
-	if !ok {
-		return adapterv1.MessageRecord{}, errors.New("actor user not found")
-	}
-	if u.user.IsShadow {
-		return adapterv1.MessageRecord{}, errors.New("shadow user cannot send local message")
-	}
-	rs, ok := s.rooms[roomID]
-	if !ok {
-		return adapterv1.MessageRecord{}, errors.New("room not found")
-	}
-	if rs.room.ReadOnly {
-		return adapterv1.MessageRecord{}, errors.New("room is read-only archive")
-	}
-
-	if existingID, dup := rs.msgByTxn[txnID]; dup {
-		return *rs.messages[existingID], nil
-	}
-
-	now := time.Now().UTC()
 	payload, _ := json.Marshal(adapterv1.TextMessageContent{Body: body})
-	msgID := s.allocID("local-msg")
-	rec := &adapterv1.MessageRecord{
-		LocalMessageID:    msgID,
-		LocalRoomID:       roomID,
-		SenderLocalUserID: actorLocalUserID,
-		EventType:         adapterv1.EventMessageText,
-		Content:           payload,
-		FallbackText:      body,
-		TxnID:             txnID,
-		CreatedAt:         now,
-	}
-	rs.messages[msgID] = rec
-	rs.msgByTxn[txnID] = msgID
-	rs.msgOrder = append(rs.msgOrder, msgID)
-
-	if rs.room.Federated {
-		s.appendOutboxLocked(context.Background(), adapterv1.OutboxEvent{
-			EventType:        adapterv1.EventMessageText,
-			LocalRoomID:      roomID,
-			FederationRoomID: rs.room.FederationRoomID,
-			ActorLocalUserID: actorLocalUserID,
-			TxnID:            txnID,
-			OccurredAt:       now,
-			Payload:          payload,
-			FallbackText:     body,
-		})
-	}
-	return *rec, nil
+	return s.LocalSendRichMessage(roomID, actorLocalUserID, txnID, adapterv1.EventMessageText, payload, body, "")
 }
 
 // AddLocalUser 新增一个可登录的普通本地用户（隐私开关全部开启）；用户已存在时返回错误。

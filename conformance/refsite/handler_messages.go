@@ -463,7 +463,14 @@ func (s *Site) handlePushEphemeral(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.mu.Lock()
-	_, ok := s.rooms[roomID]
+	rs, ok := s.rooms[roomID]
+	if ok {
+		rs.ephemerals = append(rs.ephemerals, RecordedEphemeral{
+			LocalRoomID: roomID,
+			Event:       req,
+			ReceivedAt:  time.Now().UTC(),
+		})
+	}
 	s.mu.Unlock()
 	if !ok {
 		writeError(w, http.StatusNotFound, adapterv1.ErrorCodeNotFound, "room not found", false)
