@@ -1,16 +1,13 @@
 name: CI
 
-# 合并门禁只看 `CI OK`：它汇总全部检查，新增检查时只需把 job 加进它的 needs。
+# 合并门禁只看 `CI OK`：它严格逐项汇总所有必选检查，新增检查时须同步加入 ci-ok 的 needs 与校验表达式。
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
-  # release-please 用 GITHUB_TOKEN 建的 release PR 不会触发 pull_request，由它手动派发本 workflow。
+  # release-please 用 GITHUB_TOKEN 建的 release PR 触发的 pull_request 会停在 action_required，由它派发本 workflow。
   workflow_dispatch:
-  # 每周一次全量运行，及早发现新公布的依赖漏洞。
-  schedule:
-    - cron: "0 2 * * 1"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -20,6 +17,44 @@ permissions:
   contents: read
 
 jobs:
+  # 判断本次 PR 是否仅改动 docs/ 下的纯文档，决定是否可跳过耗时的 release-dryrun；
+  # push 到 main 与 workflow_dispatch 始终全量运行。
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      release_relevant: ${{ steps.detect.outputs.release_relevant }}
+    steps:
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: detect
+        name: 判定变更范围
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "release_relevant=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files=$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}")
+          if [ -z "$files" ]; then
+            echo "release_relevant=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if grep -qvE '^docs/' <<<"$files"; then
+            echo "release_relevant=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "仅改动 docs/ 下文档，本次 PR 跳过 release-dryrun"
+            echo "release_relevant=false" >> "$GITHUB_OUTPUT"
+          fi
+
   lint:
     name: Lint
     runs-on: ubuntu-24.04
@@ -29,6 +64,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
+        with:
+          build-cache-scope: lint
       - run: make fmt-check tidy-check vet
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         with:
@@ -36,18 +73,32 @@ jobs:
           args: --timeout 5m
 
   test:
-    name: Test
-    runs-on: ubuntu-24.04
+    name: Test (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: amd64
+            upload_coverage: true
+          - os: ubuntu-24.04-arm
+            arch: arm64
+            upload_coverage: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
+        with:
+          build-cache-scope: test
       - run: make test
       - name: 覆盖率摘要
+        if: matrix.upload_coverage
         run: go tool cover -func=coverage.out | tail -1 >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      - if: matrix.upload_coverage
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: coverage-${{ github.run_attempt }}
           path: coverage.out
@@ -62,13 +113,49 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
-      - run: go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
-      - run: make vuln
+      - id: setup
+        uses: ./.github/actions/setup
+        with:
+          build-cache-scope: vuln
+      - id: govulncheck-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/bin/govulncheck
+          key: govulncheck-${{ runner.os }}-${{ runner.arch }}-${{ env.GOVULNCHECK_VERSION }}-${{ steps.setup.outputs.go-version }}
+      - name: 安装 govulncheck（独立缓存，不污染项目模块缓存）
+        if: steps.govulncheck-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin"
+          GOBIN="$HOME/.local/bin" GOMODCACHE=/tmp/tool-modcache GOCACHE=/tmp/tool-gocache \
+            go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
+          rm -rf /tmp/tool-modcache /tmp/tool-gocache
+      - name: 运行漏洞扫描
+        run: |
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          PATH="$HOME/.local/bin:$PATH" make vuln
 
-  # 用与正式发版相同的配置演练构建，并对两个架构的镜像做冒烟测试；不签名、不推送。
+  openapi:
+    name: OpenAPI lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: 加载工具版本
+        run: make -s ci-env >> "$GITHUB_ENV"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: redocly-${{ runner.os }}-${{ env.REDOCLY_CLI_VERSION }}
+      - run: make openapi-lint
+
+  # 用与正式发版相同的配置演练构建，并对两个架构的镜像做版本与一致性冒烟测试；不签名、不推送。
   release-dryrun:
     name: Release dry run
+    needs: [changes]
+    if: needs.changes.outputs.release_relevant == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -77,41 +164,70 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/setup
+        with:
+          build-cache-scope: dryrun
       - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
+        with:
+          image: ${{ env.QEMU_BINFMT_IMAGE }}
+          platforms: arm64
+          cache-image: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
         with:
           distribution: goreleaser
           version: ${{ env.GORELEASER_VERSION }}
-          args: check
-      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
-        with:
-          distribution: goreleaser
-          version: ${{ env.GORELEASER_VERSION }}
-          args: release --snapshot --clean --skip=sign,publish
+          install-only: true
+      - name: 校验配置并演练构建
+        run: |
+          set -euo pipefail
+          goreleaser check
+          goreleaser release --snapshot --clean --skip=sign,publish
       - name: 镜像冒烟测试
         run: |
           set -euo pipefail
           for arch in amd64 arm64; do
-            out=$(docker run --rm --platform "linux/${arch}" "ghcr.io/vod-studio/kizuna:latest-${arch}" version)
+            image="ghcr.io/vod-studio/kizuna:latest-${arch}"
+            out=$(docker run --rm --platform "linux/${arch}" "$image" version)
             echo "linux/${arch}: ${out}"
             case "$out" in *SNAPSHOT*) ;; *) echo "::error::linux/${arch} 镜像版本异常: ${out}"; exit 1 ;; esac
+            docker run --rm --platform "linux/${arch}" "$image" conformance --refsite >/dev/null
+            echo "linux/${arch}: conformance --refsite PASS"
           done
 
   workflows:
     name: Workflow lint
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup
-      - run: go install "github.com/rhysd/actionlint/cmd/actionlint@${ACTIONLINT_VERSION}"
-      - run: make actionlint
+      - name: 加载工具版本
+        run: make -s ci-env >> "$GITHUB_ENV"
+      - id: actionlint-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/bin/actionlint
+          key: actionlint-${{ runner.os }}-${{ runner.arch }}-${{ env.ACTIONLINT_VERSION }}
+      - name: 下载并校验 actionlint 预编译二进制
+        if: steps.actionlint-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          ver="${ACTIONLINT_VERSION#v}"
+          archive="actionlint_${ver}_linux_amd64.tar.gz"
+          base="https://github.com/rhysd/actionlint/releases/download/${ACTIONLINT_VERSION}"
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          curl -fsSL -o "${tmp}/${archive}" "${base}/${archive}"
+          curl -fsSL -o "${tmp}/checksums.txt" "${base}/actionlint_${ver}_checksums.txt"
+          (cd "$tmp" && grep -E "[[:space:]]+${archive}\$" checksums.txt | sha256sum --check -)
+          mkdir -p "$HOME/.local/bin"
+          tar -xzf "${tmp}/${archive}" -C "$HOME/.local/bin" actionlint
+      - name: 运行 actionlint
+        run: PATH="$HOME/.local/bin:$PATH" make actionlint
 
-  # release-please 按提交信息决定版本号与更新日志，格式不对的提交会被静默忽略。
+  # release-please 按提交信息决定版本号与更新日志，格式不对的提交或 squash 标题会被静默忽略。
   commits:
     name: Commit messages
     if: github.event_name == 'pull_request'
@@ -122,14 +238,19 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: 检查 Conventional Commits
+      - name: 检查 PR 标题与 Conventional Commits
         env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          pattern='^(feat|fix|perf|refactor|revert|deps|docs|build|ci|test|style|chore)(\([^)]+\))?!?: .+'
+          pattern='^(feat|fix|perf|refactor|revert|deps|docs|build|ci|test|style|chore)(\([^)[:space:]]+\))?!?: [^[:space:]]'
           bad=0
+          if ! grep -Eq "$pattern" <<<"$PR_TITLE"; then
+            echo "::error::PR 标题不符合 Conventional Commits：${PR_TITLE}"
+            bad=1
+          fi
           while IFS= read -r line; do
             sha=${line%% *}; subject=${line#* }
             if ! grep -Eq "$pattern" <<<"$subject"; then
@@ -142,13 +263,27 @@ jobs:
   ci-ok:
     name: CI OK
     if: always()
-    needs: [lint, test, vuln, release-dryrun, workflows, commits]
+    needs: [changes, lint, test, vuln, openapi, workflows, release-dryrun, commits]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: 汇总检查结果
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_RELEVANT: ${{ needs.changes.outputs.release_relevant }}
           NEEDS: ${{ toJSON(needs) }}
         run: |
+          set -euo pipefail
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          echo "$NEEDS" | jq -e 'all(.[]; .result == "success" or .result == "skipped")' >/dev/null
+          echo "$NEEDS" | jq -e \
+            --arg event "$EVENT_NAME" \
+            --arg rel "$RELEASE_RELEVANT" '
+            .changes.result == "success"
+            and .lint.result == "success"
+            and .test.result == "success"
+            and .vuln.result == "success"
+            and .openapi.result == "success"
+            and .workflows.result == "success"
+            and (if $event == "pull_request" then .commits.result == "success" else (.commits.result == "success" or .commits.result == "skipped") end)
+            and (if $rel == "false" then (.["release-dryrun"].result == "success" or .["release-dryrun"].result == "skipped") else .["release-dryrun"].result == "success" end)
+          ' >/dev/null
