@@ -114,32 +114,11 @@ jobs:
           cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
             --certificate-identity-regexp "$SIGNER" --certificate-oidc-issuer "$OIDC_ISSUER"
           sha256sum --check checksums.txt
+          cd "$GITHUB_WORKSPACE"
 
-          digest_of() {
-            docker buildx imagetools inspect "$1" --format '{{json .Manifest.Digest}}' | tr -d '"'
-          }
-          digest=$(digest_of "${IMAGE}:${VERSION}")
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::无法解析 ${IMAGE}:${VERSION} digest: ${digest}"; exit 1; }
-          for tag in "${VERSION%.*}" latest; do
-            got_digest=$(digest_of "${IMAGE}:${tag}")
-            [ "$got_digest" = "$digest" ] || { echo "::error::${IMAGE}:${tag} digest (${got_digest}) 与 ${VERSION} (${digest}) 不一致"; exit 1; }
-          done
-          cosign verify "${IMAGE}@${digest}" \
-            --certificate-identity-regexp "$SIGNER" --certificate-oidc-issuer "$OIDC_ISSUER" >/dev/null
-
-          # 经典 Docker 镜像存储无法用同一个索引 digest 缓存两个平台，按各自的 manifest digest 拉取。
-          manifests=$(docker buildx imagetools inspect --raw "${IMAGE}@${digest}")
-          for arch in amd64 arm64; do
-            platform_digest=$(jq -er --arg arch "$arch" '
-              [.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest]
-              | if length == 1 then .[0] else error("expected one manifest for linux/\($arch)") end
-            ' <<<"$manifests")
-            platform_image="${IMAGE}@${platform_digest}"
-            got=$(docker run --rm --platform "linux/${arch}" "$platform_image" version)
-            [ "$got" = "$VERSION" ] || { echo "::error::linux/${arch} 镜像版本为 ${got}，期望 ${VERSION}"; exit 1; }
-            docker run --rm --platform "linux/${arch}" "$platform_image" conformance --refsite >/dev/null
-            echo "linux/${arch}: ${got}, conformance --refsite PASS"
-          done
+          # 镜像验收与 CI 发版演练共用同一脚本；正式发版额外校验签名身份。
+          COSIGN_IDENTITY_REGEXP="$SIGNER" COSIGN_OIDC_ISSUER="$OIDC_ISSUER" \
+            .github/scripts/verify-release-image.sh "$IMAGE" "$VERSION"
 
       - name: 发布 Release
         env:

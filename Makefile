@@ -6,6 +6,8 @@ COSIGN_VERSION        := v3.1.2
 ACTIONLINT_VERSION    := v1.7.12
 REDOCLY_CLI_VERSION   := 2.90.0
 QEMU_BINFMT_IMAGE     := docker.io/tonistiigi/binfmt:qemu-v10.0.4@sha256:8f58e6214f4cc9dc83ce8f5acad1ece508eb6b20e696a8c1e9f274481982c541
+# 发版演练用的本地镜像仓库，用来跑通正式发版才有的推送与按 digest 验收。
+REGISTRY_IMAGE        := docker.io/library/registry:3.0.0@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e
 
 .DEFAULT_GOAL := help
 .PHONY: help build test vet lint fmt fmt-check tidy-check vuln actionlint openapi-lint snapshot check ci-env install-tools
@@ -70,6 +72,7 @@ ci-env:
 	@echo "ACTIONLINT_VERSION=$(ACTIONLINT_VERSION)"
 	@echo "REDOCLY_CLI_VERSION=$(REDOCLY_CLI_VERSION)"
 	@echo "QEMU_BINFMT_IMAGE=$(QEMU_BINFMT_IMAGE)"
+	@echo "REGISTRY_IMAGE=$(REGISTRY_IMAGE)"
 
 ## install-tools: 安装上述固定版本的开发工具
 install-tools:

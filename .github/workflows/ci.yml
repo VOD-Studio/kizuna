@@ -149,7 +149,8 @@ jobs:
           key: redocly-${{ runner.os }}-${{ env.REDOCLY_CLI_VERSION }}
       - run: make openapi-lint
 
-  # 用与正式发版相同的配置演练构建，并对两个架构的镜像做版本与一致性冒烟测试；不签名、不推送。
+  # 用与正式发版相同的配置演练构建，推送到本地镜像仓库并组装多架构索引，
+  # 再用正式发版同一个验收脚本校验标签 digest 一致性与双架构冒烟；只跳过签名与推送 ghcr。
   release-dryrun:
     name: Release dry run
     needs: [changes]
@@ -176,22 +177,30 @@ jobs:
           distribution: goreleaser
           version: ${{ env.GORELEASER_VERSION }}
           install-only: true
+      - name: 启动本地镜像仓库
+        run: docker run -d --name registry -p 5000:5000 "$REGISTRY_IMAGE"
       - name: 校验配置并演练构建
         run: |
           set -euo pipefail
           goreleaser check
           goreleaser release --snapshot --clean --skip=sign,publish
-      - name: 镜像冒烟测试
+      # snapshot 只把各架构镜像以 <tag>-<arch> 载入本机；这里按正式发版的标签组装多架构索引。
+      - name: 推送演练镜像并组装多架构索引
         run: |
           set -euo pipefail
+          version=$(jq -r .version dist/metadata.json)
+          src=ghcr.io/vod-studio/kizuna
+          dst=localhost:5000/kizuna
           for arch in amd64 arm64; do
-            image="ghcr.io/vod-studio/kizuna:latest-${arch}"
-            out=$(docker run --rm --platform "linux/${arch}" "$image" version)
-            echo "linux/${arch}: ${out}"
-            case "$out" in *SNAPSHOT*) ;; *) echo "::error::linux/${arch} 镜像版本异常: ${out}"; exit 1 ;; esac
-            docker run --rm --platform "linux/${arch}" "$image" conformance --refsite >/dev/null
-            echo "linux/${arch}: conformance --refsite PASS"
+            docker tag "${src}:${version}-${arch}" "${dst}:${version}-${arch}"
+            docker push -q "${dst}:${version}-${arch}"
           done
+          docker buildx imagetools create \
+            -t "${dst}:${version}" -t "${dst}:${version%.*}" -t "${dst}:latest" \
+            "${dst}:${version}-amd64" "${dst}:${version}-arm64"
+          echo "DRYRUN_VERSION=${version}" >> "$GITHUB_ENV"
+      - name: 镜像验收（与正式发版同一脚本）
+        run: .github/scripts/verify-release-image.sh localhost:5000/kizuna "$DRYRUN_VERSION"
 
   workflows:
     name: Workflow lint
