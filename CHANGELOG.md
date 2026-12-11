@@ -1,0 +1,38 @@
+# Changelog
+
+## 0.1.0 (2026-12-11)
+
+
+### 新功能
+
+* **adapter:** 为发件箱 payload 定义类型化契约 ([c2c75eb](https://github.com/VOD-Studio/kizuna/commit/c2c75ebf5547e36c295e617588159922d13b934b))
+* **adapter:** 定义 v1 适配接口契约 ([17fd89c](https://github.com/VOD-Studio/kizuna/commit/17fd89cf7ec8b2e586592de53c870b618c671d0c))
+* **adapter:** 新增联邦房间映射分页查询契约 ([b859afd](https://github.com/VOD-Studio/kizuna/commit/b859afd507cfc338351ef0c35218c3ef73c2d44f))
+* **cli:** 新增 serve、keys 与边车控制子命令 ([b37d9e1](https://github.com/VOD-Studio/kizuna/commit/b37d9e1d781b841464f5fc4490c9e0e7eae14496))
+* **conformance:** 实现一致性测试套件与参考站点 ([18dec1e](https://github.com/VOD-Studio/kizuna/commit/18dec1e2aef8009dc80787fdf0ac8674d3c68a15))
+* **conformance:** 新增 P2/P3/P4 一致性用例并完善参考站点 ([a7ef92a](https://github.com/VOD-Studio/kizuna/commit/a7ef92a6b2bf5b2c89d4df38b11f46c57165c0aa))
+* **conformance:** 新增成员变更与映射重建用例 ([5ebcdfc](https://github.com/VOD-Studio/kizuna/commit/5ebcdfc623c6f9625a574a3a701e9c73b2e7c835))
+* **contract:** 补充富消息、私聊、媒体与治理契约定义 ([8637cba](https://github.com/VOD-Studio/kizuna/commit/8637cba45ca728c612670c03b046607eeecbecb0))
+* **federation:** 实现富消息、跨站私聊、状态同步与治理能力 ([15d8533](https://github.com/VOD-Studio/kizuna/commit/15d8533ef12c2ef6f500fdffa6d47f171319ce76))
+* **federation:** 实现联邦引擎 ([ee4a932](https://github.com/VOD-Studio/kizuna/commit/ee4a932c047c5f896ce75d6f2529a6ce83acd7c2))
+* **httpsig:** 实现 RFC 9421 签名子集与 RFC 9530 摘要 ([52d6fc8](https://github.com/VOD-Studio/kizuna/commit/52d6fc890975e9c08bf2adc09e73845ceb167a11))
+* **keys:** 新增 Ed25519 密钥集与三阶段轮换 ([3a15382](https://github.com/VOD-Studio/kizuna/commit/3a1538290166b9d2aa831b8d46455e8c5716efff))
+* **media:** 实现边车媒体代理与富消息治理存储迁移 ([f5417af](https://github.com/VOD-Studio/kizuna/commit/f5417af5797fccfcf61902ab9744bb53933a3ef0))
+* **ops:** 新增管理接口、Prometheus 指标、运维 CLI 与端到端验收 ([9469998](https://github.com/VOD-Studio/kizuna/commit/946999839df47678a5bb8186129acf23da325895))
+* **protocol:** 定义服务器间协议 v1 数据结构与错误码 ([63a2719](https://github.com/VOD-Studio/kizuna/commit/63a2719aedf718bcd19eb4899bcd5f253142a564))
+* **protocol:** 确立 v1 联邦协议契约与一致性测试套件 ([dd0bcba](https://github.com/VOD-Studio/kizuna/commit/dd0bcba321041052922c1abba4d47ca229967dac))
+* **s2s:** 实现服务器间协议的签名传输层 ([71a0ba2](https://github.com/VOD-Studio/kizuna/commit/71a0ba28967c77b6a2fb09fa9557516f93aaf3c5))
+* **sidecar:** 实现边车核心（P1） ([a5293db](https://github.com/VOD-Studio/kizuna/commit/a5293dba9ad814dd38ad71d97a91d9111e8c8982))
+* **sidecar:** 支持富消息、跨站私聊与联邦治理 ([69d2e01](https://github.com/VOD-Studio/kizuna/commit/69d2e013c3ac43dda47907758cd2f186c6f19303))
+* **sidecar:** 新增联邦 ID 工具与配置加载 ([bc8c86f](https://github.com/VOD-Studio/kizuna/commit/bc8c86fce1664212483ae0d3afc18d9ec91f1d35))
+* **sidecar:** 装配边车并提供本地控制接口 ([103defc](https://github.com/VOD-Studio/kizuna/commit/103defc02240df44687d8b241472707e808a9beb))
+* **site:** 新增站点适配接口的类型化客户端 ([27f3e58](https://github.com/VOD-Studio/kizuna/commit/27f3e5817195c1bb805760875f5a7acc519cb33c))
+* **store:** 新增 SQLite 存储与嵌入式迁移 ([0b4265d](https://github.com/VOD-Studio/kizuna/commit/0b4265d6382a16b7e41e1cf395cc0f7e8ed8f725))
+
+
+### 问题修复
+
+* **conformance:** 加固一致性测试套件状态检测 ([4badc89](https://github.com/VOD-Studio/kizuna/commit/4badc899ac1fba78ce4a7e257bc496d38e66da5d))
+* **federation:** 拒绝邀请白名单外服务器的用户 ([4cefc24](https://github.com/VOD-Studio/kizuna/commit/4cefc2422f5080884d47415501bcd8b4c7daad86))
+* **federation:** 收敛投票归属、自动截止、屏蔽指标与退出窗口 ([502ec53](https://github.com/VOD-Studio/kizuna/commit/502ec539ad112955d65c367ddc2295ceca1568e7))
+* **store:** 重复事件按事件 ID 判定 ([3564017](https://github.com/VOD-Studio/kizuna/commit/35640178a3d20a16ad4cc6d63537ecadb9b95208))
