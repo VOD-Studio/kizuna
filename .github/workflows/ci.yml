@@ -267,10 +267,43 @@ jobs:
           done < <(git log --no-merges --format='%h %s' "${BASE_SHA}..${HEAD_SHA}")
           exit "$bad"
 
+  # release-please 按提交信息决定版本号与更新日志，适配接口不兼容却漏标破坏性变更会让版本少升一级。
+  compat:
+    name: API compatibility
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: setup
+        uses: ./.github/actions/setup
+        with:
+          build-cache-scope: compat
+      - id: compat-tools-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/compat-bin
+          key: compat-tools-${{ runner.os }}-${{ runner.arch }}-${{ env.APIDIFF_VERSION }}-${{ env.OASDIFF_VERSION }}-${{ steps.setup.outputs.go-version }}
+      - name: 安装 apidiff 与 oasdiff（独立缓存，不污染项目模块缓存）
+        if: steps.compat-tools-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          export GOBIN="$HOME/.local/compat-bin" GOMODCACHE=/tmp/tool-modcache GOCACHE=/tmp/tool-gocache
+          go install "golang.org/x/exp/cmd/apidiff@${APIDIFF_VERSION}"
+          go install "github.com/oasdiff/oasdiff@${OASDIFF_VERSION}"
+      - name: 不兼容变化必须标出破坏性变更
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: PATH="$HOME/.local/compat-bin:$PATH" make compat BASE="$BASE_SHA"
+
   ci-ok:
     name: CI OK
     if: always()
-    needs: [changes, lint, test, vuln, openapi, workflows, release-dryrun, commits]
+    needs: [changes, lint, test, vuln, openapi, workflows, release-dryrun, commits, compat]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -292,5 +325,6 @@ jobs:
             and .openapi.result == "success"
             and .workflows.result == "success"
             and (if $event == "pull_request" then .commits.result == "success" else (.commits.result == "success" or .commits.result == "skipped") end)
+            and (if $event == "pull_request" then .compat.result == "success" else (.compat.result == "success" or .compat.result == "skipped") end)
             and (if $rel == "false" then (.["release-dryrun"].result == "success" or .["release-dryrun"].result == "skipped") else .["release-dryrun"].result == "success" end)
           ' >/dev/null

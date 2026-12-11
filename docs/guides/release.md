@@ -15,6 +15,8 @@
 
 适配接口、服务器间协议、配置格式或 CLI 出现不兼容变化时，必须在对应提交标出破坏性变更，否则站点跟随浮动标签 `x.y` 时会被动升级到不兼容版本。
 
+PR 的 `API compatibility` 检查会用 apidiff 比较 `adapter/v1` 类型包、用 oasdiff 比较 `api/adapter/v1/openapi.yaml`；检测到不兼容变化而 PR 的提交（或 PR 标题）都没有标出破坏性变更时失败。本地可先运行 `make compat`（需 `make install-tools`）。服务器间协议、配置与 CLI 没有自动检测，仍靠人工判断。
+
 ### 修正或指定版本
 
 - **漏标破坏性变更**：release PR 合并前，往 `main` 补一笔提交，正文最后一行写正确版本，例如 `Release-As: 0.3.0`。它只对下一次发版生效：

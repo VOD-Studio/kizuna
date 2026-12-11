@@ -5,12 +5,14 @@ GORELEASER_VERSION    := 2.17.1
 COSIGN_VERSION        := v3.1.2
 ACTIONLINT_VERSION    := v1.7.12
 REDOCLY_CLI_VERSION   := 2.90.0
+APIDIFF_VERSION       := v0.0.0-20261210151726-b1bff2ab1152
+OASDIFF_VERSION       := v1.43.0
 QEMU_BINFMT_IMAGE     := docker.io/tonistiigi/binfmt:qemu-v10.0.4@sha256:8f58e6214f4cc9dc83ce8f5acad1ece508eb6b20e696a8c1e9f274481982c541
 # 发版演练用的本地镜像仓库，用来跑通正式发版才有的推送与按 digest 验收。
 REGISTRY_IMAGE        := docker.io/library/registry:3.0.0@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e
 
 .DEFAULT_GOAL := help
-.PHONY: help build test vet lint fmt fmt-check tidy-check vuln actionlint openapi-lint snapshot check ci-env install-tools
+.PHONY: help build test vet lint fmt fmt-check tidy-check vuln actionlint openapi-lint compat snapshot check ci-env install-tools
 
 ## help: 列出可用目标
 help:
@@ -56,6 +58,11 @@ actionlint:
 openapi-lint:
 	npx --yes @redocly/cli@$(REDOCLY_CLI_VERSION) lint api/adapter/v1/openapi.yaml
 
+## compat: 适配接口不兼容变化必须标出破坏性变更（BASE 默认 origin/main，需 apidiff 与 oasdiff）
+BASE ?= origin/main
+compat:
+	.github/scripts/check-breaking.sh $(BASE)
+
 ## snapshot: 本地演练发版构建（不签名、不推送）
 snapshot:
 	goreleaser release --snapshot --clean --skip=docker,sign,publish
@@ -71,6 +78,8 @@ ci-env:
 	@echo "COSIGN_VERSION=$(COSIGN_VERSION)"
 	@echo "ACTIONLINT_VERSION=$(ACTIONLINT_VERSION)"
 	@echo "REDOCLY_CLI_VERSION=$(REDOCLY_CLI_VERSION)"
+	@echo "APIDIFF_VERSION=$(APIDIFF_VERSION)"
+	@echo "OASDIFF_VERSION=$(OASDIFF_VERSION)"
 	@echo "QEMU_BINFMT_IMAGE=$(QEMU_BINFMT_IMAGE)"
 	@echo "REGISTRY_IMAGE=$(REGISTRY_IMAGE)"
 
@@ -79,3 +88,5 @@ install-tools:
 	go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 	go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
 	go install github.com/rhysd/actionlint/cmd/actionlint@$(ACTIONLINT_VERSION)
+	go install golang.org/x/exp/cmd/apidiff@$(APIDIFF_VERSION)
+	go install github.com/oasdiff/oasdiff@$(OASDIFF_VERSION)
