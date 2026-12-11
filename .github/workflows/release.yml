@@ -126,10 +126,18 @@ jobs:
           done
           cosign verify "${IMAGE}@${digest}" \
             --certificate-identity-regexp "$SIGNER" --certificate-oidc-issuer "$OIDC_ISSUER" >/dev/null
+
+          # 经典 Docker 镜像存储无法用同一个索引 digest 缓存两个平台，按各自的 manifest digest 拉取。
+          manifests=$(docker buildx imagetools inspect --raw "${IMAGE}@${digest}")
           for arch in amd64 arm64; do
-            got=$(docker run --rm --platform "linux/${arch}" "${IMAGE}@${digest}" version)
+            platform_digest=$(jq -er --arg arch "$arch" '
+              [.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest]
+              | if length == 1 then .[0] else error("expected one manifest for linux/\($arch)") end
+            ' <<<"$manifests")
+            platform_image="${IMAGE}@${platform_digest}"
+            got=$(docker run --rm --platform "linux/${arch}" "$platform_image" version)
             [ "$got" = "$VERSION" ] || { echo "::error::linux/${arch} 镜像版本为 ${got}，期望 ${VERSION}"; exit 1; }
-            docker run --rm --platform "linux/${arch}" "${IMAGE}@${digest}" conformance --refsite >/dev/null
+            docker run --rm --platform "linux/${arch}" "$platform_image" conformance --refsite >/dev/null
             echo "linux/${arch}: ${got}, conformance --refsite PASS"
           done
 
