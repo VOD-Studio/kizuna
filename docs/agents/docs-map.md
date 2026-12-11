@@ -11,6 +11,7 @@
 | CI、发版流程或版本规则变化 | `docs/guides/release.md` + `AGENTS.md`「版本与发版」节 | 版本规则、发版步骤、重试与校验命令 |
 | 架构调整 | `AGENTS.md` 架构节 + 根 `README.md` | 两处在同一笔提交内保持一致 |
 | 新增面向开发者的指南 | [docs/README.md](../README.md) | 文档索引登记 |
+| 适配接口或本地接口契约变化（面向外部 AI 接入） | 根 `llms.txt` + `skills/kizuna-adapter-integration/SKILL.md` | 同步端点清单、不变量、一致性测试分组与接线步骤 |
 
 ## 下线功能
 

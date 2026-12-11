@@ -1,0 +1,116 @@
+# Kizuna
+
+> 独立部署的站点间聊天联邦边车（Sidecar）。每个站点在后端旁运行一份 Kizuna 进程，边车处理 Ed25519 / RFC 9421 签名、白名单、持有方定序、投递与补发、媒体签名代理、私聊与隐私门禁、治理与屏蔽；站点只需在内网实现一层薄适配接口（Adapter API v1），并通过 `kizuna conformance` 黑盒一致性测试套件验收。
+
+```text
+站点后端 ◀── Adapter API v1 / Local API (内网 Bearer 共享密钥) ──▶ Kizuna Sidecar ◀══ S2S v1 (HTTPS + RFC 9421) ══▶ 对端 Kizuna
+```
+
+## 权威参考文件
+
+- [适配接口 OpenAPI 3.1 规范](api/adapter/v1/openapi.yaml): 全部内网 HTTP 端点、请求/响应体与错误码定义（权威契约）
+- [Go 零依赖类型包](adapter/v1/types.go): Go 站点可直接 `go get github.com/VOD-Studio/kizuna/adapter/v1`；常量见 [adapter/v1/constants.go](adapter/v1/constants.go)
+- [内存参考站点实现](conformance/refsite/handler.go): 完整通过全部 29 项一致性用例的参考实现
+- [服务器间协议 v1](docs/protocol/v1.md): S2S 端点、事件信封、事件类型与 `content` 负载格式
+- [领域术语表](CONTEXT.md): 全仓库统一术语与架构边界
+- [部署指南](docs/guides/deployment.md): 配置、密钥初始化、nginx 反代、Prometheus `/metrics` 与运维 CLI
+- [示例配置](deploy/config.example.yaml): 完整带注释的边车配置文件
+
+## 不可违反的 7 条硬不变量
+
+1. **鉴权边界**：适配接口仅监听内网，所有端点强制 `Authorization: Bearer <shared-secret>`（常量时间比较），缺失或错误返回 `401` + `code: "UNAUTHORIZED"`。
+2. **发件箱事务性与单调游标**：本地业务写入（发消息、开启/退出联邦、邀请、加入/离开等）必须在**同一数据库事务**内写入发件箱表；`GET /outbox?after=<cursor>&limit=<n>&wait=<sec>` 游标严格单调递增、不可倒退或复用；无新事件且 `wait > 0` 时长轮询挂起直至有新事件或超时（上限 30s）。
+3. **代写严禁回流发件箱**：边车调用的所有写入接口（影子用户、镜像房间、代写消息、回声确认、编辑、撤回、反应、成员变更、已读水位、瞬态事件、匿名化、无 `actor_local_user_id` 的归档退出）**绝对禁止**写入发件箱，否则形成跨站死循环。
+4. **`federation_id` 持久化与幂等**：影子用户（按 `federation_id`）、镜像房间（按 `federation_room_id`）、消息（按 `federation_id`）、回声确认（按 `txn_id`）、编辑/撤回/反应/成员变更/匿名化（按各自事件 ID）均须持久化映射并严格幂等；重放旧事件不得回滚新状态。
+5. **影子用户不可登录、不可越权**：远端用户对应的影子用户 `can_login` 恒为 `false`，禁止登录与签发会话，禁止作为 `actor_local_user_id` 开启联邦、邀请远端用户或发起跨站私聊（返回 `403 SHADOW_USER_FORBIDDEN`）。
+6. **本地用户联邦地址映射**：本地用户 ID 只能包含 `[A-Za-z0-9._-]`（1–64 字符），其联邦地址为 `<local_user_id>@<site_domain>`；成员变更目标命中 `<local_user_id>@<site_domain>` 时必须解析到该本地用户，不得新建影子用户。
+7. **合规强制项**：撤回（`POST /rooms/{room_id}/messages/{federation_id}/redact`）必须清除 `content`（置为 `{}`）、清空 `fallback_text` 并置 `redacted: true`；退出联邦后的镜像房间 `read_only: true`，拒绝后续代写返回 `409 ROOM_ARCHIVED`；未知扩展类型事件或引用缺失目标消息时必须接受写入并按 `fallback_text` 降级展示，不得报错。
+
+## 站点需实现的适配接口（边车 → 站点）
+
+统一错误体：`{"error":{"code":"...","message":"...","retryable":false}}`
+
+### 基础必选（`core.text`）
+
+| 方法与路径 | 用途 | 关键要求 |
+|---|---|---|
+| `GET /capabilities` | 声明版本与能力 | `adapter_version: "v1"`，列出已实现能力及 `supports_push` |
+| `GET /outbox` | 长轮询拉取发件箱 | 支持 `after`、`limit`（1–200）、`wait`（0–30s），空批返回 `events: []` |
+| `PUT /shadow-users` | 创建/更新影子用户 | 按 `federation_id` 幂等返回稳定 `local_user_id`，`can_login: false` |
+| `GET /shadow-users` / `GET /shadow-users/{federation_id}` | 查询与分页重建 | 供边车丢库后按游标重建映射 |
+| `PUT /mirror-rooms` | 创建/更新镜像房间 | 按 `federation_room_id` 幂等返回稳定 `local_room_id` |
+| `GET /mirror-rooms` / `GET /mirror-rooms/{federation_room_id}` | 查询与分页重建 | 供边车丢库后重建镜像房间映射 |
+| `POST /rooms/{room_id}/messages` | 代写远端消息 | 按 `federation_id` 幂等，支持 `reply_to_federation_id` 与未知类型回退 |
+| `GET /rooms/{room_id}/messages` | 分页列出消息映射 | 支持 `federation_id` 精确查与 `after`/`limit` 分页重建 |
+| `POST /rooms/{room_id}/messages/ack` | 回声确认本地消息 | 凭 `txn_id` 落定并持久化 `federation_id` 与 `seq` |
+| `PUT /rooms/{room_id}/members/{federation_user_id}` | 代写成员变更 | 按 `event_federation_id` 幂等；支持 `join`/`leave`/`kick`/`mute`/`unmute`/`role` |
+| `GET /users/{local_user_id}` | 查询本地用户资料与隐私 | 返回 `display_name`、`avatar_media_id`、`privacy`（`allow_federated_dm`/`share_read_receipts`/`share_presence`） |
+| `GET /rooms` / `GET /rooms/{room_id}` / `GET /rooms/{room_id}/members` | 查询房间与成员 | `GET /rooms` 支持 `role` 过滤与分页重建 |
+| `PUT /rooms/{room_id}/federation` | 开启房间联邦 | 校验非影子用户，同事务写 `kizuna.room.federated` 发件箱 |
+| `POST /rooms/{room_id}/invitations` | 邀请远端用户 | 按 `txn_id` 幂等，同事务写 `kizuna.room.invite` 发件箱 |
+
+### 按能力增量实现（按需在 `/capabilities` 声明）
+
+| 能力 | 方法与路径 | 说明 |
+|---|---|---|
+| `core.media` / `ext.sticker` | `GET /media/{media_id}` | 内网返回本地图片/贴纸/头像字节流与 `Content-Type`，由边车签名代理对外提供 |
+| `core.edit` | `PATCH /rooms/{room_id}/messages/{federation_id}` | 按 `edit_federation_id` 幂等更新正文，已撤回消息返回 `409 CONFLICT` |
+| `core.redact` | `POST /rooms/{room_id}/messages/{federation_id}/redact` | 强制执行：清空 `content`/`fallback_text`，置 `redacted: true` |
+| `ext.reaction` | `PUT /rooms/{room_id}/messages/{federation_id}/reactions` | 按 `event_federation_id` 幂等执行 `add`/`remove` |
+| `core.dm` | `POST /direct-messages` | 创建发起方持有的私聊房间（`kind: "direct"`, `role: "owner"`），按 `txn_id` 幂等 |
+| `core.read` | `PUT /rooms/{room_id}/read-receipts` | 同步远端成员已读水位，必须单调递增不得倒退 |
+| `core.ephemeral` | `POST /rooms/{room_id}/ephemeral` | 接收 `typing`/`presence` 返回 `204`，不落盘、不回流发件箱 |
+| `core.governance` | `POST /shadow-users/{federation_id}/anonymize` | 账号注销匿名化为「已注销用户」、清空头像，保留历史消息 |
+| `core.governance` | `DELETE /rooms/{room_id}/federation` | 退出联邦；带 `actor_local_user_id` 写发件箱，不带则为边车代执行归档（镜像房间转 `read_only: true`） |
+
+## 站点调用边车的本地接口（站点 → 边车 `local_listen`，默认 `8449`）
+
+除 `/healthz`、`/readyz`、`/metrics` 与签名媒体端点 `/local/v1/media/{media_id}?exp=...&sig=...` 外，均携带同一 Bearer 共享密钥：
+
+- `POST /local/v1/outbox/push` — 可选低延迟推送唤醒（仅用于打断长轮询，事件仍按 `/outbox` 游标顺序处理）
+- `POST /local/v1/rooms/{local_room_id}/federate` — 为本地房间生成联邦房间 ID 并开启联邦（请求体 `{"actor_local_user_id": "..."}`）
+- `POST /local/v1/rooms/{local_room_id}/unfederate` — 退出联邦并归档
+- `POST /local/v1/direct-messages` — 发起跨站私聊（边车自动校验共同联邦房间与接收方 `allow_federated_dm`）
+- `POST /local/v1/ephemeral` — 低延迟发送正在输入 / 在线状态（瞬态通道，不重试不补发，遵守 `share_presence`）
+- `GET /local/v1/media/{media_id}?exp=...&sig=...` — 渲染边车改写后的远端图片/贴纸/头像签名地址（无需 Bearer）
+
+## 发件箱出站事件速查
+
+站点在本地业务事务中写入 `OutboxEvent`（必填 `cursor`、`event_id`、`event_type`、`actor_local_user_id`、`occurred_at`、`payload`、`fallback_text`）：
+
+- 房间生命周期：`kizuna.room.federated`、`kizuna.room.unfederate`、`kizuna.room.invite`、`kizuna.room.invite.revoke`、`kizuna.member.join`、`kizuna.member.leave`
+- 富消息与扩展：`kizuna.message.text`（可选 `reply_to`）、`kizuna.message.media`、`kizuna.message.edit`、`kizuna.message.redact`、`kizuna.ext.reaction.set`、`kizuna.ext.sticker`、`kizuna.ext.pat`、`kizuna.ext.poll.create` / `vote` / `close`、任意自定义 `x.<reverse-domain>.*`
+- 私聊与状态：`kizuna.dm.open`、`kizuna.read.advance`、`kizuna.ephemeral.typing`、`kizuna.ephemeral.presence`
+- 治理与身份：`kizuna.member.kick`、`kizuna.member.mute`、`kizuna.member.role`、`kizuna.user.profile`、`kizuna.user.deleted`
+
+## AI 闭环验收命令（`kizuna conformance`）
+
+无需手写集成脚本，直接用黑盒套件输出机器可读 JSON 报告逐组验证与修复：
+
+```bash
+# 查看全部 15 个分组与 29 条用例
+kizuna conformance --list
+
+# 逐组调试（推荐顺序）
+kizuna conformance \
+  --target http://127.0.0.1:8080/adapter/v1 \
+  --secret "$KIZUNA_ADAPTER_SECRET" \
+  --room-id <existing-local-room-id> \
+  --local-user-id <existing-local-user-id> \
+  --site-domain site-a.example \
+  --groups auth,capabilities,shadow-users,mirror-rooms,write-idempotency,outbox,queries,membership,rebuild \
+  --format json
+
+# 全量验收（自动按 GET /capabilities 筛选并执行）
+kizuna conformance \
+  --target http://127.0.0.1:8080/adapter/v1 \
+  --secret "$KIZUNA_ADAPTER_SECRET" \
+  --room-id <existing-local-room-id> \
+  --local-user-id <existing-local-user-id> \
+  --site-domain site-a.example \
+  --pending-txn-id <optional-pending-txn-id> \
+  --login-probe-url <optional-login-endpoint> \
+  --format json
+```
+
+可用分组：`auth`、`capabilities`、`shadow-users`、`mirror-rooms`、`write-idempotency`、`outbox`、`queries`、`compliance`、`membership`、`rebuild`、`rich-messages`、`dm`、`read-receipts`、`ephemeral`、`governance`。

@@ -35,6 +35,7 @@ Kizuna 采用**房间归属制**（每个联邦房间只由一方权威持有，
      go get github.com/VOD-Studio/kizuna/adapter/v1
      ```
    - 任意语言站点按 [OpenAPI 3.1 契约](api/adapter/v1/openapi.yaml) 实现，可参考内置内存实现 [conformance/refsite](conformance/refsite)。
+   - 使用 AI Coding Agent 接入现有站点时，可直接喂给它根目录 [llms.txt](llms.txt)，或安装随仓提供的接入技能 [skills/kizuna-adapter-integration/SKILL.md](skills/kizuna-adapter-integration/SKILL.md)。
 2. **用黑盒一致性测试套件验收**
    ```bash
    # 先用内置参考站点确认套件本身正常（29 项用例）
@@ -97,3 +98,5 @@ make check    # 依次执行 fmt-check、tidy-check、go vet、golangci-lint 与
 | [docs/protocol/v1.md](docs/protocol/v1.md) | 服务器间协议 v1 端点、事件信封、签名与错误码 |
 | [CONTEXT.md](CONTEXT.md) | 全仓库统一领域术语表 |
 | [docs/README.md](docs/README.md) | 全部 ADR（0001–0008）、发版手册与文档索引 |
+| [llms.txt](llms.txt) | 面向 LLM / AI Agent 的高密度站点接入单页手册 |
+| [skills/kizuna-adapter-integration/SKILL.md](skills/kizuna-adapter-integration/SKILL.md) | 可直接安装的站点适配器 AI 接入工作流 Skill |
