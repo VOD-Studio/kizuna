@@ -4,23 +4,29 @@
 
 ## 版本规则
 
-由 `release-please-config.json` 的 `"versioning": "always-bump-patch"` 控制：每次发版只升补丁位，与提交类型无关，过了 1.0 也一样。
+版本号格式为 `MAJOR.MINOR.PATCH`（主版本.次版本.补丁）。`release-please-config.json` 使用 `"versioning": "default"`，并开启 `bump-minor-pre-major` 与 `bump-patch-for-minor-pre-major`，由提交类型决定升哪一位：
 
-| 自上次发版以来的提交 | 下一版本 |
-| --- | --- |
-| 只有 `docs` / `ci` / `chore` / `test` / `style` / `build` | 不发版 |
-| 含 `feat` / `fix` / `perf` / `refactor` / `revert` / `deps`（包括破坏性变更） | 补丁位 +1，如 0.1.3 → 0.1.4 |
+| 自上次发版以来最高级别的提交 | 1.0 之前（如 0.1.3） | 1.0 之后（如 1.2.3） |
+| --- | --- | --- |
+| 只有 `docs` / `ci` / `chore` / `test` / `style` / `build` | 不发版 | 不发版 |
+| `fix` / `perf` / `refactor` / `revert` / `deps` | 升补丁位 → 0.1.4 | 升补丁位 → 1.2.4 |
+| `feat` | 升补丁位 → 0.1.4 | 升次版本 → 1.3.0 |
+| 破坏性变更：标题类型后加 `!`（如 `feat(adapter)!: ...`），或正文写 `BREAKING CHANGE: ...` | 升次版本 → 0.2.0 | 升主版本 → 2.0.0 |
 
-想升次版本或主版本时（例如 0.1.9 → 0.2.0），在任一提交正文的最后一行写 `Release-As: 0.2.0`。它只对下一次发版生效，之后自动回到升补丁位：
+适配接口、服务器间协议、配置格式或 CLI 出现不兼容变化时，必须在对应提交标出破坏性变更，否则站点跟随浮动标签 `x.y` 时会被动升级到不兼容版本。
 
-```
-git commit --allow-empty -m "chore: 发布 0.2.0" -m "Release-As: 0.2.0"
-```
+### 修正或指定版本
+
+- **漏标破坏性变更**：release PR 合并前，往 `main` 补一笔提交，正文最后一行写正确版本，例如 `Release-As: 0.3.0`。它只对下一次发版生效：
+  ```
+  git commit --allow-empty -m "chore: 修正下一版本号" -m "Release-As: 0.3.0"
+  ```
+- **从 0.x 升到 1.0.0**：没有提交类型能表达「进入稳定版」，需要手动指定一次。在 `release-please-config.json` 的 `packages["."]` 里加 `"release-as": "1.0.0"`，经 PR 合入；1.0.0 发布后立即用另一个 PR 删除该项，否则后续每次发版都会被固定为 1.0.0。
 
 ## 发一个版本
 
 1. 可发版的提交合入 `main` 后，release-please 会创建或更新 `chore(release): 发布 x.y.z` PR，里面是版本号和 CHANGELOG。
-2. 想发版时，确认这个 PR 的 `CI OK` 通过后合并它。没合并之前，新的提交会继续累积进同一个 PR。
+2. 想发版时，确认这个 PR 的 `CI OK` 通过后用「Squash and merge」合并它。没合并之前，新的提交会继续累积进同一个 PR。
 3. 合并后，流水线会自动完成以下步骤：
    - 创建 tag 与草稿 Release；
    - 在受 `main` 分支保护的 `release` Environment 中构建 linux/darwin × amd64/arm64 二进制、生成 SBOM，并对 checksums 签名；

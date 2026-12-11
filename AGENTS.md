@@ -69,8 +69,8 @@ Go 版本以 `go.mod` 为准。本机没有 Go 时先问用户用本机还是容
 
 ## 版本与发版
 
-- 版本由 release-please 计算，配置为 `always-bump-patch`：含 `feat` / `fix` / `perf` / `refactor` / `revert` / `deps` 的批次只升补丁位，`docs` / `ci` / `chore` 等不发版；升次版本或主版本由用户用 `Release-As` 指定。规则与操作见[发版手册](docs/guides/release.md)。
-- release PR 由维护者决定何时合并，合并即发版。不要替用户合并 release PR；用户没有要求时，也不要写 `Release-As`。
+- 版本由 release-please 按 SemVer 计算（`default` 策略，开启 `bump-minor-pre-major` 与 `bump-patch-for-minor-pre-major`）：1.0 之前 `feat` / `fix` / `perf` / `refactor` / `revert` / `deps` 升补丁位，破坏性变更（`!` 或 `BREAKING CHANGE:`）升次版本；1.0 之后 `feat` 升次版本、破坏性变更升主版本；`docs` / `ci` / `chore` 等不发版。适配接口、协议、配置或 CLI 的不兼容变化必须标出破坏性变更。规则与操作见[发版手册](docs/guides/release.md)。
+- release PR 由维护者决定何时合并，合并即发版。不要替用户合并 release PR；用户没有要求时，也不要写 `Release-As` 或配置 `release-as`。
 - 依赖升级用 `deps` 前缀（会发版），只影响 CI 的改动用 `ci`。
 
 ## 议题与合并
