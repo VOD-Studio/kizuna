@@ -25,10 +25,20 @@ PR 的 `API compatibility` 检查会用 apidiff 比较 `adapter/v1` 类型包、
   ```
 - **从 0.x 升到 1.0.0**：没有提交类型能表达「进入稳定版」，需要手动指定一次。在 `release-please-config.json` 的 `packages["."]` 里加 `"release-as": "1.0.0"`，经 PR 合入；1.0.0 发布后立即用另一个 PR 删除该项，否则后续每次发版都会被固定为 1.0.0。
 
+## 合并规则
+
+`main` 的规则集要求经 PR 合并、`CI OK` 通过，并开启「分支须与 main 同步」（strict）：
+
+| 规则 | 影响 |
+| --- | --- |
+| strict | PR 落后于 `main` 时不能合并，先点「Update branch」并等 CI 重跑。release PR 落后时：若 `main` 新增了可发版提交，release-please 会自动重建它（版本号与 CHANGELOG 随之更新）；若只新增了 `docs` / `ci` / `chore` 等提交，release-please 不会更新它，需要手动点「Update branch」，版本内容不受影响 |
+| 合并方式 | 功能 PR 默认用普通合并（保留原子提交，每笔各成一条 CHANGELOG），也允许 rebase 与 squash；squash 时 PR 标题即提交信息，破坏性变更的 `!` 要写在 PR 标题上。release PR 用 squash |
+| 绕过 | 管理员只能在 PR 中绕过检查（紧急情况），不能直接推送到 `main` |
+
 ## 发一个版本
 
 1. 可发版的提交合入 `main` 后，release-please 会创建或更新 `chore(release): 发布 x.y.z` PR，里面是版本号和 CHANGELOG。
-2. 想发版时，确认这个 PR 的 `CI OK` 通过后用「Squash and merge」合并它。没合并之前，新的提交会继续累积进同一个 PR。
+2. 想发版时，确认这个 PR 已与 `main` 同步且 `CI OK` 通过，再用「Squash and merge」合并它。没合并之前，新的提交会继续累积进同一个 PR。
 3. 合并后，流水线会自动完成以下步骤：
    - 创建 tag 与草稿 Release；
    - 在受 `main` 分支保护的 `release` Environment 中构建 linux/darwin × amd64/arm64 二进制、生成 SBOM，并对 checksums 签名；

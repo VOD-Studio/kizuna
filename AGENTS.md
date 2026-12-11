@@ -22,7 +22,7 @@ Go 版本以 `go.mod` 为准。本机没有 Go 时先问用户用本机还是容
 | 纯文档 | 核对内容与链接 |
 | CI / 发版配置 | `make actionlint`；改了 `.goreleaser.yaml` 或 `Dockerfile.release` 再跑 `goreleaser check` 与 `make snapshot` |
 
-提交前可以用 `make check` 一次跑完格式、tidy、vet、lint 和测试。合并门禁是 CI 的 `CI OK`。
+提交前可以用 `make check` 一次跑完格式、tidy、vet、lint 和测试。合并门禁是 CI 的 `CI OK`，且 PR 须与 `main` 同步；合并方式与绕过规则见[发版手册](docs/guides/release.md#合并规则)。
 
 ## 分支命名
 
