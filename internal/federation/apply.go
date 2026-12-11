@@ -152,6 +152,14 @@ func (e *Engine) applyEvent(ctx context.Context, room store.Room, local string, 
 	if err != nil {
 		return permanent("INVALID_EVENT", "%v", err)
 	}
+	// 镜像站点自卫：被屏蔽用户或被屏蔽服务器产生的普通消息、控制与反应事件直接丢弃并记录，不写入本地站点。
+	if ev.Origin() != e.domain && ev.Type != adapterv1.EventRoomUnfederated {
+		if kind, blocked := e.blockedKind(ctx, ev.Sender, ev.Origin()); blocked {
+			e.metrics.ObserveBlocked(kind)
+			e.log.Info("dropped event from blocked sender", "kind", kind, "room", room.ID, "seq", ev.Seq, "sender", ev.Sender, "type", ev.Type)
+			return nil
+		}
+	}
 	switch ev.Type {
 	case adapterv1.EventRoomInvite:
 		return e.applyInvite(ctx, room, local, ev)
@@ -168,10 +176,22 @@ func (e *Engine) applyEvent(ctx context.Context, room store.Room, local string, 
 			action = adapterv1.MemberActionLeave
 		}
 		return e.applyMember(ctx, local, c.Target, action, adapterv1.MemberRole(c.Role), ev.ID, ev.Sender, ev.Seq)
+	case adapterv1.EventMemberKick,
+		adapterv1.EventMemberMute,
+		adapterv1.EventMemberRole,
+		adapterv1.EventRoomInviteRevoke,
+		adapterv1.EventRoomUnfederated:
+		return e.applyGovernanceToSite(ctx, room, local, ev)
+	case adapterv1.EventMessageEdit,
+		adapterv1.EventMessageRedact,
+		adapterv1.EventExtReactionSet,
+		adapterv1.EventExtPollVote,
+		adapterv1.EventExtPollClose,
+		adapterv1.EventReadAdvance:
+		return e.applyRichControlEvent(ctx, room, local, ev)
 	}
 	info, known := protocol.Lookup(ev.Type)
 	if known && info.Class != protocol.ClassMessage {
-		// 治理、控制与用户级事件由后续能力实现；v1 核心版本只记录在日志中，不执行。
 		e.log.Debug("event type not applied by this version", "room", room.ID, "seq", ev.Seq, "type", ev.Type)
 		return nil
 	}
@@ -241,13 +261,19 @@ func (e *Engine) applyMessage(ctx context.Context, local string, ev protocol.Eve
 		return err
 	}
 	eventType, content := ev.Type, ev.Content
+	var replyTo string
 	if known && !e.capable(info.Capability) {
 		// 本站未启用该能力：按 ADR-0004 以回退文本降级为纯文本消息，保证可读且不阻塞后续序号。
 		eventType, content = adapterv1.EventMessageText, mustJSON(adapterv1.TextMessageContent{Body: ev.FallbackText})
+	} else {
+		content = e.rewriteInboundMediaContent(eventType, content)
+		if e.capable(adapterv1.CapabilityCoreReply) {
+			replyTo = extractReplyTo(content)
+		}
 	}
 	rec, err := e.site.WriteMessage(ctx, local, adapterv1.WriteMessageRequest{
 		FederationID: ev.ID, Seq: ev.Seq, SenderFederationID: ev.Sender, EventType: eventType,
-		Content: content, FallbackText: ev.FallbackText, OriginTS: ev.OriginTS,
+		Content: content, FallbackText: ev.FallbackText, ReplyToFederationID: replyTo, OriginTS: ev.OriginTS,
 	})
 	if err := e.classifyWriteError(ctx, err, ev.Sender, true); err != nil {
 		return err
@@ -307,19 +333,19 @@ func (e *Engine) ensureShadow(ctx context.Context, user string) error {
 	if perr != nil {
 		return permanent("INVALID_EVENT", "invalid user %q", user)
 	}
-	display, bio, stale := name, "", true
+	display, bio, avatarURL, stale := name, "", "", true
 	pctx, cancel := context.WithTimeout(ctx, profileTimeout)
 	p, err := e.remote.Profile(pctx, user)
 	cancel()
 	switch {
 	case err == nil && p.DisplayName != "":
-		display, bio, stale = p.DisplayName, p.Bio, false
+		display, bio, avatarURL, stale = p.DisplayName, p.Bio, e.signMediaURL(p.AvatarMediaID), false
 	case err != nil && s2s.AsError(err).Code == protocol.CodePeerNotAllowed:
 		stale = false
 	case err != nil:
 		e.log.Info("profile unavailable, using fallback name", "user", user, "error", err)
 	}
-	shadow, err := e.site.UpsertShadowUser(ctx, adapterv1.UpsertShadowUserRequest{FederationID: user, DisplayName: display, Bio: bio})
+	shadow, err := e.site.UpsertShadowUser(ctx, adapterv1.UpsertShadowUserRequest{FederationID: user, DisplayName: display, AvatarURL: avatarURL, Bio: bio})
 	if err != nil {
 		if site.IsRetryable(err) {
 			return err
@@ -327,7 +353,7 @@ func (e *Engine) ensureShadow(ctx context.Context, user string) error {
 		return permanent("SITE_REJECTED", "create shadow user %s: %v", user, err)
 	}
 	now := e.now()
-	mapping := store.UserMapping{FederationID: user, LocalUserID: shadow.LocalUserID, DisplayName: display, ProfileStale: stale, UpdatedAt: now}
+	mapping := store.UserMapping{FederationID: user, LocalUserID: shadow.LocalUserID, DisplayName: display, AvatarURL: avatarURL, ProfileStale: stale, UpdatedAt: now}
 	if stale {
 		mapping.NextRefreshAt = now.Add(e.base)
 	}
@@ -357,10 +383,11 @@ func (e *Engine) refreshProfilesStep(ctx context.Context) bool {
 		p, err := e.remote.Profile(pctx, u.FederationID)
 		cancel()
 		if err == nil && p.DisplayName != "" {
+			avatarURL := e.signMediaURL(p.AvatarMediaID)
 			var shadow adapterv1.ShadowUser
-			shadow, err = e.site.UpsertShadowUser(ctx, adapterv1.UpsertShadowUserRequest{FederationID: u.FederationID, DisplayName: p.DisplayName, Bio: p.Bio})
+			shadow, err = e.site.UpsertShadowUser(ctx, adapterv1.UpsertShadowUserRequest{FederationID: u.FederationID, DisplayName: p.DisplayName, AvatarURL: avatarURL, Bio: p.Bio})
 			if err == nil {
-				u.LocalUserID, u.DisplayName, u.ProfileStale, u.RefreshAttempts, u.NextRefreshAt = shadow.LocalUserID, p.DisplayName, false, 0, time.Time{}
+				u.LocalUserID, u.DisplayName, u.AvatarURL, u.ProfileStale, u.RefreshAttempts, u.NextRefreshAt = shadow.LocalUserID, p.DisplayName, avatarURL, false, 0, time.Time{}
 				progressed = true
 			}
 		}

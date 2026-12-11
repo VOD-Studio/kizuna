@@ -13,17 +13,29 @@ import (
 	"github.com/VOD-Studio/kizuna/internal/store"
 )
 
-// submittable 判断某类型的事件能否在 v1 由镜像方提交：消息类、自我加入/离开、邀请，以及未知的扩展类型。
+// submittable 判断某类型的事件能否在 v1 由镜像方提交：消息类、富消息控制类、投票、已读、自我加入/离开、邀请、退出联邦与未知扩展。
+// 持有方治理命令（kick/mute/role/invite.revoke）禁止镜像方提交。
 func submittable(eventType string) bool {
 	info, known := protocol.Lookup(eventType)
 	if !known {
 		return true
 	}
 	switch eventType {
-	case adapterv1.EventRoomInvite, adapterv1.EventMemberJoin, adapterv1.EventMemberLeave:
+	case adapterv1.EventRoomInvite,
+		adapterv1.EventMemberJoin,
+		adapterv1.EventMemberLeave,
+		adapterv1.EventMessageEdit,
+		adapterv1.EventMessageRedact,
+		adapterv1.EventExtReactionSet,
+		adapterv1.EventExtPollVote,
+		adapterv1.EventReadAdvance,
+		adapterv1.EventRoomUnfederated:
 		return true
+	case adapterv1.EventExtPollCreate, adapterv1.EventExtPollClose:
+		// 投票仅由房间持有方创建与截止，镜像方只能提交投票请求。
+		return false
 	}
-	return info.Class == protocol.ClassMessage && info.Capability == adapterv1.CapabilityCoreText
+	return info.Class == protocol.ClassMessage
 }
 
 // Submit 实现持有方的 submit 端点。
@@ -42,6 +54,11 @@ func (e *Engine) Submit(ctx context.Context, origin, roomID string, ev protocol.
 	}
 	if !submittable(ev.Type) {
 		return protocol.Event{}, protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "event type %s is not supported by this server", ev.Type)
+	}
+	if kind, blocked := e.blockedKind(ctx, ev.Sender, origin); blocked {
+		e.metrics.ObserveBlocked(kind)
+		e.log.Info("rejected submit from blocked sender", "kind", kind, "sender", ev.Sender, "origin", origin, "room", roomID)
+		return protocol.Event{}, protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "sender is blocked")
 	}
 
 	now := e.now()
@@ -73,7 +90,7 @@ func (e *Engine) Submit(ctx context.Context, origin, roomID string, ev protocol.
 			if err != nil {
 				return err
 			}
-			if mutedNow(member, now) && ev.Type != adapterv1.EventMemberLeave {
+			if mutedNow(member, now) && ev.Type != adapterv1.EventMemberLeave && ev.Type != adapterv1.EventRoomUnfederated && ev.Type != adapterv1.EventReadAdvance {
 				return protocol.Errorf(http.StatusForbidden, protocol.CodeSenderMuted, false, "%s is muted", ev.Sender)
 			}
 		}
@@ -102,6 +119,31 @@ func (e *Engine) Deliver(ctx context.Context, origin string, events []protocol.E
 	now := e.now()
 	needBackfill := false
 	for _, ev := range events {
+		if ev.Room == "" {
+			if perr := protocol.ValidateEnvelope(ev, false); perr != nil {
+				resp.Rejected = append(resp.Rejected, protocol.Rejection{ID: ev.ID, Code: perr.Code, Message: perr.Message})
+				continue
+			}
+			rejection, err := e.handleRemoteUserEvent(ctx, origin, ev)
+			switch {
+			case err != nil:
+				e.log.Error("handle delivered user event failed", "event", ev.ID, "error", err)
+				return resp
+			case rejection != nil:
+				resp.Rejected = append(resp.Rejected, protocol.Rejection{ID: ev.ID, Code: rejection.Code, Message: rejection.Message})
+			default:
+				resp.Accepted = append(resp.Accepted, ev.ID)
+			}
+			continue
+		}
+		// 入站私聊邀请防绕过校验：对端必须与本站目标用户存在共同联邦房间且接收方允许私聊。
+		if invite, ok := e.localInvite(ev); ok && invite.Room.Kind == string(adapterv1.RoomKindDirect) {
+			targetLocal, _, _ := fedid.ParseUser(invite.Target)
+			if perr := e.checkIncomingDMAllowed(ctx, ev.Sender, invite.Target, targetLocal); perr != nil {
+				resp.Rejected = append(resp.Rejected, protocol.Rejection{ID: ev.ID, Code: perr.Code, Message: perr.Message})
+				continue
+			}
+		}
 		var rejection *protocol.Error
 		err := e.store.Update(ctx, func(tx store.Tx) error {
 			if perr := protocol.ValidateEnvelope(ev, true); perr != nil {
@@ -218,7 +260,13 @@ func (e *Engine) Profile(ctx context.Context, origin, user string) (protocol.Pro
 	case u.IsShadow:
 		return protocol.Profile{}, protocol.Errorf(http.StatusNotFound, protocol.CodeUserNotFound, false, "user %s is not hosted here", user)
 	}
-	return protocol.Profile{FederationID: user, DisplayName: u.DisplayName, Bio: u.Bio, UpdatedAt: e.now().Truncate(time.Second)}, nil
+	var avatarMediaID string
+	if u.AvatarMediaID != "" {
+		if qualified, qerr := e.qualifyMediaID(u.AvatarMediaID); qerr == nil {
+			avatarMediaID = qualified
+		}
+	}
+	return protocol.Profile{FederationID: user, DisplayName: u.DisplayName, AvatarMediaID: avatarMediaID, Bio: u.Bio, UpdatedAt: e.now().Truncate(time.Second)}, nil
 }
 
 // protocolError 把事务中的错误转换为协议错误；非协议错误记录日志并返回不暴露细节的内部错误。

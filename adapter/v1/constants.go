@@ -39,6 +39,7 @@ const (
 	EventRoomFederated     = "kizuna.room.federated"
 	EventRoomUnfederated   = "kizuna.room.unfederate"
 	EventRoomInvite        = "kizuna.room.invite"
+	EventRoomInviteRevoke  = "kizuna.room.invite.revoke"
 	EventMemberJoin        = "kizuna.member.join"
 	EventMemberLeave       = "kizuna.member.leave"
 	EventMemberKick        = "kizuna.member.kick"

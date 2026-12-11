@@ -24,6 +24,9 @@ type Handler interface {
 	Deliver(ctx context.Context, origin string, events []protocol.Event) protocol.DeliverResponse
 	Backfill(ctx context.Context, origin, room string, after int64, limit int) (protocol.BackfillResponse, *protocol.Error)
 	Profile(ctx context.Context, origin, user string) (protocol.Profile, *protocol.Error)
+	Media(ctx context.Context, origin, mediaID string) (contentType string, data []byte, perr *protocol.Error)
+	Ephemeral(ctx context.Context, origin string, ev protocol.EphemeralEvent) *protocol.Error
+	DMOpen(ctx context.Context, origin string, req protocol.DMOpenRequest) (protocol.DMOpenResponse, *protocol.Error)
 }
 
 // Server 挂载服务器间协议的全部端点。
@@ -47,6 +50,9 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST "+protocol.PathPrefix+"/events/deliver", s.signed(maxDeliverBody, s.handleDeliver))
 	mux.HandleFunc("GET "+protocol.PathPrefix+"/rooms/{room}/backfill", s.signed(0, s.handleBackfill))
 	mux.HandleFunc("GET "+protocol.PathPrefix+"/users/{user}/profile", s.signed(0, s.handleProfile))
+	mux.HandleFunc("GET "+protocol.PathPrefix+"/media/{media_id}", s.signed(0, s.handleMedia))
+	mux.HandleFunc("POST "+protocol.PathPrefix+"/ephemeral", s.signed(64<<10, s.handleEphemeral))
+	mux.HandleFunc("POST "+protocol.PathPrefix+"/dm/open", s.signed(64<<10, s.handleDMOpen))
 	mux.HandleFunc(protocol.PathPrefix+"/", func(w http.ResponseWriter, _ *http.Request) {
 		protocol.WriteError(w, protocol.Errorf(http.StatusNotFound, protocol.CodeInvalidRequest, false, "endpoint not supported by this server version"))
 	})
@@ -143,6 +149,48 @@ func (s *Server) handleBackfill(w http.ResponseWriter, r *http.Request, origin s
 
 func (s *Server) handleProfile(w http.ResponseWriter, r *http.Request, origin string, _ []byte) {
 	resp, perr := s.handler.Profile(r.Context(), origin, r.PathValue("user"))
+	if perr != nil {
+		protocol.WriteError(w, perr)
+		return
+	}
+	protocol.WriteJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request, origin string, _ []byte) {
+	ct, data, perr := s.handler.Media(r.Context(), origin, r.PathValue("media_id"))
+	if perr != nil {
+		protocol.WriteError(w, perr)
+		return
+	}
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data) //nolint:gosec // 媒体字节已通过 MIME 白名单与内容嗅探，并设置 X-Content-Type-Options: nosniff。
+}
+
+func (s *Server) handleEphemeral(w http.ResponseWriter, r *http.Request, origin string, body []byte) {
+	var ev protocol.EphemeralEvent
+	if err := json.Unmarshal(body, &ev); err != nil {
+		protocol.WriteError(w, protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "invalid ephemeral event: %v", err))
+		return
+	}
+	if perr := s.handler.Ephemeral(r.Context(), origin, ev); perr != nil {
+		protocol.WriteError(w, perr)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleDMOpen(w http.ResponseWriter, r *http.Request, origin string, body []byte) {
+	var req protocol.DMOpenRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		protocol.WriteError(w, protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "invalid dm open request: %v", err))
+		return
+	}
+	resp, perr := s.handler.DMOpen(r.Context(), origin, req)
 	if perr != nil {
 		protocol.WriteError(w, perr)
 		return

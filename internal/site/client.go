@@ -224,3 +224,88 @@ func (c *Client) EnableFederation(ctx context.Context, localRoomID string, req a
 	var out adapterv1.Room
 	return out, c.do(ctx, http.MethodPut, roomPath(localRoomID, "/federation"), req, &out)
 }
+
+// EditMessage 代写编辑联邦消息。
+func (c *Client) EditMessage(ctx context.Context, localRoomID, federationID string, req adapterv1.EditMessageRequest) (adapterv1.MessageRecord, error) {
+	var out adapterv1.MessageRecord
+	return out, c.do(ctx, http.MethodPatch, roomPath(localRoomID, "/messages/"+url.PathEscape(federationID)), req, &out)
+}
+
+// RedactMessage 代写撤回联邦消息。
+func (c *Client) RedactMessage(ctx context.Context, localRoomID, federationID string, req adapterv1.RedactMessageRequest) (adapterv1.MessageRecord, error) {
+	var out adapterv1.MessageRecord
+	return out, c.do(ctx, http.MethodPost, roomPath(localRoomID, "/messages/"+url.PathEscape(federationID)+"/redact"), req, &out)
+}
+
+// SetReaction 代写消息表情反应添加或移除。
+func (c *Client) SetReaction(ctx context.Context, localRoomID, federationID string, req adapterv1.SetReactionRequest) (adapterv1.ReactionRecord, error) {
+	var out adapterv1.ReactionRecord
+	return out, c.do(ctx, http.MethodPut, roomPath(localRoomID, "/messages/"+url.PathEscape(federationID)+"/reactions"), req, &out)
+}
+
+// UpdateReadReceipt 同步远端成员已读水位。
+func (c *Client) UpdateReadReceipt(ctx context.Context, localRoomID string, req adapterv1.UpdateReadReceiptRequest) (adapterv1.ReadReceipt, error) {
+	var out adapterv1.ReadReceipt
+	return out, c.do(ctx, http.MethodPut, roomPath(localRoomID, "/read-receipts"), req, &out)
+}
+
+// PushEphemeral 向站点推送瞬态通道事件（正在输入或在线状态）。
+func (c *Client) PushEphemeral(ctx context.Context, localRoomID string, req adapterv1.EphemeralEventRequest) error {
+	return c.do(ctx, http.MethodPost, roomPath(localRoomID, "/ephemeral"), req, nil, http.StatusNoContent)
+}
+
+// AnonymizeShadowUser 执行远端账号注销后的影子用户匿名化。
+func (c *Client) AnonymizeShadowUser(ctx context.Context, federationID string, req adapterv1.AnonymizeShadowUserRequest) (adapterv1.ShadowUser, error) {
+	var out adapterv1.ShadowUser
+	return out, c.do(ctx, http.MethodPost, "/shadow-users/"+url.PathEscape(federationID)+"/anonymize", req, &out)
+}
+
+// DisableFederation 退出房间联邦；不带 actorLocalUserID 时由边车代为归档，不回流发件箱。
+func (c *Client) DisableFederation(ctx context.Context, localRoomID, actorLocalUserID string) (adapterv1.Room, error) {
+	var q url.Values
+	if actorLocalUserID != "" {
+		q = url.Values{"actor_local_user_id": []string{actorLocalUserID}}
+	}
+	var out adapterv1.Room
+	return out, c.do(ctx, http.MethodDelete, roomPath(localRoomID, "/federation")+pageQuery("", 0, q), nil, &out)
+}
+
+// OpenDirectMessage 请求站点创建由本方持有的联邦私聊房间。
+func (c *Client) OpenDirectMessage(ctx context.Context, req adapterv1.OpenDirectMessageRequest) (adapterv1.Room, error) {
+	var out adapterv1.Room
+	return out, c.do(ctx, http.MethodPost, "/direct-messages", req, &out, http.StatusOK, http.StatusCreated)
+}
+
+// GetMedia 按本地媒体 ID 从站点拉取原始媒体字节流，受 maxBytes 上限约束。
+func (c *Client) GetMedia(ctx context.Context, localMediaID string, maxBytes int64) (string, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/media/"+url.PathEscape(localMediaID), nil)
+	if err != nil {
+		return "", nil, &Error{Message: err.Error()}
+	}
+	req.Header.Set(adapterv1.HeaderAuthorization, adapterv1.AuthSchemeBearer+c.secret)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return "", nil, &Error{Message: err.Error(), Retryable: true}
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		var e adapterv1.ErrorResponse
+		if json.Unmarshal(raw, &e) == nil && e.Error.Code != "" {
+			return "", nil, &Error{Status: resp.StatusCode, Code: e.Error.Code, Message: e.Error.Message, Retryable: e.Error.Retryable || resp.StatusCode >= 500}
+		}
+		return "", nil, &Error{Status: resp.StatusCode, Message: fmt.Sprintf("unexpected status %d", resp.StatusCode), Retryable: resp.StatusCode >= 500}
+	}
+	limit := maxBytes
+	if limit <= 0 {
+		limit = maxResponseBytes
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return "", nil, &Error{Status: resp.StatusCode, Message: err.Error(), Retryable: true}
+	}
+	if int64(len(data)) > limit {
+		return "", nil, &Error{Status: http.StatusRequestEntityTooLarge, Code: adapterv1.ErrorCodeInvalidRequest, Message: fmt.Sprintf("media exceeds %d bytes", limit)}
+	}
+	return resp.Header.Get("Content-Type"), data, nil
+}

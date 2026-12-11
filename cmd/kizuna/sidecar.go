@@ -21,6 +21,7 @@ import (
 	"github.com/VOD-Studio/kizuna/internal/app"
 	"github.com/VOD-Studio/kizuna/internal/config"
 	"github.com/VOD-Studio/kizuna/internal/keys"
+	"github.com/VOD-Studio/kizuna/internal/store"
 )
 
 const defaultConfigPath = "/etc/kizuna/config.yaml"
@@ -141,13 +142,21 @@ func runKeys(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// runControl 调用运行中边车的本地接口：room federate、mappings rebuild、snapshot、status。
+// runControl 调用运行中边车的本地管理接口。
 func runControl(cmd string, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	cfgPath := fs.String("config", defaultConfigPath, "配置文件路径（读取 server.local_listen 与共享密钥）")
-	room := fs.String("room", "", "room federate：要开启联邦的本地房间 ID")
-	actor := fs.String("actor", "", "room federate：发起操作的本地用户 ID")
+	room := fs.String("room", "", "room federate/unfederate：本地房间 ID")
+	actor := fs.String("actor", "", "room federate/unfederate：发起操作的本地用户 ID")
+	domain := fs.String("domain", "", "peers add/remove：对端联邦域名")
+	endpoint := fs.String("endpoint", "", "peers add：对端边车 origin URL")
+	insecure := fs.Bool("allow-insecure-http", false, "peers add：允许该对端明文 HTTP（仅联调）")
+	kind := fs.String("kind", "", "blocks add/remove：屏蔽类型（user 或 server）")
+	target := fs.String("target", "", "blocks add/remove：目标用户地址或服务器域名")
+	reason := fs.String("reason", "", "blocks add：屏蔽原因说明")
+	id := fs.Int64("id", 0, "dead-letters replay/delete：死信 ID")
+	limit := fs.Int("limit", 50, "dead-letters list：返回条数上限")
 	if err := fs.Parse(args); err != nil {
 		return usageCode(err)
 	}
@@ -160,12 +169,62 @@ func runControl(cmd string, args []string, stdout, stderr io.Writer) int {
 	var method, path string
 	var body any
 	switch cmd {
+	case "room list":
+		method, path = http.MethodGet, app.PathRooms
 	case "room federate":
 		if *room == "" || *actor == "" {
 			fmt.Fprintln(stderr, "用法: kizuna room federate --room <本地房间 ID> --actor <本地用户 ID>")
 			return 2
 		}
 		method, path, body = http.MethodPost, "/local/v1/rooms/"+url.PathEscape(*room)+"/federate", app.FederateRequest{ActorLocalUserID: *actor}
+	case "room unfederate":
+		if *room == "" || *actor == "" {
+			fmt.Fprintln(stderr, "用法: kizuna room unfederate --room <本地房间 ID> --actor <本地用户 ID>")
+			return 2
+		}
+		method, path, body = http.MethodPost, "/local/v1/rooms/"+url.PathEscape(*room)+"/unfederate", app.FederateRequest{ActorLocalUserID: *actor}
+	case "peers list":
+		method, path = http.MethodGet, app.PathPeers
+	case "peers add":
+		if *domain == "" || *endpoint == "" {
+			fmt.Fprintln(stderr, "用法: kizuna peers add --domain <域名> --endpoint <origin> [--allow-insecure-http]")
+			return 2
+		}
+		method, path, body = http.MethodPost, app.PathPeers, app.AddPeerRequest{Domain: *domain, Endpoint: *endpoint, AllowInsecureHTTP: *insecure}
+	case "peers remove":
+		if *domain == "" {
+			fmt.Fprintln(stderr, "用法: kizuna peers remove --domain <域名>")
+			return 2
+		}
+		method, path = http.MethodDelete, app.PathPeers+"/"+url.PathEscape(*domain)
+	case "blocks list":
+		method, path = http.MethodGet, app.PathBlocks
+	case "blocks add":
+		if (*kind != "user" && *kind != "server") || *target == "" {
+			fmt.Fprintln(stderr, "用法: kizuna blocks add --kind <user|server> --target <目标> [--reason <原因>]")
+			return 2
+		}
+		method, path, body = http.MethodPost, app.PathBlocks, app.BlockRequest{Kind: store.BlockKind(*kind), Target: *target, Reason: *reason}
+	case "blocks remove":
+		if (*kind != "user" && *kind != "server") || *target == "" {
+			fmt.Fprintln(stderr, "用法: kizuna blocks remove --kind <user|server> --target <目标>")
+			return 2
+		}
+		method, path = http.MethodDelete, app.PathBlocks+"/"+url.PathEscape(*kind)+"/"+url.PathEscape(*target)
+	case "dead-letters list":
+		method, path = http.MethodGet, fmt.Sprintf("%s?limit=%d", app.PathDeadLetters, *limit)
+	case "dead-letters replay":
+		if *id <= 0 {
+			fmt.Fprintln(stderr, "用法: kizuna dead-letters replay --id <死信 ID>")
+			return 2
+		}
+		method, path = http.MethodPost, fmt.Sprintf("%s/%d/replay", app.PathDeadLetters, *id)
+	case "dead-letters delete":
+		if *id <= 0 {
+			fmt.Fprintln(stderr, "用法: kizuna dead-letters delete --id <死信 ID>")
+			return 2
+		}
+		method, path = http.MethodDelete, fmt.Sprintf("%s/%d", app.PathDeadLetters, *id)
 	case "mappings rebuild":
 		method, path = http.MethodPost, app.PathRebuild
 	case "snapshot":
@@ -173,7 +232,6 @@ func runControl(cmd string, args []string, stdout, stderr io.Writer) int {
 	case "status":
 		method, path = http.MethodGet, app.PathStatus
 	}
-
 	raw, status, err := callLocal(cfg, method, path, body)
 	if err != nil {
 		fmt.Fprintf(stderr, "调用边车本地接口失败: %v\n", err)

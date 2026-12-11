@@ -31,14 +31,25 @@ type stubRemote struct{}
 func (stubRemote) Submit(context.Context, string, string, protocol.Event) (protocol.Event, error) {
 	return protocol.Event{}, protocol.Errorf(503, protocol.CodeServiceUnavailable, true, "stub")
 }
+
 func (stubRemote) Deliver(context.Context, string, []protocol.Event) (protocol.DeliverResponse, error) {
 	return protocol.DeliverResponse{}, protocol.Errorf(503, protocol.CodeServiceUnavailable, true, "stub")
 }
+
 func (stubRemote) Backfill(context.Context, string, string, int64, int) (protocol.BackfillResponse, error) {
 	return protocol.BackfillResponse{}, protocol.Errorf(503, protocol.CodeServiceUnavailable, true, "stub")
 }
+
 func (stubRemote) Profile(context.Context, string) (protocol.Profile, error) {
 	return protocol.Profile{}, protocol.Errorf(503, protocol.CodeServiceUnavailable, true, "stub")
+}
+
+func (stubRemote) SendEphemeral(context.Context, string, protocol.EphemeralEvent) error {
+	return protocol.Errorf(503, protocol.CodeServiceUnavailable, true, "stub")
+}
+
+func (stubRemote) DMOpen(context.Context, string, protocol.DMOpenRequest) (protocol.DMOpenResponse, error) {
+	return protocol.DMOpenResponse{}, protocol.Errorf(503, protocol.CodeServiceUnavailable, true, "stub")
 }
 
 type fixture struct {

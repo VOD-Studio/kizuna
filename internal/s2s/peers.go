@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/VOD-Studio/kizuna/internal/config"
@@ -18,46 +20,113 @@ type Peer struct {
 	Insecure bool
 }
 
-// Peers 是不可变的对端白名单。
+// Peers 是并发安全的对端白名单与服务器屏蔽表。
 type Peers struct {
+	mu       sync.RWMutex
 	byDomain map[string]Peer
+	blocked  map[string]bool
 }
 
 // NewPeers 由配置构建对端白名单。
 func NewPeers(cfgs []config.Peer) (*Peers, error) {
-	p := &Peers{byDomain: make(map[string]Peer, len(cfgs))}
+	p := &Peers{
+		byDomain: make(map[string]Peer, len(cfgs)),
+		blocked:  make(map[string]bool),
+	}
 	for _, c := range cfgs {
-		u, err := url.Parse(c.Endpoint)
-		if err != nil {
+		if err := p.Add(c); err != nil {
 			return nil, err
 		}
-		if u.Scheme == "http" && !c.AllowInsecureHTTP {
-			return nil, errors.New("peer " + c.Domain + " uses http without allow_insecure_http")
-		}
-		p.byDomain[c.Domain] = Peer{Domain: c.Domain, Endpoint: u, Insecure: c.AllowInsecureHTTP}
 	}
 	return p, nil
 }
 
+// Add 校验并添加或更新一个白名单对端。
+func (p *Peers) Add(c config.Peer) error {
+	u, err := url.Parse(strings.TrimRight(c.Endpoint, "/"))
+	if err != nil {
+		return err
+	}
+	if u.Scheme == "http" && !c.AllowInsecureHTTP {
+		return errors.New("peer " + c.Domain + " uses http without allow_insecure_http")
+	}
+	if u.Scheme != "http" && u.Scheme != "https" || u.Host == "" {
+		return errors.New("peer " + c.Domain + " endpoint must be a valid http(s) origin")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.byDomain[c.Domain] = Peer{Domain: c.Domain, Endpoint: u, Insecure: c.AllowInsecureHTTP}
+	return nil
+}
+
+// Remove 从白名单中移除一个对端域名。
+func (p *Peers) Remove(domain string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	_, existed := p.byDomain[domain]
+	delete(p.byDomain, domain)
+	return existed
+}
+
+// SetBlocked 标记或解除整台服务器的屏蔽状态。
+func (p *Peers) SetBlocked(domain string, blocked bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if blocked {
+		p.blocked[domain] = true
+	} else {
+		delete(p.blocked, domain)
+	}
+}
+
+// IsBlocked 判断服务器域名当前是否处于屏蔽状态。
+func (p *Peers) IsBlocked(domain string) bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.blocked[domain]
+}
+
 // Get 返回白名单中的对端。
 func (p *Peers) Get(domain string) (Peer, bool) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
 	peer, ok := p.byDomain[domain]
 	return peer, ok
 }
 
 // Allowed 判断 domain 是否在白名单中。
 func (p *Peers) Allowed(domain string) bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
 	_, ok := p.byDomain[domain]
 	return ok
 }
 
 // Domains 按字典序返回全部对端域名。
 func (p *Peers) Domains() []string {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
 	out := make([]string, 0, len(p.byDomain))
 	for d := range p.byDomain {
 		out = append(out, d)
 	}
 	sort.Strings(out)
+	return out
+}
+
+// List 按字典序返回全部白名单对端快照。
+func (p *Peers) List() []Peer {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	domains := make([]string, 0, len(p.byDomain))
+	for d := range p.byDomain {
+		domains = append(domains, d)
+	}
+	sort.Strings(domains)
+	out := make([]Peer, 0, len(domains))
+	for _, d := range domains {
+		out = append(out, p.byDomain[d])
+	}
 	return out
 }
 

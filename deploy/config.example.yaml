@@ -37,3 +37,21 @@ peers:
 log:
   level: info
   format: json
+
+# 媒体代理配置：拉取并缓存远端图片/贴纸/头像，经签名 URL 提供给站点，禁止用作开放代理。
+media:
+  # 单文件字节上限（默认 10 MiB）。
+  max_file_bytes: 10485760
+  # 内存 LRU 缓存总字节上限（默认 128 MiB）。
+  max_cache_bytes: 134217728
+  # 允许代理的 MIME 白名单。
+  allowed_mime:
+    - image/jpeg
+    - image/png
+    - image/gif
+    - image/webp
+    - image/avif
+  # 签发给站点访问本地代理媒体的基址；留空默认使用 http://<local_listen>。
+  # proxy_base_url: http://kizuna:8449
+  # 签名媒体访问链接的有效期（默认 24h）。
+  url_ttl: 24h

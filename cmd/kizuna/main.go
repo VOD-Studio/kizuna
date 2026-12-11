@@ -35,12 +35,36 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runKeys(args[1:], stdout, stderr)
 	case "status", "snapshot":
 		return runControl(args[0], args[1:], stdout, stderr)
-	case "room", "mappings":
-		if len(args) < 2 || (args[0] == "room" && args[1] != "federate") || (args[0] == "mappings" && args[1] != "rebuild") {
+	case "room":
+		if len(args) < 2 || (args[1] != "federate" && args[1] != "unfederate" && args[1] != "list") {
 			printUsage(stderr)
 			return 2
 		}
-		return runControl(args[0]+" "+args[1], args[2:], stdout, stderr)
+		return runControl("room "+args[1], args[2:], stdout, stderr)
+	case "mappings":
+		if len(args) < 2 || args[1] != "rebuild" {
+			printUsage(stderr)
+			return 2
+		}
+		return runControl("mappings rebuild", args[2:], stdout, stderr)
+	case "peers":
+		if len(args) < 2 || (args[1] != "list" && args[1] != "add" && args[1] != "remove") {
+			printUsage(stderr)
+			return 2
+		}
+		return runControl("peers "+args[1], args[2:], stdout, stderr)
+	case "blocks":
+		if len(args) < 2 || (args[1] != "list" && args[1] != "add" && args[1] != "remove") {
+			printUsage(stderr)
+			return 2
+		}
+		return runControl("blocks "+args[1], args[2:], stdout, stderr)
+	case "dead-letters":
+		if len(args) < 2 || (args[1] != "list" && args[1] != "replay" && args[1] != "delete") {
+			printUsage(stderr)
+			return 2
+		}
+		return runControl("dead-letters "+args[1], args[2:], stdout, stderr)
 	case "-h", "--help", "help":
 		printUsage(stdout)
 		return 0
@@ -56,7 +80,10 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "子命令:")
 	fmt.Fprintln(w, "  serve               运行边车（--config 配置文件）")
 	fmt.Fprintln(w, "  keys                管理签名密钥：init、prepare、activate、retire、list")
-	fmt.Fprintln(w, "  room federate       为本地房间开启联邦（--room、--actor）")
+	fmt.Fprintln(w, "  room                房间联邦管理：list、federate、unfederate")
+	fmt.Fprintln(w, "  peers               对端白名单管理：list、add、remove")
+	fmt.Fprintln(w, "  blocks              屏蔽列表管理：list、add、remove")
+	fmt.Fprintln(w, "  dead-letters        死信管理：list、replay、delete")
 	fmt.Fprintln(w, "  mappings rebuild    从站点重建 ID 映射")
 	fmt.Fprintln(w, "  snapshot            立即生成数据库快照")
 	fmt.Fprintln(w, "  status              查看运行状态与最近的死信")

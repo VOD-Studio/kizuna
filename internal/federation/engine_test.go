@@ -37,8 +37,10 @@ func (f *fixture) joinRemoteRoom(t *testing.T) (string, string) {
 	room := fedid.NewRoomID(peerB, f.now)
 	invite := protocol.Event{
 		ID: fedid.NewEventID(peerB, f.now), Type: adapterv1.EventRoomInvite, Room: room, Sender: "owner@" + peerB, OriginTS: 1, Seq: 1,
-		Content: mustJSON(protocol.InviteContent{Target: "local-user-1@" + self, Role: "member", Room: protocol.RoomInfo{Name: "Remote", Kind: "group"},
-			Members: []protocol.MemberEntry{{User: "owner@" + peerB, Role: "owner"}, {User: "local-user-1@" + self, Role: "member"}}}),
+		Content: mustJSON(protocol.InviteContent{
+			Target: "local-user-1@" + self, Role: "member", Room: protocol.RoomInfo{Name: "Remote", Kind: "group"},
+			Members: []protocol.MemberEntry{{User: "owner@" + peerB, Role: "owner"}, {User: "local-user-1@" + self, Role: "member"}},
+		}),
 		FallbackText: "invite",
 	}
 	if resp := f.e.Deliver(ctx, peerB, []protocol.Event{invite}); len(resp.Accepted) != 1 {
@@ -104,6 +106,10 @@ func TestApplyDowngradesAndDeadLetters(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
 	room, local := f.joinRemoteRoom(t)
+	// 模拟本站仅声明 core.text，未启用 ext.sticker。
+	f.e.capsMu.Lock()
+	f.e.siteCaps = []string{adapterv1.CapabilityCoreText}
+	f.e.capsMu.Unlock()
 
 	// 2：本站未启用 ext.sticker → 以回退文本降级为文字消息。
 	// 3：未知扩展类型 → 原样写入，由站点按回退文本处理。
@@ -179,7 +185,7 @@ func TestOutboxDeadLettersDoNotBlockLaterEvents(t *testing.T) {
 		codes[d.EventID] = d.Code
 	}
 	want := map[string]string{
-		"ev-edit":        string(adapterv1.ErrorCodeCapabilityUnsupported),
+		"ev-edit":        string(adapterv1.ErrorCodeInvalidRequest),
 		"ev-unfederated": string(adapterv1.ErrorCodeNotFound),
 		"ev-bad-user":    string(adapterv1.ErrorCodeInvalidRequest),
 		"ev-kick":        string(adapterv1.ErrorCodeCapabilityUnsupported),

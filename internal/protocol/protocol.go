@@ -205,6 +205,54 @@ type Profile struct {
 	UpdatedAt     time.Time `json:"updated_at"`
 }
 
+// EphemeralEvent 是瞬态通道（POST /_kizuna/v1/ephemeral）的事件体，不分配 seq、不重试也不补发。
+type EphemeralEvent struct {
+	// Type 是瞬态事件类型（kizuna.ephemeral.typing 或 kizuna.ephemeral.presence）；必填，由发送方生成。
+	Type string `json:"type"`
+	// Room 是目标联邦房间 ID；typing 必填，presence 为空串 ""。
+	Room string `json:"room"`
+	// Sender 是触发用户的联邦地址（<name>@<origin_domain>）；必填，须属于请求方域名。
+	Sender string `json:"sender"`
+	// OriginTS 是事件产生时的 UTC 毫秒时间戳；必填（> 0），由发送方生成。
+	OriginTS int64 `json:"origin_ts"`
+	// Content 是对应瞬态类型的 JSON 对象；必填，由发送方生成。
+	Content json.RawMessage `json:"content"`
+}
+
+// TypingContent 是 kizuna.ephemeral.typing 的强类型内容。
+type TypingContent struct {
+	// Typing 表示用户当前是否正在输入；必填，由发送方生成。
+	Typing bool `json:"typing"`
+	// TTLMS 是建议有效期（单位：毫秒，> 0）；可选，由发送方生成。
+	TTLMS int64 `json:"ttl_ms,omitempty"`
+}
+
+// PresenceContent 是 kizuna.ephemeral.presence 的强类型内容（绝不包含离线时间字段）。
+type PresenceContent struct {
+	// Online 表示用户当前是否在线；必填，由发送方生成。
+	Online bool `json:"online"`
+	// TTLMS 是状态建议有效期（单位：毫秒，> 0）；可选，由发送方生成。
+	TTLMS int64 `json:"ttl_ms,omitempty"`
+}
+
+// DMOpenRequest 是跨站私聊前置鉴权端点（POST /_kizuna/v1/dm/open）的请求体。
+type DMOpenRequest struct {
+	// Room 是发起方分配的私聊联邦房间 ID（<ulid>@<origin_domain>）；必填，由发起方生成。
+	Room string `json:"room"`
+	// Initiator 是发起私聊的用户联邦地址；必填，须属于请求方域名。
+	Initiator string `json:"initiator"`
+	// Target 是接收私聊的用户联邦地址；必填，须属于接收方服务器域名。
+	Target string `json:"target"`
+	// TxnID 是发起方的事务幂等键；必填，由发起方生成。
+	TxnID string `json:"txn_id"`
+}
+
+// DMOpenResponse 是跨站私聊前置鉴权端点的响应体。
+type DMOpenResponse struct {
+	// Allowed 表示接收方是否允许建立该跨站私聊；必填，由接收方返回。
+	Allowed bool `json:"allowed"`
+}
+
 // Class 是事件类型的处理类别。
 type Class int
 
@@ -229,27 +277,28 @@ type TypeInfo struct {
 }
 
 var knownTypes = map[string]TypeInfo{
-	adapterv1.EventMessageText:     {adapterv1.CapabilityCoreText, ClassMessage},
-	adapterv1.EventMessageMedia:    {adapterv1.CapabilityCoreMedia, ClassMessage},
-	adapterv1.EventMessageEdit:     {adapterv1.CapabilityCoreEdit, ClassControl},
-	adapterv1.EventMessageRedact:   {adapterv1.CapabilityCoreRedact, ClassControl},
-	adapterv1.EventRoomInvite:      {adapterv1.CapabilityCoreText, ClassMembership},
-	adapterv1.EventMemberJoin:      {adapterv1.CapabilityCoreText, ClassMembership},
-	adapterv1.EventMemberLeave:     {adapterv1.CapabilityCoreText, ClassMembership},
-	adapterv1.EventMemberKick:      {adapterv1.CapabilityCoreGovernance, ClassMembership},
-	adapterv1.EventMemberMute:      {adapterv1.CapabilityCoreGovernance, ClassMembership},
-	adapterv1.EventMemberRole:      {adapterv1.CapabilityCoreGovernance, ClassMembership},
-	adapterv1.EventRoomUnfederated: {adapterv1.CapabilityCoreGovernance, ClassControl},
-	adapterv1.EventDMOpen:          {adapterv1.CapabilityCoreDM, ClassControl},
-	adapterv1.EventReadAdvance:     {adapterv1.CapabilityCoreRead, ClassControl},
-	adapterv1.EventUserProfile:     {adapterv1.CapabilityCoreText, ClassUser},
-	adapterv1.EventUserDeleted:     {adapterv1.CapabilityCoreGovernance, ClassUser},
-	adapterv1.EventExtReactionSet:  {adapterv1.CapabilityExtReaction, ClassControl},
-	adapterv1.EventExtSticker:      {adapterv1.CapabilityExtSticker, ClassMessage},
-	adapterv1.EventExtPat:          {adapterv1.CapabilityExtPat, ClassMessage},
-	adapterv1.EventExtPollCreate:   {adapterv1.CapabilityExtPoll, ClassMessage},
-	adapterv1.EventExtPollVote:     {adapterv1.CapabilityExtPoll, ClassControl},
-	adapterv1.EventExtPollClose:    {adapterv1.CapabilityExtPoll, ClassControl},
+	adapterv1.EventMessageText:      {adapterv1.CapabilityCoreText, ClassMessage},
+	adapterv1.EventMessageMedia:     {adapterv1.CapabilityCoreMedia, ClassMessage},
+	adapterv1.EventMessageEdit:      {adapterv1.CapabilityCoreEdit, ClassControl},
+	adapterv1.EventMessageRedact:    {adapterv1.CapabilityCoreRedact, ClassControl},
+	adapterv1.EventRoomInvite:       {adapterv1.CapabilityCoreText, ClassMembership},
+	adapterv1.EventRoomInviteRevoke: {adapterv1.CapabilityCoreGovernance, ClassMembership},
+	adapterv1.EventMemberJoin:       {adapterv1.CapabilityCoreText, ClassMembership},
+	adapterv1.EventMemberLeave:      {adapterv1.CapabilityCoreText, ClassMembership},
+	adapterv1.EventMemberKick:       {adapterv1.CapabilityCoreGovernance, ClassMembership},
+	adapterv1.EventMemberMute:       {adapterv1.CapabilityCoreGovernance, ClassMembership},
+	adapterv1.EventMemberRole:       {adapterv1.CapabilityCoreGovernance, ClassMembership},
+	adapterv1.EventRoomUnfederated:  {adapterv1.CapabilityCoreGovernance, ClassControl},
+	adapterv1.EventDMOpen:           {adapterv1.CapabilityCoreDM, ClassControl},
+	adapterv1.EventReadAdvance:      {adapterv1.CapabilityCoreRead, ClassControl},
+	adapterv1.EventUserProfile:      {adapterv1.CapabilityCoreText, ClassUser},
+	adapterv1.EventUserDeleted:      {adapterv1.CapabilityCoreGovernance, ClassUser},
+	adapterv1.EventExtReactionSet:   {adapterv1.CapabilityExtReaction, ClassControl},
+	adapterv1.EventExtSticker:       {adapterv1.CapabilityExtSticker, ClassMessage},
+	adapterv1.EventExtPat:           {adapterv1.CapabilityExtPat, ClassMessage},
+	adapterv1.EventExtPollCreate:    {adapterv1.CapabilityExtPoll, ClassMessage},
+	adapterv1.EventExtPollVote:      {adapterv1.CapabilityExtPoll, ClassControl},
+	adapterv1.EventExtPollClose:     {adapterv1.CapabilityExtPoll, ClassControl},
 }
 
 // Lookup 返回已知事件类型的信息；未知类型（含自定义扩展）返回 false。
@@ -258,5 +307,19 @@ func Lookup(eventType string) (TypeInfo, bool) {
 	return info, ok
 }
 
-// Implemented 是本版本边车已实现的能力；对外声明的能力是它与站点能力的交集。
-var Implemented = []string{adapterv1.CapabilityCoreText}
+// Implemented 是本版本边车已实现的全部标准能力；对外声明的能力是它与站点能力的交集。
+var Implemented = []string{
+	adapterv1.CapabilityCoreText,
+	adapterv1.CapabilityCoreMedia,
+	adapterv1.CapabilityCoreReply,
+	adapterv1.CapabilityCoreEdit,
+	adapterv1.CapabilityCoreRedact,
+	adapterv1.CapabilityCoreRead,
+	adapterv1.CapabilityCoreEphemeral,
+	adapterv1.CapabilityCoreDM,
+	adapterv1.CapabilityCoreGovernance,
+	adapterv1.CapabilityExtReaction,
+	adapterv1.CapabilityExtSticker,
+	adapterv1.CapabilityExtPat,
+	adapterv1.CapabilityExtPoll,
+}

@@ -10,11 +10,14 @@
 - [ADR-0005：边车存储与可重建映射](adr/0005-sidecar-storage-and-rebuildable-mappings.md)
 - [ADR-0006：明文 HTTP 的例外开关](adr/0006-insecure-http-escape-hatch.md)
 - [ADR-0007：v1 成员关系、邀请与历史可见性](adr/0007-membership-invites-and-history-visibility.md)
+- [ADR-0008：富消息媒体代理、跨站私聊前置鉴权与治理语义](adr/0008-rich-media-dm-and-governance.md)
 
 ## 协议与契约
 
 - [服务器间协议 v1 参考文档](protocol/v1.md)：发现端点、签名格式、事件信封、业务端点与错误码
 - [适配接口 OpenAPI 3.1 规范](../api/adapter/v1/openapi.yaml)：边车与站点后端之间的内网 HTTP 契约
+- [面向 AI 的接入单页手册（llms.txt）](../llms.txt)：压缩版契约、7 条硬不变量与一致性测试闭环命令
+- [站点接入 Agent Skill](../skills/kizuna-adapter-integration/SKILL.md)：供外部站点仓库的 AI Coding Agent 按步实现适配器并验收
 
 ## 运维与协作
 

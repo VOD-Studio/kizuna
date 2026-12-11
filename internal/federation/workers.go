@@ -13,6 +13,10 @@ import (
 
 // deliverStep 由持有方向 peer 投递各房间未确认的事件；每个房间按序号推进，失败时该房间进入退避。
 func (e *Engine) deliverStep(ctx context.Context, peer string) bool {
+	if e.isBlocked(ctx, store.BlockKindServer, peer) {
+		return false
+	}
+	progressed := e.userDeliverStep(ctx, peer)
 	var due []store.Delivery
 	if err := e.store.View(ctx, func(tx store.Tx) error {
 		var err error
@@ -20,9 +24,8 @@ func (e *Engine) deliverStep(ctx context.Context, peer string) bool {
 		return err
 	}); err != nil {
 		e.log.Error("list due deliveries", "peer", peer, "error", err)
-		return false
+		return progressed
 	}
-	progressed := false
 	for _, d := range due {
 		if e.deliverRoom(ctx, peer, d) {
 			progressed = true
@@ -50,7 +53,9 @@ func (e *Engine) deliverRoom(ctx context.Context, peer string, d store.Delivery)
 		events = append(events, ev)
 	}
 
+	started := time.Now()
 	resp, err := e.remote.Deliver(ctx, peer, events)
+	e.metrics.ObserveDelivery(time.Since(started), err == nil)
 	now := e.now()
 	if err != nil {
 		pe := s2s.AsError(err)
@@ -121,6 +126,9 @@ func (e *Engine) updateRoomServer(ctx context.Context, roomID, peer string, muta
 
 // submitStep 由镜像方把本地事件按入队顺序提交给持有方 owner；队首失败时整队退避，保证顺序。
 func (e *Engine) submitStep(ctx context.Context, owner string) bool {
+	if e.isBlocked(ctx, store.BlockKindServer, owner) {
+		return false
+	}
 	var item store.SubmitItem
 	err := e.store.View(ctx, func(tx store.Tx) error {
 		var err error
@@ -141,6 +149,7 @@ func (e *Engine) submitStep(ctx context.Context, owner string) bool {
 	}
 
 	sequenced, err := e.remote.Submit(ctx, owner, item.RoomID, ev)
+	e.metrics.ObserveSubmit(err == nil)
 	now := e.now()
 	if err != nil {
 		pe := s2s.AsError(err)
@@ -201,6 +210,9 @@ func (e *Engine) submitStep(ctx context.Context, owner string) bool {
 
 // backfillStep 由镜像方向持有方 owner 拉取缺口与停机期间漏收的事件。
 func (e *Engine) backfillStep(ctx context.Context, owner string) bool {
+	if e.isBlocked(ctx, store.BlockKindServer, owner) {
+		return false
+	}
 	var rooms []store.Room
 	if err := e.store.View(ctx, func(tx store.Tx) error {
 		var err error

@@ -257,6 +257,57 @@ func (c *Client) InviteRemoteUser(ctx context.Context, roomID string, req adapte
 	return doJSON[adapterv1.InvitationRecord](ctx, c, http.MethodPost, path, req, http.StatusOK, http.StatusCreated)
 }
 
+// SetReaction 代写消息表情反应添加或移除。
+func (c *Client) SetReaction(ctx context.Context, roomID, federationID string, req adapterv1.SetReactionRequest) (adapterv1.ReactionRecord, RawResponse, error) {
+	path := "/rooms/" + url.PathEscape(roomID) + "/messages/" + url.PathEscape(federationID) + "/reactions"
+	return doJSON[adapterv1.ReactionRecord](ctx, c, http.MethodPut, path, req, http.StatusOK)
+}
+
+// UpdateReadReceipt 同步远端成员已读水位。
+func (c *Client) UpdateReadReceipt(ctx context.Context, roomID string, req adapterv1.UpdateReadReceiptRequest) (adapterv1.ReadReceipt, RawResponse, error) {
+	path := "/rooms/" + url.PathEscape(roomID) + "/read-receipts"
+	return doJSON[adapterv1.ReadReceipt](ctx, c, http.MethodPut, path, req, http.StatusOK)
+}
+
+// PushEphemeral 向站点推送瞬态事件（正在输入或在线状态）。
+func (c *Client) PushEphemeral(ctx context.Context, roomID string, req adapterv1.EphemeralEventRequest) (RawResponse, error) {
+	path := "/rooms/" + url.PathEscape(roomID) + "/ephemeral"
+	resp, err := c.Do(ctx, http.MethodPost, path, req)
+	if err != nil {
+		return resp, err
+	}
+	if resp.StatusCode != http.StatusNoContent {
+		return resp, fmt.Errorf("POST %s status = %d, body = %s", path, resp.StatusCode, string(resp.Body))
+	}
+	return resp, nil
+}
+
+// AnonymizeShadowUser 执行远端账号注销后的影子用户匿名化。
+func (c *Client) AnonymizeShadowUser(ctx context.Context, federationID string, req adapterv1.AnonymizeShadowUserRequest) (adapterv1.ShadowUser, RawResponse, error) {
+	path := "/shadow-users/" + url.PathEscape(federationID) + "/anonymize"
+	return doJSON[adapterv1.ShadowUser](ctx, c, http.MethodPost, path, req, http.StatusOK)
+}
+
+// DisableRoomFederation 退出房间联邦；镜像房间须转为只读归档。
+func (c *Client) DisableRoomFederation(ctx context.Context, roomID, actorLocalUserID string) (adapterv1.Room, RawResponse, error) {
+	q := url.Values{}
+	if actorLocalUserID != "" {
+		q.Set("actor_local_user_id", actorLocalUserID)
+	}
+	path := appendQuery("/rooms/"+url.PathEscape(roomID)+"/federation", q)
+	return doJSON[adapterv1.Room](ctx, c, http.MethodDelete, path, nil, http.StatusOK)
+}
+
+// OpenDirectMessage 发起跨站私聊（按 txn_id 幂等，允许返回 200 或 201）。
+func (c *Client) OpenDirectMessage(ctx context.Context, req adapterv1.OpenDirectMessageRequest) (adapterv1.Room, RawResponse, error) {
+	return doJSON[adapterv1.Room](ctx, c, http.MethodPost, "/direct-messages", req, http.StatusOK, http.StatusCreated)
+}
+
+// GetMedia 按本地媒体 ID 拉取原始媒体响应（用于验证媒体端点的鉴权与 404 语义）。
+func (c *Client) GetMedia(ctx context.Context, mediaID string) (RawResponse, error) {
+	return c.Do(ctx, http.MethodGet, "/media/"+url.PathEscape(mediaID), nil)
+}
+
 func paginatePath(base, after string, limit int) string {
 	q := url.Values{}
 	if after != "" {

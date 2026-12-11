@@ -88,11 +88,17 @@ type Verifier struct {
 	keys         KeySource
 	store        store.Store
 	now          func() time.Time
+	onBlocked    func(domain string)
 }
 
 // NewVerifier 创建验签器；publicOrigin 是本服务器对外 origin，用于还原 @target-uri。
 func NewVerifier(publicOrigin *url.URL, peers *Peers, kc *KeyCache, st store.Store, now func() time.Time) *Verifier {
 	return &Verifier{publicOrigin: publicOrigin, peers: peers, keys: keyCacheSource{kc}, store: st, now: now}
+}
+
+// SetBlockedHook 注册收到已屏蔽服务器请求时的回调（用于审计日志与 Prometheus 指标）。
+func (v *Verifier) SetBlockedHook(fn func(domain string)) {
+	v.onBlocked = fn
 }
 
 // Verify 校验请求并返回已认证的来源服务器域名。
@@ -115,6 +121,12 @@ func (v *Verifier) Verify(r *http.Request, body []byte) (string, *protocol.Error
 	// 先白名单后验签：白名单外的域名不会触发任何对外公钥抓取。
 	if !v.peers.Allowed(domain) {
 		return "", protocol.Errorf(http.StatusForbidden, protocol.CodePeerNotAllowed, false, "server %s is not allowed", domain)
+	}
+	if v.peers.IsBlocked(domain) {
+		if v.onBlocked != nil {
+			v.onBlocked(domain)
+		}
+		return "", protocol.Errorf(http.StatusForbidden, protocol.CodePeerNotAllowed, false, "server %s is blocked", domain)
 	}
 
 	alg, _ := sig.String("alg")
