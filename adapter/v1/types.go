@@ -85,6 +85,8 @@ type UpsertShadowUserRequest struct {
 	DisplayName string `json:"display_name"`
 	// AvatarURL 是经边车代理后的头像 URL；可选，由边车提供。
 	AvatarURL string `json:"avatar_url,omitempty"`
+	// AvatarMediaID 是远端头像的联邦媒体 ID（<id>@<origin_domain>），供站点通过内网 Bearer 鉴权持久代理拉取；可选，由边车提供。
+	AvatarMediaID string `json:"avatar_media_id,omitempty"`
 	// Bio 是用户简介；可选，由边车提供。
 	Bio string `json:"bio,omitempty"`
 }
@@ -99,6 +101,8 @@ type ShadowUser struct {
 	DisplayName string `json:"display_name"`
 	// AvatarURL 是当前头像 URL；可选，匿名化后必须置空。
 	AvatarURL string `json:"avatar_url,omitempty"`
+	// AvatarMediaID 是当前头像的联邦媒体 ID；可选，匿名化后必须置空。
+	AvatarMediaID string `json:"avatar_media_id,omitempty"`
 	// Bio 是当前简介；可选，由站点返回。
 	Bio string `json:"bio,omitempty"`
 	// CanLogin 表示是否允许登录；必填，影子用户必须恒为 false。
@@ -265,18 +269,36 @@ type RedactMessageRequest struct {
 	Reason string `json:"reason,omitempty"`
 }
 
+// ReactionMedia 描述自定义图片表情反应关联的媒体附件元数据，复用边车媒体代理。
+type ReactionMedia struct {
+	// MediaID 是媒体标识（本地站点媒体 ID 或 <id>@<origin_domain> 联邦媒体 ID）；必填，由发送方提供。
+	MediaID string `json:"media_id"`
+	// URL 是经接收方边车签名的本地媒体代理访问地址；可选，出站时清除，入站时由接收方边车填充。
+	URL string `json:"url,omitempty"`
+	// MimeType 是表情图片 MIME 类型（如 image/webp、image/png）；必填，由发送方提供。
+	MimeType string `json:"mime_type"`
+	// Width 是表情图片像素宽度；可选，由发送方提供。
+	Width int64 `json:"width,omitempty"`
+	// Height 是表情图片像素高度；可选，由发送方提供。
+	Height int64 `json:"height,omitempty"`
+	// Alt 是表情图片的替代文本说明；可选，由发送方提供。
+	Alt string `json:"alt,omitempty"`
+}
+
 // SetReactionRequest 是代写消息表情反应添加或移除的请求体。
 type SetReactionRequest struct {
 	// EventFederationID 是本次反应事件的联邦 ID（幂等键）；必填，由边车提供。
 	EventFederationID string `json:"event_federation_id"`
 	// SenderFederationID 是操作用户的联邦地址；必填，由边车提供。
 	SenderFederationID string `json:"sender_federation_id"`
-	// Emoji 是表情符号或规范短码；必填，由边车提供。
+	// Emoji 是表情符号或规范短码（聚合与移除的规范键）；必填，由边车提供。
 	Emoji string `json:"emoji"`
 	// Action 指定添加（add）或移除（remove）；必填，由边车提供。
 	Action ReactionAction `json:"action"`
 	// Seq 是持有方分配的房间序号（>= 1）；必填，由边车提供。
 	Seq int64 `json:"seq"`
+	// Media 是自定义图片表情的可选媒体元数据（由接收方边车填充签名代理 URL）；可选，普通 Unicode 表情或 remove 可省略。
+	Media *ReactionMedia `json:"media,omitempty"`
 }
 
 // ReactionRecord 表示消息表情反应执行后的当前状态。
@@ -289,6 +311,8 @@ type ReactionRecord struct {
 	Emoji string `json:"emoji"`
 	// Active 表示执行后该反应是否处于激活状态；必填，由站点返回。
 	Active bool `json:"active"`
+	// Media 是自定义图片表情关联的媒体元数据；可选，普通表情或未持久化图片元数据时省略。
+	Media *ReactionMedia `json:"media,omitempty"`
 }
 
 // MemberChangeRequest 是代写成员加入、离开、踢出、禁言或角色变更的请求体。
@@ -593,10 +617,12 @@ type MessageRedactPayload struct {
 type ReactionSetPayload struct {
 	// TargetFederationID 是目标消息的联邦 ID；必填，由发送方提供。
 	TargetFederationID string `json:"target"`
-	// Emoji 是表情符号或规范短码；必填，由发送方提供。
+	// Emoji 是表情符号或规范短码（聚合与移除的规范键）；必填，由发送方提供。
 	Emoji string `json:"emoji"`
 	// Action 指定添加（add）或移除（remove）；必填，由发送方提供。
 	Action ReactionAction `json:"action"`
+	// Media 是自定义图片表情的可选媒体元数据；可选，普通 Unicode 表情或 remove 时可省略。
+	Media *ReactionMedia `json:"media,omitempty"`
 }
 
 // PatContent 是 kizuna.ext.pat 的负载（拍一拍系统提示类事件）。

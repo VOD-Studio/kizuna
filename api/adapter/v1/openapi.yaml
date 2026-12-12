@@ -766,12 +766,25 @@ paths:
       operationId: getLocalMedia
       tags: [queries]
       summary: 按本地媒体 ID 拉取原始媒体字节流（供边车媒体代理对外提供）
-      description: 仅限内网共享密钥鉴权。边车在收到对端签名拉取本机托管的图片、贴纸或头像时，通过此端点获取字节流与 `Content-Type`，再经媒体校验对外提供。
+      description: 仅限内网共享密钥鉴权。边车在收到对端签名拉取本机托管的图片、贴纸、视频、自定义表情或头像时，通过此端点获取字节流与 `Content-Type`，再经媒体校验对外提供。支持可选 HTTP `Range` 请求头返回 `206 Partial Content` 与 `HEAD` 探测；不支持 `Range` 时直接返回 `200 OK`，由边车自动落盘后切片响应。
       parameters:
         - $ref: "#/components/parameters/MediaID"
+        - name: Range
+          in: header
+          required: false
+          description: 可选字节范围请求头（如 `bytes=0-1048575`），用于视频等大媒体流式分片拉取。
+          schema:
+            type: string
       responses:
         "200":
-          description: 原始媒体字节流（响应头须携带准确的 `Content-Type`）
+          description: 完整媒体字节流（响应头须携带准确的 `Content-Type`）
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "206":
+          description: 分片媒体字节流（响应头须携带 `Content-Type` 与 `Content-Range`）
           content:
             application/octet-stream:
               schema:
@@ -781,6 +794,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+        "416":
+          description: "请求的字节范围超出媒体长度（响应头携带 `Content-Range: bytes */<total>`）"
 
 webhooks:
   outboxEventPush:
@@ -1091,6 +1106,9 @@ components:
         avatar_url:
           type: string
           description: 经边车代理后的头像 URL。
+        avatar_media_id:
+          type: string
+          description: 远端头像的联邦媒体 ID（`<id>@<origin_domain>`），供站点经内网 Bearer 鉴权持久拉取。
         bio:
           type: string
           description: 用户简介。
@@ -1118,6 +1136,9 @@ components:
         avatar_url:
           type: string
           description: 当前头像 URL；匿名化后必须为空。
+        avatar_media_id:
+          type: string
+          description: 当前头像的联邦媒体 ID；匿名化后必须为空。
         bio:
           type: string
           description: 当前简介。
@@ -1407,6 +1428,32 @@ components:
           type: string
           description: 可选撤回说明。
 
+    ReactionMedia:
+      type: object
+      description: 自定义图片表情反应关联的媒体附件元数据。
+      required: [media_id, mime_type]
+      properties:
+        media_id:
+          type: string
+          description: 媒体标识（本地媒体 ID 或 `<id>@<origin_domain>`）。
+        url:
+          type: string
+          description: 经接收方边车签名的本地媒体代理访问地址（出站清除，入站填充）。
+        mime_type:
+          type: string
+          description: 表情图片 MIME 类型（如 `image/webp`、`image/png`）。
+        width:
+          type: integer
+          format: int64
+          description: 表情图片像素宽度。
+        height:
+          type: integer
+          format: int64
+          description: 表情图片像素高度。
+        alt:
+          type: string
+          description: 表情图片替代文本说明。
+
     SetReactionRequest:
       type: object
       description: 代写消息表情反应添加或移除请求。
@@ -1420,7 +1467,7 @@ components:
           description: 操作用户联邦地址。
         emoji:
           type: string
-          description: 表情符号或规范短码。
+          description: 表情符号或规范短码（聚合与移除的规范键）。
         action:
           $ref: "#/components/schemas/ReactionAction"
         seq:
@@ -1428,6 +1475,8 @@ components:
           format: int64
           minimum: 1
           description: 持有方分配的房间序号。
+        media:
+          $ref: "#/components/schemas/ReactionMedia"
 
     ReactionRecord:
       type: object
@@ -1446,6 +1495,8 @@ components:
         active:
           type: boolean
           description: 执行后该表情反应是否有效。
+        media:
+          $ref: "#/components/schemas/ReactionMedia"
 
     MemberChangeRequest:
       type: object
@@ -1922,9 +1973,11 @@ components:
           description: 目标消息的联邦 ID。
         emoji:
           type: string
-          description: 表情符号或规范短码。
+          description: 表情符号或规范短码（聚合与移除的规范键）。
         action:
           $ref: "#/components/schemas/ReactionAction"
+        media:
+          $ref: "#/components/schemas/ReactionMedia"
 
     PatContent:
       type: object

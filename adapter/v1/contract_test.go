@@ -243,6 +243,7 @@ func TestGoTypesMatchOpenAPISchemas(t *testing.T) {
 		"EditMessageRequest":         reflect.TypeFor[adapterv1.EditMessageRequest](),
 		"RedactMessageRequest":       reflect.TypeFor[adapterv1.RedactMessageRequest](),
 		"SetReactionRequest":         reflect.TypeFor[adapterv1.SetReactionRequest](),
+		"ReactionMedia":              reflect.TypeFor[adapterv1.ReactionMedia](),
 		"ReactionRecord":             reflect.TypeFor[adapterv1.ReactionRecord](),
 		"MemberChangeRequest":        reflect.TypeFor[adapterv1.MemberChangeRequest](),
 		"RoomMember":                 reflect.TypeFor[adapterv1.RoomMember](),
