@@ -146,3 +146,17 @@ func NewHTTPClient(timeout time.Duration) *http.Client {
 		},
 	}
 }
+
+// NewMediaHTTPClient 返回媒体流式传输使用的 HTTP 客户端：不跟随重定向、仅约束响应头超时，
+// 响应体读取时长由请求上下文控制，避免大文件被固定 Client.Timeout 中断。
+func NewMediaHTTPClient(headerTimeout time.Duration) *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConnsPerHost = 8
+	transport.ResponseHeaderTimeout = headerTimeout
+	return &http.Client{
+		Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return errRedirect
+		},
+	}
+}

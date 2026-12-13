@@ -15,7 +15,7 @@ func p2Cases() []Case {
 		{
 			ID:           "rich.media_and_sticker_idempotent",
 			Group:        "rich-messages",
-			Description:  "图片与贴纸消息按 federation_id 幂等代写、保留元数据且不回流发件箱",
+			Description:  "多图媒体与贴纸消息按 federation_id 幂等代写、完整保留全部 items 元数据且不回流发件箱",
 			Capabilities: []string{adapterv1.CapabilityCoreText, adapterv1.CapabilityCoreMedia, adapterv1.CapabilityExtSticker},
 			Run:          caseRichMediaAndSticker,
 		},
@@ -67,19 +67,30 @@ func caseRichMediaAndSticker(ctx context.Context, env *Env) error {
 		return err
 	}
 
+	img1ID := "img-" + env.RunID + "-1@site-b.example"
+	img2ID := "img-" + env.RunID + "-2@site-b.example"
 	mediaContent, _ := json.Marshal(adapterv1.MediaMessageContent{
 		Items: []adapterv1.MediaItem{
 			{
-				MediaID:  "img-" + env.RunID + "@site-b.example",
-				URL:      "http://127.0.0.1:8449/local/v1/media/img-" + env.RunID + "@site-b.example?exp=9999999999&sig=test",
+				MediaID:  img1ID,
+				URL:      "http://127.0.0.1:8449/local/v1/media/" + img1ID + "?exp=9999999999&sig=test1",
 				MimeType: "image/png",
 				Size:     1024,
 				Width:    640,
 				Height:   480,
-				Alt:      "sample image",
+				Alt:      "sample image 1",
+			},
+			{
+				MediaID:  img2ID,
+				URL:      "http://127.0.0.1:8449/local/v1/media/" + img2ID + "?exp=9999999999&sig=test2",
+				MimeType: "image/webp",
+				Size:     2048,
+				Width:    800,
+				Height:   600,
+				Alt:      "sample image 2",
 			},
 		},
-		Caption: "look at this",
+		Caption: "look at these two images",
 	})
 	mediaFedID := fmt.Sprintf("01J9Z8IMG%s00@site-b.example", strings.ToUpper(env.RunID))
 	mediaReq := adapterv1.WriteMessageRequest{
@@ -88,7 +99,7 @@ func caseRichMediaAndSticker(ctx context.Context, env *Env) error {
 		SenderFederationID: shadow.FederationID,
 		EventType:          adapterv1.EventMessageMedia,
 		Content:            mediaContent,
-		FallbackText:       "[图片] look at this",
+		FallbackText:       "[图片] look at these two images",
 		OriginTS:           1796911430000,
 	}
 	first, _, err := env.Client.WriteRoomMessage(ctx, room.LocalRoomID, mediaReq)
@@ -101,6 +112,28 @@ func caseRichMediaAndSticker(ctx context.Context, env *Env) error {
 	}
 	if first.LocalMessageID != second.LocalMessageID || first.EventType != adapterv1.EventMessageMedia {
 		return fmt.Errorf("media write not idempotent: first=%+v second=%+v", first, second)
+	}
+	// 合并多图必须完整保留全部 items[]，防止只解析 items[0]。
+	var storedMedia adapterv1.MediaMessageContent
+	if err := json.Unmarshal(first.Content, &storedMedia); err != nil {
+		return fmt.Errorf("decode stored media content: %w (raw=%s)", err, string(first.Content))
+	}
+	if len(storedMedia.Items) != 2 || storedMedia.Items[0].MediaID != img1ID || storedMedia.Items[1].MediaID != img2ID || storedMedia.Caption != "look at these two images" {
+		return fmt.Errorf("multi-item media message was truncated or altered: %+v", storedMedia)
+	}
+	listed, _, err := env.Client.ListRoomMessages(ctx, room.LocalRoomID, mediaFedID)
+	if err != nil {
+		return err
+	}
+	if len(listed.Items) != 1 {
+		return fmt.Errorf("expected 1 media message in list query, got %d", len(listed.Items))
+	}
+	var listedMedia adapterv1.MediaMessageContent
+	if err := json.Unmarshal(listed.Items[0].Content, &listedMedia); err != nil {
+		return fmt.Errorf("decode listed media content: %w (raw=%s)", err, string(listed.Items[0].Content))
+	}
+	if len(listedMedia.Items) != 2 {
+		return fmt.Errorf("listed media message did not preserve all items: raw=%s", string(listed.Items[0].Content))
 	}
 
 	stickerContent, _ := json.Marshal(adapterv1.StickerContent{
@@ -265,6 +298,49 @@ func caseRichReactionsConverge(ctx context.Context, env *Env) error {
 		return err
 	}
 
+	// 自定义图片表情反应：附带可选 media 对象添加、幂等重放，再仅凭 emoji 键移除。
+	customMediaID := "emoji-" + env.RunID + "@site-b.example"
+	customAddEvtID := fmt.Sprintf("01J9Z8RXC%s00@site-b.example", strings.ToUpper(env.RunID))
+	customAddReq := adapterv1.SetReactionRequest{
+		EventFederationID:  customAddEvtID,
+		SenderFederationID: shadow.FederationID,
+		Emoji:              ":custom_wave:",
+		Action:             adapterv1.ReactionActionAdd,
+		Seq:                4,
+		Media: &adapterv1.ReactionMedia{
+			MediaID:  customMediaID,
+			URL:      "http://127.0.0.1:8449/local/v1/media/" + customMediaID + "?exp=9999999999&sig=test",
+			MimeType: "image/webp",
+			Width:    64,
+			Height:   64,
+			Alt:      "custom wave",
+		},
+	}
+	customAdded, _, err := env.Client.SetReaction(ctx, room.LocalRoomID, msgFedID, customAddReq)
+	if err != nil {
+		return fmt.Errorf("add custom image reaction: %w", err)
+	}
+	if !customAdded.Active || customAdded.Emoji != ":custom_wave:" {
+		return fmt.Errorf("custom image reaction mismatch: %+v", customAdded)
+	}
+	if customAdded.Media != nil && customAdded.Media.MediaID != customMediaID {
+		return fmt.Errorf("custom reaction media_id = %q, want %q", customAdded.Media.MediaID, customMediaID)
+	}
+	customRemEvtID := fmt.Sprintf("01J9Z8RXD%s00@site-b.example", strings.ToUpper(env.RunID))
+	customRemoved, _, err := env.Client.SetReaction(ctx, room.LocalRoomID, msgFedID, adapterv1.SetReactionRequest{
+		EventFederationID:  customRemEvtID,
+		SenderFederationID: shadow.FederationID,
+		Emoji:              ":custom_wave:",
+		Action:             adapterv1.ReactionActionRemove,
+		Seq:                5,
+	})
+	if err != nil {
+		return fmt.Errorf("remove custom image reaction: %w", err)
+	}
+	if customRemoved.Active {
+		return fmt.Errorf("remove custom reaction left active=true: %+v", customRemoved)
+	}
+
 	return assertNoOutboxEvents(ctx, env, outboxBefore, "reaction set")
 }
 
@@ -331,19 +407,21 @@ func caseRichPatAndPoll(ctx context.Context, env *Env) error {
 func caseRichProfileRefresh(ctx context.Context, env *Env) error {
 	fedID := fmt.Sprintf("prof-%s@site-b.example", env.RunID)
 	first, _, err := env.Client.UpsertShadowUser(ctx, adapterv1.UpsertShadowUserRequest{
-		FederationID: fedID,
-		DisplayName:  "Old Nick",
-		AvatarURL:    "http://127.0.0.1:8449/local/v1/media/av1@site-b.example?exp=9999999999&sig=a",
-		Bio:          "v1",
+		FederationID:  fedID,
+		DisplayName:   "Old Nick",
+		AvatarURL:     "http://127.0.0.1:8449/local/v1/media/av1@site-b.example?exp=9999999999&sig=a",
+		AvatarMediaID: "av1@site-b.example",
+		Bio:           "v1",
 	})
 	if err != nil {
 		return err
 	}
 	updated, _, err := env.Client.UpsertShadowUser(ctx, adapterv1.UpsertShadowUserRequest{
-		FederationID: fedID,
-		DisplayName:  "New Nick",
-		AvatarURL:    "http://127.0.0.1:8449/local/v1/media/av2@site-b.example?exp=9999999999&sig=b",
-		Bio:          "v2",
+		FederationID:  fedID,
+		DisplayName:   "New Nick",
+		AvatarURL:     "http://127.0.0.1:8449/local/v1/media/av2@site-b.example?exp=9999999999&sig=b",
+		AvatarMediaID: "av2@site-b.example",
+		Bio:           "v2",
 	})
 	if err != nil {
 		return err
@@ -353,6 +431,9 @@ func caseRichProfileRefresh(ctx context.Context, env *Env) error {
 	}
 	if updated.DisplayName != "New Nick" || updated.AvatarURL != "http://127.0.0.1:8449/local/v1/media/av2@site-b.example?exp=9999999999&sig=b" || updated.Bio != "v2" {
 		return fmt.Errorf("profile refresh did not update fields: %+v", updated)
+	}
+	if updated.AvatarMediaID != "" && updated.AvatarMediaID != "av2@site-b.example" {
+		return fmt.Errorf("profile refresh avatar_media_id = %q, want av2@site-b.example", updated.AvatarMediaID)
 	}
 	return nil
 }

@@ -37,6 +37,11 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("site adapter %d %s: %s", e.Status, e.Code, e.Message)
 }
 
+// HTTPStatus 返回适配接口错误的 HTTP 状态码与可重试标记，供媒体代理保留原始错误语义。
+func (e *Error) HTTPStatus() (status int, retryable bool) {
+	return e.Status, e.Retryable
+}
+
 // IsRetryable 判断 err 是否应退避重试：网络错误、5xx 与站点声明可重试的错误。
 func IsRetryable(err error) bool {
 	var e *Error
@@ -60,14 +65,22 @@ func HasCode(err error, code adapterv1.ErrorCode) bool {
 
 // Client 调用站点适配接口。
 type Client struct {
-	base   string
-	secret string
-	http   *http.Client
+	base      string
+	secret    string
+	http      *http.Client
+	mediaHTTP *http.Client
 }
 
 // NewClient 创建适配接口客户端；timeout 须大于发件箱长轮询等待时间。
 func NewClient(baseURL, secret string, timeout time.Duration) *Client {
-	return &Client{base: baseURL, secret: secret, http: &http.Client{Timeout: timeout}}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.ResponseHeaderTimeout = max(timeout, 30*time.Second)
+	return &Client{
+		base:      baseURL,
+		secret:    secret,
+		http:      &http.Client{Timeout: timeout},
+		mediaHTTP: &http.Client{Transport: transport},
+	}
 }
 
 func (c *Client) do(ctx context.Context, method, path string, in, out any, ok ...int) error {
@@ -276,36 +289,37 @@ func (c *Client) OpenDirectMessage(ctx context.Context, req adapterv1.OpenDirect
 	return out, c.do(ctx, http.MethodPost, "/direct-messages", req, &out, http.StatusOK, http.StatusCreated)
 }
 
-// GetMedia 按本地媒体 ID 从站点拉取原始媒体字节流，受 maxBytes 上限约束。
-func (c *Client) GetMedia(ctx context.Context, localMediaID string, maxBytes int64) (string, []byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/media/"+url.PathEscape(localMediaID), nil)
+// OpenMedia 按本地媒体 ID 从站点流式拉取原始媒体（支持 GET / HEAD 与可选 Range 请求头）。
+// 状态码为 200、206 或 416 时 err 为 nil，调用方必须关闭返回的 body（非 nil 时）。
+func (c *Client) OpenMedia(ctx context.Context, localMediaID, method, rangeHeader string) (int, http.Header, io.ReadCloser, error) {
+	if method == "" {
+		method = http.MethodGet
+	}
+	if method != http.MethodGet && method != http.MethodHead {
+		return 0, nil, nil, &Error{Status: http.StatusMethodNotAllowed, Code: adapterv1.ErrorCodeInvalidRequest, Message: "unsupported media method " + method}
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+"/media/"+url.PathEscape(localMediaID), nil)
 	if err != nil {
-		return "", nil, &Error{Message: err.Error()}
+		return 0, nil, nil, &Error{Message: err.Error()}
 	}
 	req.Header.Set(adapterv1.HeaderAuthorization, adapterv1.AuthSchemeBearer+c.secret)
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return "", nil, &Error{Message: err.Error(), Retryable: true}
+	if rangeHeader != "" {
+		req.Header.Set("Range", rangeHeader)
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	resp, err := c.mediaHTTP.Do(req)
+	if err != nil {
+		return 0, nil, nil, &Error{Message: err.Error(), Retryable: true}
+	}
+	switch resp.StatusCode {
+	case http.StatusOK, http.StatusPartialContent, http.StatusRequestedRangeNotSatisfiable:
+		return resp.StatusCode, resp.Header, resp.Body, nil
+	default:
+		defer resp.Body.Close()
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		var e adapterv1.ErrorResponse
 		if json.Unmarshal(raw, &e) == nil && e.Error.Code != "" {
-			return "", nil, &Error{Status: resp.StatusCode, Code: e.Error.Code, Message: e.Error.Message, Retryable: e.Error.Retryable || resp.StatusCode >= 500}
+			return 0, nil, nil, &Error{Status: resp.StatusCode, Code: e.Error.Code, Message: e.Error.Message, Retryable: e.Error.Retryable || resp.StatusCode >= 500}
 		}
-		return "", nil, &Error{Status: resp.StatusCode, Message: fmt.Sprintf("unexpected status %d", resp.StatusCode), Retryable: resp.StatusCode >= 500}
+		return 0, nil, nil, &Error{Status: resp.StatusCode, Message: fmt.Sprintf("unexpected status %d", resp.StatusCode), Retryable: resp.StatusCode >= 500}
 	}
-	limit := maxBytes
-	if limit <= 0 {
-		limit = maxResponseBytes
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil {
-		return "", nil, &Error{Status: resp.StatusCode, Message: err.Error(), Retryable: true}
-	}
-	if int64(len(data)) > limit {
-		return "", nil, &Error{Status: http.StatusRequestEntityTooLarge, Code: adapterv1.ErrorCodeInvalidRequest, Message: fmt.Sprintf("media exceeds %d bytes", limit)}
-	}
-	return resp.Header.Get("Content-Type"), data, nil
 }

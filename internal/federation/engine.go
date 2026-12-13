@@ -77,24 +77,27 @@ type Options struct {
 	// RetryBase 与 RetryMax 是指数退避的初始与最大间隔。
 	RetryBase time.Duration
 	RetryMax  time.Duration
+	// ProfileRefreshTTL 是远端影子用户资料的定期重拉周期，默认 6h。
+	ProfileRefreshTTL time.Duration
 }
 
 // Engine 是联邦引擎。
 type Engine struct {
-	domain  string
-	peersMu sync.RWMutex
-	peers   []string
-	peerSet *s2s.Peers
-	media   *media.Proxy
-	metrics *Metrics
-	store   store.Store
-	site    Site
-	remote  Remote
-	log     *slog.Logger
-	now     func() time.Time
-	wait    time.Duration
-	base    time.Duration
-	max     time.Duration
+	domain            string
+	peersMu           sync.RWMutex
+	peers             []string
+	peerSet           *s2s.Peers
+	media             *media.Proxy
+	metrics           *Metrics
+	store             store.Store
+	site              Site
+	remote            Remote
+	log               *slog.Logger
+	now               func() time.Time
+	wait              time.Duration
+	base              time.Duration
+	max               time.Duration
+	profileRefreshTTL time.Duration
 
 	applyWake    chan struct{}
 	refreshWake  chan struct{}
@@ -122,11 +125,16 @@ func New(o Options) *Engine {
 	if o.Metrics == nil {
 		o.Metrics = NewMetrics()
 	}
+	profileTTL := o.ProfileRefreshTTL
+	if profileTTL <= 0 {
+		profileTTL = 6 * time.Hour
+	}
 	e := &Engine{
 		domain: o.Domain, peers: slices.Clone(o.Peers), peerSet: o.PeerSet, media: o.Media, metrics: o.Metrics,
 		store: o.Store, site: o.Site, remote: o.Remote,
 		log: o.Log, now: func() time.Time { return o.Now().UTC() }, wait: o.OutboxWait, base: o.RetryBase, max: o.RetryMax,
-		applyWake: make(chan struct{}, 1), refreshWake: make(chan struct{}, 1),
+		profileRefreshTTL: profileTTL,
+		applyWake:         make(chan struct{}, 1), refreshWake: make(chan struct{}, 1),
 		deliverWake: map[string]chan struct{}{}, submitWake: map[string]chan struct{}{},
 		backfillWake: map[string]chan struct{}{}, peerCancel: map[string]context.CancelFunc{},
 	}

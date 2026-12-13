@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -59,9 +60,29 @@ func (h *fakeHandler) Profile(_ context.Context, origin, user string) (protocol.
 	return protocol.Profile{FederationID: user, DisplayName: "Alice"}, nil
 }
 
-func (h *fakeHandler) Media(_ context.Context, origin, _ string) (string, []byte, *protocol.Error) {
+func (h *fakeHandler) ServeMedia(w http.ResponseWriter, r *http.Request, origin, mediaID string) {
 	h.record(origin)
-	return "image/png", []byte("png"), nil
+	if strings.HasPrefix(mediaID, "large@") {
+		const largeSize = 18 << 20 // 超过旧版 16 MiB JSON 响应体上限，验证流式媒体不受其截断。
+		w.Header().Set("Content-Type", "video/mp4")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("Content-Length", strconv.FormatInt(largeSize, 10))
+		w.WriteHeader(http.StatusOK)
+		if r.Method == http.MethodHead {
+			return
+		}
+		chunk := bytes.Repeat([]byte("M"), 64<<10)
+		for written := int64(0); written < largeSize; written += int64(len(chunk)) {
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+		}
+		return
+	}
+	w.Header().Set("Content-Type", "video/mp4")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader([]byte("0123456789abcdef")))
 }
 
 func (h *fakeHandler) Ephemeral(_ context.Context, origin string, _ protocol.EphemeralEvent) *protocol.Error {
@@ -194,9 +215,35 @@ func TestSignedRequestsRoundTrip(t *testing.T) {
 	if err != nil || p.DisplayName != "Alice" {
 		t.Fatalf("Profile = %+v, %v", p, err)
 	}
+	status, hdr, body, err := clientA.OpenMedia(ctx, b.domain, "clip@"+b.domain, http.MethodGet, "bytes=2-5")
+	if err != nil {
+		t.Fatalf("OpenMedia range: %v", err)
+	}
+	part, _ := io.ReadAll(body)
+	_ = body.Close()
+	if status != http.StatusPartialContent || string(part) != "2345" || hdr.Get("Content-Range") != "bytes 2-5/16" {
+		t.Fatalf("OpenMedia range = status=%d part=%q range=%q", status, string(part), hdr.Get("Content-Range"))
+	}
+	headStatus, headHdr, headBody, err := clientA.OpenMedia(ctx, b.domain, "clip@"+b.domain, http.MethodHead, "")
+	if err != nil {
+		t.Fatalf("OpenMedia head: %v", err)
+	}
+	_ = headBody.Close()
+	if headStatus != http.StatusOK || headHdr.Get("Accept-Ranges") != "bytes" || headHdr.Get("Content-Length") != "16" {
+		t.Fatalf("OpenMedia head = status=%d accept=%q len=%q", headStatus, headHdr.Get("Accept-Ranges"), headHdr.Get("Content-Length"))
+	}
+	largeStatus, _, largeBody, err := clientA.OpenMedia(ctx, b.domain, "large@"+b.domain, http.MethodGet, "")
+	if err != nil {
+		t.Fatalf("OpenMedia >16MiB stream: %v", err)
+	}
+	largeN, copyErr := io.Copy(io.Discard, largeBody)
+	_ = largeBody.Close()
+	if copyErr != nil || largeStatus != http.StatusOK || largeN != 18<<20 {
+		t.Fatalf("OpenMedia >16MiB = status=%d n=%d err=%v", largeStatus, largeN, copyErr)
+	}
 	b.h.mu.Lock()
 	defer b.h.mu.Unlock()
-	if len(b.h.origins) != 4 {
+	if len(b.h.origins) != 7 {
 		t.Fatalf("handler calls = %v", b.h.origins)
 	}
 	for _, o := range b.h.origins {

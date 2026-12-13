@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -116,14 +117,20 @@ type Tuning struct {
 	RetryMax time.Duration `yaml:"retry_max"`
 	// RequestTimeout 是单次服务器间请求与适配接口请求的超时，默认 30s。
 	RequestTimeout time.Duration `yaml:"request_timeout"`
+	// ProfileRefreshTTL 是影子用户远端资料的定期重拉与头像签名续签周期；默认 6h（且缺省不超过 media.url_ttl 的一半）。
+	ProfileRefreshTTL time.Duration `yaml:"profile_refresh_ttl"`
 }
 
 // Media 描述边车媒体代理配置。
 type Media struct {
 	// MaxFileBytes 是单个媒体文件的字节上限，默认 10 MiB。
 	MaxFileBytes int64 `yaml:"max_file_bytes"`
-	// MaxCacheBytes 是媒体代理本地缓存的总字节上限，默认 128 MiB。
+	// MaxCacheBytes 是媒体代理本地磁盘缓存的总字节上限，默认 128 MiB。
 	MaxCacheBytes int64 `yaml:"max_cache_bytes"`
+	// CacheDir 是媒体磁盘缓存目录；留空时默认使用 storage.path 同目录下的 media-cache。
+	CacheDir string `yaml:"cache_dir"`
+	// FetchTimeout 是单次流式媒体拉取与写入的超时上限，默认 5m。
+	FetchTimeout time.Duration `yaml:"fetch_timeout"`
 	// AllowedMIME 是允许代理的 MIME 类型白名单；为空时默认允许常见图片类型。
 	AllowedMIME []string `yaml:"allowed_mime"`
 	// ProxyBaseURL 是签发给本地站点访问代理媒体的基址（不含尾部斜杠）；为空时自动使用 http://<local_listen>。
@@ -194,11 +201,24 @@ func (c *Config) applyDefaults() {
 	if c.Media.MaxCacheBytes == 0 {
 		c.Media.MaxCacheBytes = 128 << 20
 	}
+	if c.Media.CacheDir == "" {
+		c.Media.CacheDir = filepath.Join(filepath.Dir(c.Storage.Path), "media-cache")
+	}
+	if c.Media.FetchTimeout == 0 {
+		c.Media.FetchTimeout = 5 * time.Minute
+	}
 	if len(c.Media.AllowedMIME) == 0 {
 		c.Media.AllowedMIME = []string{"image/jpeg", "image/png", "image/gif", "image/webp", "image/avif"}
 	}
 	if c.Media.URLTTL == 0 {
 		c.Media.URLTTL = 24 * time.Hour
+	}
+	if c.Tuning.ProfileRefreshTTL == 0 {
+		ttl := 6 * time.Hour
+		if half := c.Media.URLTTL / 2; half > 0 && half < ttl {
+			ttl = half
+		}
+		c.Tuning.ProfileRefreshTTL = ttl
 	}
 	c.Media.ProxyBaseURL = strings.TrimRight(c.Media.ProxyBaseURL, "/")
 	c.Server.PublicURL = strings.TrimRight(c.Server.PublicURL, "/")
@@ -266,11 +286,17 @@ func (c *Config) Validate() error {
 	if c.Tuning.RequestTimeout <= 0 {
 		add("tuning.request_timeout 必须为正")
 	}
+	if c.Tuning.ProfileRefreshTTL <= 0 {
+		add("tuning.profile_refresh_ttl 必须为正")
+	}
 	if c.Media.MaxFileBytes <= 0 {
 		add("media.max_file_bytes 必须为正")
 	}
 	if c.Media.MaxCacheBytes < c.Media.MaxFileBytes {
 		add("media.max_cache_bytes 不能小于 media.max_file_bytes")
+	}
+	if c.Media.FetchTimeout <= 0 {
+		add("media.fetch_timeout 必须为正")
 	}
 	if c.Media.URLTTL <= 0 {
 		add("media.url_ttl 必须为正")

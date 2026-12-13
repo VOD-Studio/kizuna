@@ -262,7 +262,10 @@ func (e *Engine) Profile(ctx context.Context, origin, user string) (protocol.Pro
 	}
 	var avatarMediaID string
 	if u.AvatarMediaID != "" {
-		if qualified, qerr := e.qualifyMediaID(u.AvatarMediaID); qerr == nil {
+		qualified, qerr := e.qualifyMediaID(u.AvatarMediaID)
+		if qerr != nil {
+			e.log.Warn("ignoring invalid local avatar_media_id", "user", user, "avatar_media_id", u.AvatarMediaID, "error", qerr)
+		} else {
 			avatarMediaID = qualified
 		}
 	}

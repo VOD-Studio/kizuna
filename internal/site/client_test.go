@@ -2,6 +2,7 @@ package site
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -55,5 +56,16 @@ func TestClientAgainstReferenceSite(t *testing.T) {
 	down := NewClient("http://127.0.0.1:1", "secret", time.Second)
 	if _, err := down.Capabilities(ctx); err == nil || !IsRetryable(err) {
 		t.Fatalf("unreachable site err = %v", err)
+	}
+
+	ref.PutLocalMedia("clip", "video/mp4", []byte("0123456789"))
+	st, hdr, body, err := c.OpenMedia(ctx, "clip", http.MethodGet, "bytes=3-6")
+	if err != nil {
+		t.Fatalf("OpenMedia range: %v", err)
+	}
+	part, _ := io.ReadAll(body)
+	_ = body.Close()
+	if st != http.StatusPartialContent || string(part) != "3456" || hdr.Get("Content-Range") != "bytes 3-6/10" {
+		t.Fatalf("OpenMedia range = status=%d part=%q range=%q", st, string(part), hdr.Get("Content-Range"))
 	}
 }

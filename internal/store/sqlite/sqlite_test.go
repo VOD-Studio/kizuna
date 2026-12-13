@@ -48,8 +48,8 @@ func TestMigrationsAreIdempotentAndPragmasApplied(t *testing.T) {
 	}
 	var versions int
 	must(t, db2.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&versions))
-	if versions != 2 {
-		t.Fatalf("schema_migrations rows = %d, want 2", versions)
+	if versions != 3 {
+		t.Fatalf("schema_migrations rows = %d, want 3", versions)
 	}
 }
 
@@ -270,15 +270,30 @@ func TestDeliveriesSubmitQueueAndSecurity(t *testing.T) {
 		if err := tx.SetRoomMapping(ctx, "S@a", "local-1"); !errors.Is(err, store.ErrConflict) {
 			t.Errorf("local room mapped twice err = %v", err)
 		}
-		if err := tx.UpsertUserMapping(ctx, store.UserMapping{FederationID: "bob@b", LocalUserID: "s1", ProfileStale: true, UpdatedAt: now}); err != nil {
+		if err := tx.UpsertUserMapping(ctx, store.UserMapping{FederationID: "bob@b", LocalUserID: "s1", AvatarMediaID: "av1@b", ProfileStale: true, UpdatedAt: now}); err != nil {
+			return err
+		}
+		if err := tx.UpsertUserMapping(ctx, store.UserMapping{FederationID: "ttl@b", LocalUserID: "s2", ProfileStale: false, NextRefreshAt: now.Add(time.Hour), UpdatedAt: now}); err != nil {
+			return err
+		}
+		if err := tx.UpsertUserMapping(ctx, store.UserMapping{FederationID: "anon@b", LocalUserID: "s3", Anonymized: true, ProfileStale: false, NextRefreshAt: now, UpdatedAt: now}); err != nil {
 			return err
 		}
 		if err := tx.UpsertMessageMapping(ctx, store.MessageMapping{FederationID: "m@b", RoomID: "R@a", LocalMessageID: "lm", Seq: 3}); err != nil {
 			return err
 		}
 		stale, err := tx.ListUsersToRefresh(ctx, now, 10)
-		if err != nil || len(stale) != 1 || stale[0].LocalUserID != "s1" {
-			t.Errorf("stale users = %+v %v", stale, err)
+		if err != nil || len(stale) != 1 || stale[0].LocalUserID != "s1" || stale[0].AvatarMediaID != "av1@b" {
+			t.Errorf("stale users at now = %+v %v", stale, err)
+		}
+		// 到达 TTL 后非匿名用户也会进入刷新列表，但匿名用户始终被跳过。
+		dueTTL, err := tx.ListUsersToRefresh(ctx, now.Add(2*time.Hour), 10)
+		if err != nil || len(dueTTL) != 2 {
+			t.Errorf("due TTL users = %+v %v", dueTTL, err)
+		}
+		marked, err := tx.MarkUsersForRefresh(ctx, "", now)
+		if err != nil || marked != 2 {
+			t.Errorf("MarkUsersForRefresh all = %d %v, want 2", marked, err)
 		}
 		if local, err := tx.GetLocalRoomID(ctx, "R@a"); err != nil || local != "local-1" {
 			t.Errorf("GetLocalRoomID = %q %v", local, err)
@@ -287,7 +302,7 @@ func TestDeliveriesSubmitQueueAndSecurity(t *testing.T) {
 			t.Errorf("GetRoomIDByLocal = %q %v", id, err)
 		}
 		r, u, m, err := tx.CountMappings(ctx)
-		if err != nil || r != 1 || u != 1 || m != 1 {
+		if err != nil || r != 1 || u != 3 || m != 1 {
 			t.Errorf("counts = %d %d %d %v", r, u, m, err)
 		}
 		if err := tx.ClearMappings(ctx); err != nil {

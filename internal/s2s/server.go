@@ -24,7 +24,7 @@ type Handler interface {
 	Deliver(ctx context.Context, origin string, events []protocol.Event) protocol.DeliverResponse
 	Backfill(ctx context.Context, origin, room string, after int64, limit int) (protocol.BackfillResponse, *protocol.Error)
 	Profile(ctx context.Context, origin, user string) (protocol.Profile, *protocol.Error)
-	Media(ctx context.Context, origin, mediaID string) (contentType string, data []byte, perr *protocol.Error)
+	ServeMedia(w http.ResponseWriter, r *http.Request, origin, mediaID string)
 	Ephemeral(ctx context.Context, origin string, ev protocol.EphemeralEvent) *protocol.Error
 	DMOpen(ctx context.Context, origin string, req protocol.DMOpenRequest) (protocol.DMOpenResponse, *protocol.Error)
 }
@@ -157,18 +157,7 @@ func (s *Server) handleProfile(w http.ResponseWriter, r *http.Request, origin st
 }
 
 func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request, origin string, _ []byte) {
-	ct, data, perr := s.handler.Media(r.Context(), origin, r.PathValue("media_id"))
-	if perr != nil {
-		protocol.WriteError(w, perr)
-		return
-	}
-	if ct == "" {
-		ct = "application/octet-stream"
-	}
-	w.Header().Set("Content-Type", ct)
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data) //nolint:gosec // 媒体字节已通过 MIME 白名单与内容嗅探，并设置 X-Content-Type-Options: nosniff。
+	s.handler.ServeMedia(w, r, origin, r.PathValue("media_id"))
 }
 
 func (s *Server) handleEphemeral(w http.ResponseWriter, r *http.Request, origin string, body []byte) {

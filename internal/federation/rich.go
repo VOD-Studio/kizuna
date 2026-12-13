@@ -95,6 +95,18 @@ func (e *Engine) prepareOutboundContent(eventType string, raw json.RawMessage) (
 		if c.Action != adapterv1.ReactionActionAdd && c.Action != adapterv1.ReactionActionRemove {
 			return nil, permanent(string(adapterv1.ErrorCodeInvalidRequest), "reaction action must be add or remove")
 		}
+		if c.Media != nil {
+			if strings.TrimSpace(c.Media.MediaID) == "" || strings.TrimSpace(c.Media.MimeType) == "" {
+				return nil, permanent(string(adapterv1.ErrorCodeInvalidRequest), "reaction media requires media_id and mime_type")
+			}
+			id, err := e.qualifyMediaID(c.Media.MediaID)
+			if err != nil {
+				return nil, permanent(string(adapterv1.ErrorCodeInvalidRequest), "invalid reaction media_id: %v", err)
+			}
+			c.Media.MediaID = id
+			// 不向对端暴露本站内网或明文链接，由接收方边车经媒体代理签名访问。
+			c.Media.URL = ""
+		}
 		return mustJSON(c), nil
 	case adapterv1.EventExtPat:
 		var c adapterv1.PatContent
@@ -226,6 +238,16 @@ func (e *Engine) validateAndCompleteRichOwner(ctx context.Context, tx store.Tx, 
 		}
 		if c.Action != adapterv1.ReactionActionAdd && c.Action != adapterv1.ReactionActionRemove {
 			return protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "invalid reaction action")
+		}
+		if c.Media != nil {
+			if strings.TrimSpace(c.Media.MediaID) == "" || strings.TrimSpace(c.Media.MimeType) == "" {
+				return protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "reaction media requires media_id and mime_type")
+			}
+			if _, _, err := media.ParseMediaID(c.Media.MediaID); err != nil {
+				return protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "invalid reaction media_id: %v", err)
+			}
+			c.Media.URL = ""
+			ev.Content = mustJSON(c)
 		}
 		target, err := tx.GetEventByID(ctx, c.TargetFederationID)
 		if errors.Is(err, store.ErrNotFound) || (err == nil && target.RoomID != room.ID) {
@@ -513,12 +535,21 @@ func (e *Engine) applyRichControlEvent(ctx context.Context, room store.Room, loc
 				return err
 			}
 		}
+		var reactionMedia *adapterv1.ReactionMedia
+		if c.Media != nil {
+			m := *c.Media
+			if m.MediaID != "" {
+				m.URL = e.signMediaURL(m.MediaID)
+			}
+			reactionMedia = &m
+		}
 		_, err := e.site.SetReaction(ctx, local, c.TargetFederationID, adapterv1.SetReactionRequest{
 			EventFederationID:  ev.ID,
 			SenderFederationID: ev.Sender,
 			Emoji:              c.Emoji,
 			Action:             c.Action,
 			Seq:                ev.Seq,
+			Media:              reactionMedia,
 		})
 		if site.IsStatus(err, http.StatusNotFound) {
 			return nil
@@ -642,16 +673,13 @@ func (e *Engine) PollState(ctx context.Context, pollID string) (store.Poll, []ad
 	return poll, tally, voters, err
 }
 
-// Media 实现 S2S 媒体拉取端点（委托给本机媒体代理，严禁开放代理）。
-func (e *Engine) Media(ctx context.Context, origin, mediaID string) (string, []byte, *protocol.Error) {
+// ServeMedia 实现 S2S 流式媒体拉取端点（委托给本机媒体代理，支持 HEAD 与 Range，严禁开放代理）。
+func (e *Engine) ServeMedia(w http.ResponseWriter, r *http.Request, origin, mediaID string) {
 	if e.media == nil {
-		return "", nil, protocol.Errorf(http.StatusNotFound, protocol.CodeMediaNotFound, false, "media proxy is not configured")
+		protocol.WriteError(w, protocol.Errorf(http.StatusNotFound, protocol.CodeMediaNotFound, false, "media proxy is not configured"))
+		return
 	}
-	blob, perr := e.media.ServeS2S(ctx, origin, mediaID)
-	if perr != nil {
-		return "", nil, perr
-	}
-	return blob.ContentType, blob.Data, nil
+	e.media.ServeS2SHTTP(w, r, origin, mediaID)
 }
 
 // isRoomAdmin 判断成员角色是否拥有房间治理权限。
