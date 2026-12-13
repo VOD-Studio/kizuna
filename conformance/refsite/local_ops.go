@@ -1,6 +1,7 @@
 package refsite
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -36,8 +37,7 @@ func (s *Site) handleGetLocalMedia(w http.ResponseWriter, r *http.Request) {
 		ct = "application/octet-stream"
 	}
 	w.Header().Set("Content-Type", ct)
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(blob.Data)
+	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(blob.Data))
 }
 
 // checkCanSpeakLocked 校验本地用户是否允许在房间发言（非影子、非只读、活跃成员且未处于有效禁言）。
@@ -182,8 +182,13 @@ func (s *Site) LocalRedactMessage(roomID, actorLocalUserID, targetFedID, reason 
 	return nil
 }
 
-// LocalSetReaction 模拟本地用户对联邦消息添加或移除表情反应。
+// LocalSetReaction 模拟本地用户对联邦消息添加或移除纯文本表情反应。
 func (s *Site) LocalSetReaction(roomID, actorLocalUserID, targetFedID, emoji string, action adapterv1.ReactionAction) error {
+	return s.LocalSetReactionWithMedia(roomID, actorLocalUserID, targetFedID, emoji, action, nil)
+}
+
+// LocalSetReactionWithMedia 模拟本地用户对联邦消息添加或移除表情反应（可选附带自定义图片媒体）。
+func (s *Site) LocalSetReactionWithMedia(roomID, actorLocalUserID, targetFedID, emoji string, action adapterv1.ReactionAction, media *adapterv1.ReactionMedia) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -198,10 +203,16 @@ func (s *Site) LocalSetReaction(roomID, actorLocalUserID, targetFedID, emoji str
 	if !rs.room.Federated {
 		return errors.New("room is not federated")
 	}
+	var mediaCopy *adapterv1.ReactionMedia
+	if media != nil {
+		cp := *media
+		mediaCopy = &cp
+	}
 	payload, _ := json.Marshal(adapterv1.ReactionSetPayload{
 		TargetFederationID: targetFedID,
 		Emoji:              emoji,
 		Action:             action,
+		Media:              mediaCopy,
 	})
 	s.appendOutboxLocked(context.Background(), adapterv1.OutboxEvent{
 		EventType:        adapterv1.EventExtReactionSet,
@@ -275,6 +286,22 @@ func (s *Site) LocalClosePoll(roomID, actorLocalUserID, pollFedID string) error 
 		Payload:          payload,
 		FallbackText:     "结束了投票",
 	})
+	return nil
+}
+
+// SetLocalProfileSilent 直接修改本地用户资料但不写入发件箱，用于模拟对端漏推 kizuna.user.profile 时验证定时/手动刷新。
+func (s *Site) SetLocalProfileSilent(localUserID, displayName, avatarMediaID, bio string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	st, ok := s.users[localUserID]
+	if !ok || st.user.IsShadow {
+		return errors.New("local user not found")
+	}
+	st.user.DisplayName = displayName
+	st.user.AvatarMediaID = avatarMediaID
+	st.user.Bio = bio
+	st.updatedAt = time.Now().UTC()
 	return nil
 }
 
@@ -486,6 +513,24 @@ func (s *Site) Reactions(localRoomID string) map[string]bool {
 	for k, v := range rs.reactions {
 		if v {
 			out[k.msgFedID+"|"+k.senderFedID+"|"+k.emoji] = true
+		}
+	}
+	return out
+}
+
+// ReactionMedia 返回某房间当前激活的自定义图片表情反应媒体元数据（msgFedID|senderFedID|emoji -> *ReactionMedia）。
+func (s *Site) ReactionMedia(localRoomID string) map[string]*adapterv1.ReactionMedia {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rs, ok := s.rooms[localRoomID]
+	if !ok {
+		return nil
+	}
+	out := make(map[string]*adapterv1.ReactionMedia, len(rs.reactionMedia))
+	for k, m := range rs.reactionMedia {
+		if rs.reactions[k] && m != nil {
+			cp := *m
+			out[k.msgFedID+"|"+k.senderFedID+"|"+k.emoji] = &cp
 		}
 	}
 	return out

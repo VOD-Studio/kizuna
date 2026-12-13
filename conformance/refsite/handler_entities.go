@@ -29,6 +29,7 @@ func (s *Site) handleUpsertShadowUser(w http.ResponseWriter, r *http.Request) {
 		if !st.anonymized {
 			st.user.DisplayName = req.DisplayName
 			st.user.AvatarURL = req.AvatarURL
+			st.user.AvatarMediaID = req.AvatarMediaID
 			st.user.Bio = req.Bio
 		}
 		st.updatedAt = now
@@ -39,13 +40,14 @@ func (s *Site) handleUpsertShadowUser(w http.ResponseWriter, r *http.Request) {
 	localID := s.allocID("shadow-user")
 	st := &localUserState{
 		user: adapterv1.LocalUser{
-			LocalUserID:  localID,
-			DisplayName:  req.DisplayName,
-			AvatarURL:    req.AvatarURL,
-			Bio:          req.Bio,
-			IsShadow:     true,
-			CanLogin:     false,
-			FederationID: req.FederationID,
+			LocalUserID:   localID,
+			DisplayName:   req.DisplayName,
+			AvatarURL:     req.AvatarURL,
+			AvatarMediaID: req.AvatarMediaID,
+			Bio:           req.Bio,
+			IsShadow:      true,
+			CanLogin:      false,
+			FederationID:  req.FederationID,
 			Privacy: adapterv1.UserPrivacySettings{
 				AllowFederatedDM:  false,
 				ShareReadReceipts: false,
@@ -126,6 +128,7 @@ func (s *Site) handleAnonymizeShadowUser(w http.ResponseWriter, r *http.Request)
 		}
 		st.user.DisplayName = placeholder
 		st.user.AvatarURL = ""
+		st.user.AvatarMediaID = ""
 		st.user.Bio = ""
 		st.anonymized = true
 		st.updatedAt = time.Now().UTC()

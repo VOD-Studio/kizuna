@@ -3,6 +3,7 @@ package refsite_test
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -561,5 +562,123 @@ func TestRefSiteLocalMembershipEmitsOutboxEvents(t *testing.T) {
 		if ev.FederationRoomID != "01J9Z8K7M6N5P4Q3R2S1T0VWXY@refsite.example" || ev.FallbackText == "" {
 			t.Fatalf("event missing federation room or fallback text: %+v", ev)
 		}
+	}
+}
+
+func TestRefSiteMediaRangeCustomReactionAndAvatarMediaID(t *testing.T) {
+	site := refsite.New(refsite.Options{Secret: "s"})
+	site.PutLocalMedia("clip-1", "video/mp4", []byte("0123456789abcdef"))
+	srv := httptest.NewServer(site.Handler())
+	defer srv.Close()
+	client := conformance.NewClient(srv.URL, "s", srv.Client())
+	ctx := context.Background()
+
+	// 1. GET /media/{media_id} 支持 HTTP Range (206) 与 HEAD。
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/media/clip-1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set(adapterv1.HeaderAuthorization, adapterv1.AuthSchemeBearer+"s")
+	req.Header.Set("Range", "bytes=4-9")
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusPartialContent || string(body) != "456789" || resp.Header.Get("Content-Range") != "bytes 4-9/16" {
+		t.Fatalf("range response: status=%d body=%q range=%q", resp.StatusCode, string(body), resp.Header.Get("Content-Range"))
+	}
+
+	headReq, _ := http.NewRequestWithContext(ctx, http.MethodHead, srv.URL+"/media/clip-1", nil)
+	headReq.Header.Set(adapterv1.HeaderAuthorization, adapterv1.AuthSchemeBearer+"s")
+	headResp, err := srv.Client().Do(headReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = headResp.Body.Close()
+	if headResp.StatusCode != http.StatusOK || headResp.Header.Get("Accept-Ranges") != "bytes" || headResp.ContentLength != 16 {
+		t.Fatalf("head response: status=%d accept-ranges=%q len=%d", headResp.StatusCode, headResp.Header.Get("Accept-Ranges"), headResp.ContentLength)
+	}
+
+	// 2. 影子用户持久化 AvatarMediaID，匿名化时清空。
+	shadow, _, err := client.UpsertShadowUser(ctx, adapterv1.UpsertShadowUserRequest{
+		FederationID:  "alice@site-b.example",
+		DisplayName:   "Alice",
+		AvatarURL:     "http://127.0.0.1:8449/local/v1/media/av@site-b.example?exp=9999999999&sig=x",
+		AvatarMediaID: "av@site-b.example",
+	})
+	if err != nil || shadow.AvatarMediaID != "av@site-b.example" {
+		t.Fatalf("shadow avatar_media_id = %q, err=%v", shadow.AvatarMediaID, err)
+	}
+
+	// 3. 自定义图片表情反应往返保留 Media 字段，移除后清除。
+	mirror, _, err := client.UpsertMirrorRoom(ctx, adapterv1.UpsertMirrorRoomRequest{
+		FederationRoomID: "01J9Z8RCTROOM0000000000001@site-b.example",
+		OwnerDomain:      "site-b.example",
+		Name:             "Reaction Room",
+		Kind:             adapterv1.RoomKindGroup,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, _, err := client.WriteRoomMessage(ctx, mirror.LocalRoomID, adapterv1.WriteMessageRequest{
+		FederationID:       "01J9Z8RCTMSG00000000000001@site-b.example",
+		Seq:                1,
+		SenderFederationID: shadow.FederationID,
+		EventType:          adapterv1.EventMessageText,
+		Content:            json.RawMessage(`{"body":"hello"}`),
+		FallbackText:       "hello",
+		OriginTS:           time.Now().UTC().UnixMilli(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, _, err := client.SetReaction(ctx, mirror.LocalRoomID, msg.FederationID, adapterv1.SetReactionRequest{
+		EventFederationID:  "01J9Z8RCTEVT00000000000001@site-b.example",
+		SenderFederationID: shadow.FederationID,
+		Emoji:              ":custom_smile:",
+		Action:             adapterv1.ReactionActionAdd,
+		Seq:                2,
+		Media: &adapterv1.ReactionMedia{
+			MediaID:  "em-1@site-b.example",
+			URL:      "http://127.0.0.1:8449/local/v1/media/em-1@site-b.example?exp=9999999999&sig=s",
+			MimeType: "image/webp",
+			Width:    64,
+			Height:   64,
+			Alt:      "smile",
+		},
+	})
+	if err != nil || rec.Media == nil || rec.Media.MediaID != "em-1@site-b.example" || rec.Media.Alt != "smile" {
+		t.Fatalf("custom reaction record = %+v, err=%v", rec, err)
+	}
+	if len(site.ReactionMedia(mirror.LocalRoomID)) != 1 {
+		t.Fatalf("expected 1 active custom reaction media, got %v", site.ReactionMedia(mirror.LocalRoomID))
+	}
+	if _, _, err := client.SetReaction(ctx, mirror.LocalRoomID, msg.FederationID, adapterv1.SetReactionRequest{
+		EventFederationID:  "01J9Z8RCTEVT00000000000002@site-b.example",
+		SenderFederationID: shadow.FederationID,
+		Emoji:              ":custom_smile:",
+		Action:             adapterv1.ReactionActionRemove,
+		Seq:                3,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(site.ReactionMedia(mirror.LocalRoomID)) != 0 {
+		t.Fatalf("expected custom reaction media cleared after remove, got %v", site.ReactionMedia(mirror.LocalRoomID))
+	}
+
+	anonResp, err := client.Do(ctx, http.MethodPost, "/shadow-users/alice@site-b.example/anonymize", adapterv1.AnonymizeShadowUserRequest{
+		EventFederationID: "01J9Z8DEL00000000000000099@site-b.example",
+	})
+	if err != nil || anonResp.StatusCode != http.StatusOK {
+		t.Fatalf("anonymize: status=%d err=%v", anonResp.StatusCode, err)
+	}
+	var anon adapterv1.ShadowUser
+	if err := conformance.DecodeJSON(anonResp, &anon); err != nil {
+		t.Fatal(err)
+	}
+	if anon.AvatarMediaID != "" || anon.AvatarURL != "" {
+		t.Fatalf("anonymize did not clear avatar fields: %+v", anon)
 	}
 }
