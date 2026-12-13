@@ -14,7 +14,7 @@ Kizuna 采用**房间归属制**（每个联邦房间只由一方权威持有，
 |---|---|
 | Ed25519 密钥与 RFC 9421 签名 / 防重放 / 对端白名单 | 业务事务内写发件箱，暴露 `GET /outbox` 长轮询（可选推送唤醒） |
 | 持有方权威定序（无空洞 `seq`）、投递退避与宕机自动补发 | 持久化不可登录的影子用户与镜像房间，按 `federation_id` 幂等去重 |
-| 媒体签名代理（防盗链、大小/MIME 校验、LRU 缓存、防开放代理） | 提供代写接口（消息、回声确认、编辑撤回、反应、成员变更、状态） |
+| 媒体流式代理（防盗链、大小/MIME 校验、磁盘 LRU 缓存、Range 透传、防开放代理） | 提供代写接口（消息、回声确认、编辑撤回、反应、成员变更、状态） |
 | 跨站私聊双侧校验、隐私开关门禁（已读/在线不出站）、治理与屏蔽 | 暴露本地用户资料/隐私开关、房间成员与 `GET /media/{media_id}` 查询 |
 | 内置 SQLite WAL 存储、定时快照、ID 映射重建与 Prometheus 指标 | 接入房间联邦开关、远端邀请与私聊触发，通过一致性测试套件验收 |
 
@@ -23,7 +23,7 @@ Kizuna 采用**房间归属制**（每个联邦房间只由一方权威持有，
 | 模块 | 能力 |
 |---|---|
 | 核心与可靠性 | RFC 9421 签名防重放、白名单、持有方定序、退避投递、缺口/宕机补发、可从站点重建的 ID 映射、`VACUUM INTO` 定时快照 |
-| 富消息与扩展 | 图片与贴纸（经签名媒体代理）、跨站引用与缺失降级、持有方确认的编辑与撤回、表情反应按序收敛、拍一拍、持有方创建/计票/自动截止的投票、头像与昵称资料同步、命名空间扩展与 `fallback_text` 能力降级 |
+| 富消息与扩展 | 多图/视频与贴纸（磁盘流式媒体代理、Range 206 与 Bearer/签名双鉴权）、跨站引用与缺失降级、持有方确认的编辑与撤回、纯文本与自定义图片表情反应按序收敛、拍一拍、持有方创建/计票/自动截止的投票、头像与昵称资料推送及 TTL/手动刷新、命名空间扩展与 `fallback_text` 能力降级 |
 | 私聊与实时状态 | 发起方持有的跨站私聊（校验共同联邦房间与接收方开关）、已读水位（断线最终一致、关闭开关不出站）、正在输入与在线状态（瞬态通道不补发、关闭开关不出站、不外发离线时间） |
 | 治理、隐私与运维 | 持有方踢人/禁言（含时长）/角色变更/撤销邀请广播、用户与整站屏蔽（解封自动补发）、账号注销匿名化（保留历史消息）、退出联邦只读归档、内网管理接口与运维 CLI、Prometheus `/metrics` |
 
@@ -77,6 +77,7 @@ kizuna peers list|add|remove                         # 运行时管理白名单�
 kizuna blocks list|add|remove                        # 屏蔽或解封远端用户 / 服务器
 kizuna dead-letters list|replay|delete               # 查看、重放或清理死信
 kizuna keys prepare|activate|retire|list             # 无停机密钥轮换
+kizuna profiles refresh [--user <name@domain>]       # 立即刷新远端影子用户资料与头像链接
 kizuna mappings rebuild                              # 从站点重建丢失的 ID 映射表
 kizuna snapshot                                      # 立即生成一致性快照
 ```
@@ -97,6 +98,6 @@ make check    # 依次执行 fmt-check、tidy-check、go vet、golangci-lint 与
 | [api/adapter/v1/openapi.yaml](api/adapter/v1/openapi.yaml) | 站点适配接口 v1 完整 OpenAPI 3.1 规范 |
 | [docs/protocol/v1.md](docs/protocol/v1.md) | 服务器间协议 v1 端点、事件信封、签名与错误码 |
 | [CONTEXT.md](CONTEXT.md) | 全仓库统一领域术语表 |
-| [docs/README.md](docs/README.md) | 全部 ADR（0001–0008）、发版手册与文档索引 |
+| [docs/README.md](docs/README.md) | 全部 ADR（0001–0009）、发版手册与文档索引 |
 | [llms.txt](llms.txt) | 面向 LLM / AI Agent 的高密度站点接入单页手册 |
 | [skills/kizuna-adapter-integration/SKILL.md](skills/kizuna-adapter-integration/SKILL.md) | 可直接安装的站点适配器 AI 接入工作流 Skill |

@@ -38,13 +38,21 @@ log:
   level: info
   format: json
 
-# 媒体代理配置：拉取并缓存远端图片/贴纸/头像，经签名 URL 提供给站点，禁止用作开放代理。
+tuning:
+  # 远端影子用户资料自动重拉与头像签名续签周期（默认 6h，缺省不超过 media.url_ttl 的一半）。
+  profile_refresh_ttl: 6h
+
+# 流式媒体代理配置：拉取并磁盘缓存远端图片/视频/贴纸/自定义表情/头像，支持 HTTP Range 与 Bearer/签名双鉴权，禁止用作开放代理。
 media:
-  # 单文件字节上限（默认 10 MiB）。
+  # 单文件字节上限（默认 10 MiB；需同步视频时可按需调大，如 52428800）。
   max_file_bytes: 10485760
-  # 内存 LRU 缓存总字节上限（默认 128 MiB）。
+  # 磁盘 LRU 缓存总字节上限（默认 128 MiB，不得小于 max_file_bytes）。
   max_cache_bytes: 134217728
-  # 允许代理的 MIME 白名单。
+  # 磁盘媒体缓存目录；留空默认使用 storage.path 同目录下的 media-cache。
+  cache_dir: /var/lib/kizuna/media-cache
+  # 单次流式媒体拉取与写入超时（默认 5m）。
+  fetch_timeout: 5m
+  # 允许代理的 MIME 白名单（需支持视频时追加 video/mp4、video/webm）。
   allowed_mime:
     - image/jpeg
     - image/png
@@ -53,5 +61,5 @@ media:
     - image/avif
   # 签发给站点访问本地代理媒体的基址；留空默认使用 http://<local_listen>。
   # proxy_base_url: http://kizuna:8449
-  # 签名媒体访问链接的有效期（默认 24h）。
+  # 签名媒体访问链接的有效期（默认 24h；站点后端同源代理可直接改用 Bearer 鉴权避免过期）。
   url_ttl: 24h

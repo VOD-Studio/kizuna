@@ -36,7 +36,7 @@
 |---|---|---|
 | `GET /capabilities` | 声明版本与能力 | `adapter_version: "v1"`，列出已实现能力及 `supports_push` |
 | `GET /outbox` | 长轮询拉取发件箱 | 支持 `after`、`limit`（1–200）、`wait`（0–30s），空批返回 `events: []` |
-| `PUT /shadow-users` | 创建/更新影子用户 | 按 `federation_id` 幂等返回稳定 `local_user_id`，`can_login: false` |
+| `PUT /shadow-users` | 创建/更新影子用户 | 按 `federation_id` 幂等返回稳定 `local_user_id`，`can_login: false`；可选接收 `avatar_media_id` |
 | `GET /shadow-users` / `GET /shadow-users/{federation_id}` | 查询与分页重建 | 供边车丢库后按游标重建映射 |
 | `PUT /mirror-rooms` | 创建/更新镜像房间 | 按 `federation_room_id` 幂等返回稳定 `local_room_id` |
 | `GET /mirror-rooms` / `GET /mirror-rooms/{federation_room_id}` | 查询与分页重建 | 供边车丢库后重建镜像房间映射 |
@@ -53,10 +53,10 @@
 
 | 能力 | 方法与路径 | 说明 |
 |---|---|---|
-| `core.media` / `ext.sticker` | `GET /media/{media_id}` | 内网返回本地图片/贴纸/头像字节流与 `Content-Type`，由边车签名代理对外提供 |
+| `core.media` / `ext.sticker` | `GET /media/{media_id}` | 内网返回本地图片/视频/贴纸/自定义表情/头像字节流与 `Content-Type`；可选支持 `Range`（206）与 `HEAD` 以加速大视频流式播放 |
 | `core.edit` | `PATCH /rooms/{room_id}/messages/{federation_id}` | 按 `edit_federation_id` 幂等更新正文，已撤回消息返回 `409 CONFLICT` |
 | `core.redact` | `POST /rooms/{room_id}/messages/{federation_id}/redact` | 强制执行：清空 `content`/`fallback_text`，置 `redacted: true` |
-| `ext.reaction` | `PUT /rooms/{room_id}/messages/{federation_id}/reactions` | 按 `event_federation_id` 幂等执行 `add`/`remove` |
+| `ext.reaction` | `PUT /rooms/{room_id}/messages/{federation_id}/reactions` | 按 `event_federation_id` 幂等执行 `add`/`remove`；支持可选嵌套 `media` 对象承载自定义图片表情 |
 | `core.dm` | `POST /direct-messages` | 创建发起方持有的私聊房间（`kind: "direct"`, `role: "owner"`），按 `txn_id` 幂等 |
 | `core.read` | `PUT /rooms/{room_id}/read-receipts` | 同步远端成员已读水位，必须单调递增不得倒退 |
 | `core.ephemeral` | `POST /rooms/{room_id}/ephemeral` | 接收 `typing`/`presence` 返回 `204`，不落盘、不回流发件箱 |
@@ -72,7 +72,8 @@
 - `POST /local/v1/rooms/{local_room_id}/unfederate` — 退出联邦并归档
 - `POST /local/v1/direct-messages` — 发起跨站私聊（边车自动校验共同联邦房间与接收方 `allow_federated_dm`）
 - `POST /local/v1/ephemeral` — 低延迟发送正在输入 / 在线状态（瞬态通道，不重试不补发，遵守 `share_presence`）
-- `GET /local/v1/media/{media_id}?exp=...&sig=...` — 渲染边车改写后的远端图片/贴纸/头像签名地址（无需 Bearer）
+- `POST /local/v1/profiles/refresh` — 手动立即重拉指定（`{"federation_id": "..."}`）或全部未匿名影子用户资料与头像链接
+- `GET`/`HEAD /local/v1/media/{media_id}` — 边车流式媒体代理（磁盘 LRU 缓存 + HTTP `Range` 206）；支持 `?exp=...&sig=...` 签名参数或站点后端同源代理携带 `Authorization: Bearer <shared-secret>`（不受 `url_ttl` 过期影响）
 
 ## 发件箱出站事件速查
 

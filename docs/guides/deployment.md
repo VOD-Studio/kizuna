@@ -51,6 +51,7 @@ services:
 
 ```nginx
 location /.well-known/kizuna { proxy_pass http://kizuna:8448; }
+location /_kizuna/v1/media/  { proxy_pass http://kizuna:8448; proxy_buffering off; }
 location /_kizuna/           { proxy_pass http://kizuna:8448; client_max_body_size 8m; }
 ```
 
@@ -64,7 +65,8 @@ location /_kizuna/           { proxy_pass http://kizuna:8448; client_max_body_si
 | 站点 → 边车 | `POST http://kizuna:8449/local/v1/rooms/{local_room_id}/unfederate` | 退出房间联邦，镜像房间转为只读归档并停止投递 |
 | 站点 → 边车 | `POST http://kizuna:8449/local/v1/direct-messages` | 发起跨站私聊（校验共同联邦房间与接收方 `allow_federated_dm` 开关） |
 | 站点 → 边车 | `POST http://kizuna:8449/local/v1/ephemeral` | 低延迟推送正在输入/在线状态（瞬态通道，不重试不补发，遵守 `share_presence`） |
-| 客户端/站点 → 边车 | `GET http://kizuna:8449/local/v1/media/{media_id}?exp=...&sig=...` | 签名媒体代理访问，规避防盗链与明文外链；受大小、MIME 与缓存上限约束 |
+| 站点 → 边车 | `POST http://kizuna:8449/local/v1/profiles/refresh` | 手动立即重拉指定（`{"federation_id": "..."}`）或全部未匿名影子用户资料与头像链接 |
+| 客户端/站点 → 边车 | `GET`/`HEAD http://kizuna:8449/local/v1/media/{media_id}` | 流式媒体代理（支持 `Range` 206 与磁盘 LRU 缓存）；支持 `?exp=...&sig=...` 或站点后端同源代理直带 `Authorization: Bearer <secret>`（永不过期） |
 
 开启联邦以后，站点在发件箱写入消息（文字、图片、贴纸、引用、编辑、撤回、反应、拍一拍、投票）、已读水位、资料变更、账号注销、治理与退出联邦事件，边车自动完成签名、定序、投递与补发。
 
@@ -93,6 +95,7 @@ curl -s https://site-b.example/.well-known/kizuna | jq '.server, .capabilities, 
 | 白名单对端动态管理 | `kizuna peers list\|add\|remove`（`/local/v1/peers`） |
 | 用户/服务器屏蔽与解封 | `kizuna blocks list\|add\|remove`（`/local/v1/blocks`；解封服务器自动补发） |
 | 死信查看、重放与清理 | `kizuna dead-letters list\|replay\|delete`（`/local/v1/dead-letters`） |
+| 立即刷新影子用户资料 | `kizuna profiles refresh [--user <name@domain>]`（`POST /local/v1/profiles/refresh`） |
 | 立即生成快照 / 重建映射 | `kizuna snapshot` / `kizuna mappings rebuild` |
 
 ### Prometheus 指标
