@@ -95,6 +95,18 @@ func (e *Engine) prepareOutboundContent(eventType string, raw json.RawMessage) (
 		if c.Action != adapterv1.ReactionActionAdd && c.Action != adapterv1.ReactionActionRemove {
 			return nil, permanent(string(adapterv1.ErrorCodeInvalidRequest), "reaction action must be add or remove")
 		}
+		if c.Media != nil {
+			if strings.TrimSpace(c.Media.MediaID) == "" || strings.TrimSpace(c.Media.MimeType) == "" {
+				return nil, permanent(string(adapterv1.ErrorCodeInvalidRequest), "reaction media requires media_id and mime_type")
+			}
+			id, err := e.qualifyMediaID(c.Media.MediaID)
+			if err != nil {
+				return nil, permanent(string(adapterv1.ErrorCodeInvalidRequest), "invalid reaction media_id: %v", err)
+			}
+			c.Media.MediaID = id
+			// 不向对端暴露本站内网或明文链接，由接收方边车经媒体代理签名访问。
+			c.Media.URL = ""
+		}
 		return mustJSON(c), nil
 	case adapterv1.EventExtPat:
 		var c adapterv1.PatContent
@@ -226,6 +238,16 @@ func (e *Engine) validateAndCompleteRichOwner(ctx context.Context, tx store.Tx, 
 		}
 		if c.Action != adapterv1.ReactionActionAdd && c.Action != adapterv1.ReactionActionRemove {
 			return protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "invalid reaction action")
+		}
+		if c.Media != nil {
+			if strings.TrimSpace(c.Media.MediaID) == "" || strings.TrimSpace(c.Media.MimeType) == "" {
+				return protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "reaction media requires media_id and mime_type")
+			}
+			if _, _, err := media.ParseMediaID(c.Media.MediaID); err != nil {
+				return protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "invalid reaction media_id: %v", err)
+			}
+			c.Media.URL = ""
+			ev.Content = mustJSON(c)
 		}
 		target, err := tx.GetEventByID(ctx, c.TargetFederationID)
 		if errors.Is(err, store.ErrNotFound) || (err == nil && target.RoomID != room.ID) {
@@ -513,12 +535,21 @@ func (e *Engine) applyRichControlEvent(ctx context.Context, room store.Room, loc
 				return err
 			}
 		}
+		var reactionMedia *adapterv1.ReactionMedia
+		if c.Media != nil {
+			m := *c.Media
+			if m.MediaID != "" {
+				m.URL = e.signMediaURL(m.MediaID)
+			}
+			reactionMedia = &m
+		}
 		_, err := e.site.SetReaction(ctx, local, c.TargetFederationID, adapterv1.SetReactionRequest{
 			EventFederationID:  ev.ID,
 			SenderFederationID: ev.Sender,
 			Emoji:              c.Emoji,
 			Action:             c.Action,
 			Seq:                ev.Seq,
+			Media:              reactionMedia,
 		})
 		if site.IsStatus(err, http.StatusNotFound) {
 			return nil

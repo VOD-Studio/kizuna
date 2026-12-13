@@ -448,16 +448,17 @@ func (t *txn) GetRoomIDByLocal(ctx context.Context, localRoomID string) (string,
 
 func (t *txn) GetUserMapping(ctx context.Context, federationID string) (store.UserMapping, error) {
 	var (
-		u              store.UserMapping
-		stale          int
-		next, updateAt int64
+		u                 store.UserMapping
+		stale, anonymized int
+		next, updateAt    int64
 	)
-	err := t.tx.QueryRowContext(ctx, `SELECT federation_id, local_user_id, display_name, avatar_url, profile_stale, refresh_attempts, next_refresh_at, updated_at
+	err := t.tx.QueryRowContext(ctx, `SELECT federation_id, local_user_id, display_name, avatar_url, avatar_media_id, anonymized, profile_stale, refresh_attempts, next_refresh_at, updated_at
 		FROM user_map WHERE federation_id = ?`, federationID).
-		Scan(&u.FederationID, &u.LocalUserID, &u.DisplayName, &u.AvatarURL, &stale, &u.RefreshAttempts, &next, &updateAt)
+		Scan(&u.FederationID, &u.LocalUserID, &u.DisplayName, &u.AvatarURL, &u.AvatarMediaID, &anonymized, &stale, &u.RefreshAttempts, &next, &updateAt)
 	if err != nil {
 		return store.UserMapping{}, notFound(err)
 	}
+	u.Anonymized = anonymized == 1
 	u.ProfileStale = stale == 1
 	u.NextRefreshAt = fromMillis(next)
 	u.UpdatedAt = fromMillis(updateAt)
@@ -465,18 +466,24 @@ func (t *txn) GetUserMapping(ctx context.Context, federationID string) (store.Us
 }
 
 func (t *txn) UpsertUserMapping(ctx context.Context, u store.UserMapping) error {
-	_, err := t.tx.ExecContext(ctx, `INSERT INTO user_map (federation_id, local_user_id, display_name, avatar_url, profile_stale, refresh_attempts, next_refresh_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	_, err := t.tx.ExecContext(ctx, `INSERT INTO user_map (federation_id, local_user_id, display_name, avatar_url, avatar_media_id, anonymized, profile_stale, refresh_attempts, next_refresh_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (federation_id) DO UPDATE SET local_user_id = excluded.local_user_id, display_name = excluded.display_name,
-			avatar_url = excluded.avatar_url, profile_stale = excluded.profile_stale, refresh_attempts = excluded.refresh_attempts,
+			avatar_url = excluded.avatar_url, avatar_media_id = excluded.avatar_media_id, anonymized = excluded.anonymized,
+			profile_stale = excluded.profile_stale, refresh_attempts = excluded.refresh_attempts,
 			next_refresh_at = excluded.next_refresh_at, updated_at = excluded.updated_at`,
-		u.FederationID, u.LocalUserID, u.DisplayName, u.AvatarURL, boolInt(u.ProfileStale), u.RefreshAttempts, millis(u.NextRefreshAt), millis(u.UpdatedAt))
+		u.FederationID, u.LocalUserID, u.DisplayName, u.AvatarURL, u.AvatarMediaID, boolInt(u.Anonymized), boolInt(u.ProfileStale), u.RefreshAttempts, millis(u.NextRefreshAt), millis(u.UpdatedAt))
 	return err
 }
 
 func (t *txn) ListUsersToRefresh(ctx context.Context, now time.Time, limit int) ([]store.UserMapping, error) {
+	nowMS := millis(now)
 	rows, err := t.tx.QueryContext(ctx, `SELECT federation_id FROM user_map
-		WHERE profile_stale = 1 AND next_refresh_at <= ? ORDER BY next_refresh_at LIMIT ?`, millis(now), limit)
+		WHERE anonymized = 0 AND (
+			(profile_stale = 1 AND next_refresh_at <= ?)
+			OR (profile_stale = 0 AND next_refresh_at > 0 AND next_refresh_at <= ?)
+		)
+		ORDER BY next_refresh_at LIMIT ?`, nowMS, nowMS, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -501,6 +508,26 @@ func (t *txn) ListUsersToRefresh(ctx context.Context, now time.Time, limit int) 
 		out = append(out, u)
 	}
 	return out, nil
+}
+
+func (t *txn) MarkUsersForRefresh(ctx context.Context, federationID string, now time.Time) (int, error) {
+	nowMS := millis(now)
+	var (
+		res sql.Result
+		err error
+	)
+	if federationID != "" {
+		res, err = t.tx.ExecContext(ctx, `UPDATE user_map SET profile_stale = 1, refresh_attempts = 0, next_refresh_at = ?
+			WHERE federation_id = ? AND anonymized = 0`, nowMS, federationID)
+	} else {
+		res, err = t.tx.ExecContext(ctx, `UPDATE user_map SET profile_stale = 1, refresh_attempts = 0, next_refresh_at = ?
+			WHERE anonymized = 0 AND local_user_id <> ''`, nowMS)
+	}
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
 }
 
 func (t *txn) UpsertMessageMapping(ctx context.Context, m store.MessageMapping) error {

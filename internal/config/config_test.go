@@ -36,6 +36,13 @@ func TestParseAppliesDefaults(t *testing.T) {
 	if cfg.Media.FetchTimeout != 5*time.Minute || cfg.Media.CacheDir != "/var/lib/kizuna/media-cache" {
 		t.Fatalf("media defaults: %+v", cfg.Media)
 	}
+	if cfg.Tuning.ProfileRefreshTTL != 6*time.Hour {
+		t.Fatalf("profile_refresh_ttl default = %v, want 6h", cfg.Tuning.ProfileRefreshTTL)
+	}
+	shortTTL, err := Parse([]byte(validYAML + "media:\n  url_ttl: 2h\n"))
+	if err != nil || shortTTL.Tuning.ProfileRefreshTTL != time.Hour {
+		t.Fatalf("short url_ttl clamping: cfg=%+v err=%v", shortTTL, err)
+	}
 	if got := cfg.InsecurePeers(); len(got) != 1 || got[0] != "site-c.example" {
 		t.Fatalf("InsecurePeers = %v", got)
 	}

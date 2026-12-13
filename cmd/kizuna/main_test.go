@@ -146,6 +146,8 @@ func TestAdminSubcommandValidation(t *testing.T) {
 		{"blocks", "unknown"},
 		{"dead-letters"},
 		{"dead-letters", "unknown"},
+		{"profiles"},
+		{"profiles", "unknown"},
 		{"room", "unknown"},
 	} {
 		var out, errOut bytes.Buffer

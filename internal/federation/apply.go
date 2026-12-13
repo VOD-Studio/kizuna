@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	adapterv1 "github.com/VOD-Studio/kizuna/adapter/v1"
@@ -315,7 +317,14 @@ func (e *Engine) forgetShadow(ctx context.Context, user string) {
 	})
 }
 
-// ensureShadow 保证远端用户在本地站点有影子用户：首次出现时拉取真实资料，失败时用地址名回退并安排后台刷新。
+func (e *Engine) nextProfileRefresh(now time.Time) time.Time {
+	if e.profileRefreshTTL <= 0 {
+		return time.Time{}
+	}
+	return now.Add(e.profileRefreshTTL)
+}
+
+// ensureShadow 保证远端用户在本地站点有影子用户：首次出现时拉取真实资料并按 TTL 排程定时刷新，失败时用地址名回退并安排后台重试。
 func (e *Engine) ensureShadow(ctx context.Context, user string) error {
 	var cached store.UserMapping
 	err := e.store.View(ctx, func(tx store.Tx) error {
@@ -333,19 +342,26 @@ func (e *Engine) ensureShadow(ctx context.Context, user string) error {
 	if perr != nil {
 		return permanent("INVALID_EVENT", "invalid user %q", user)
 	}
-	display, bio, avatarURL, stale := name, "", "", true
+	display, bio, avatarMediaID, avatarURL, stale := name, "", "", "", true
+	stopRefresh := false
 	pctx, cancel := context.WithTimeout(ctx, profileTimeout)
 	p, err := e.remote.Profile(pctx, user)
 	cancel()
 	switch {
 	case err == nil && p.DisplayName != "":
-		display, bio, avatarURL, stale = p.DisplayName, p.Bio, e.signMediaURL(p.AvatarMediaID), false
+		display, bio, avatarMediaID, avatarURL, stale = p.DisplayName, p.Bio, p.AvatarMediaID, e.signMediaURL(p.AvatarMediaID), false
 	case err != nil && s2s.AsError(err).Code == protocol.CodePeerNotAllowed:
-		stale = false
+		stale, stopRefresh = false, true
 	case err != nil:
 		e.log.Info("profile unavailable, using fallback name", "user", user, "error", err)
 	}
-	shadow, err := e.site.UpsertShadowUser(ctx, adapterv1.UpsertShadowUserRequest{FederationID: user, DisplayName: display, AvatarURL: avatarURL, Bio: bio})
+	shadow, err := e.site.UpsertShadowUser(ctx, adapterv1.UpsertShadowUserRequest{
+		FederationID:  user,
+		DisplayName:   display,
+		AvatarURL:     avatarURL,
+		AvatarMediaID: avatarMediaID,
+		Bio:           bio,
+	})
 	if err != nil {
 		if site.IsRetryable(err) {
 			return err
@@ -353,9 +369,20 @@ func (e *Engine) ensureShadow(ctx context.Context, user string) error {
 		return permanent("SITE_REJECTED", "create shadow user %s: %v", user, err)
 	}
 	now := e.now()
-	mapping := store.UserMapping{FederationID: user, LocalUserID: shadow.LocalUserID, DisplayName: display, AvatarURL: avatarURL, ProfileStale: stale, UpdatedAt: now}
-	if stale {
+	mapping := store.UserMapping{
+		FederationID:  user,
+		LocalUserID:   shadow.LocalUserID,
+		DisplayName:   display,
+		AvatarURL:     avatarURL,
+		AvatarMediaID: avatarMediaID,
+		ProfileStale:  stale,
+		UpdatedAt:     now,
+	}
+	switch {
+	case stale:
 		mapping.NextRefreshAt = now.Add(e.base)
+	case !stopRefresh:
+		mapping.NextRefreshAt = e.nextProfileRefresh(now)
 	}
 	if err := e.store.Update(ctx, func(tx store.Tx) error { return tx.UpsertUserMapping(ctx, mapping) }); err != nil {
 		return err
@@ -366,7 +393,114 @@ func (e *Engine) ensureShadow(ctx context.Context, user string) error {
 	return nil
 }
 
-// refreshProfilesStep 重新拉取回退或过期的远端资料，并更新影子用户。
+// ErrInvalidProfileRefresh 表示手动刷新资料的参数不合法或目标不可刷新。
+var ErrInvalidProfileRefresh = errors.New("invalid profile refresh request")
+
+// ProfileRefreshReport 汇总一次手动触发的影子用户资料刷新结果。
+type ProfileRefreshReport struct {
+	Requested int      `json:"requested"`
+	Refreshed int      `json:"refreshed"`
+	Failed    int      `json:"failed"`
+	Users     []string `json:"users,omitempty"`
+}
+
+// RefreshProfiles 立即触发指定远端用户（或为空时全部未匿名影子用户）的资料重拉与头像链接续签。
+func (e *Engine) RefreshProfiles(ctx context.Context, federationID string) (ProfileRefreshReport, error) {
+	federationID = strings.TrimSpace(federationID)
+	now := e.now()
+	if federationID != "" {
+		_, domain, err := fedid.ParseUser(federationID)
+		if err != nil {
+			return ProfileRefreshReport{}, fmt.Errorf("%w: invalid federation_id %q: %w", ErrInvalidProfileRefresh, federationID, err)
+		}
+		if domain == e.domain {
+			return ProfileRefreshReport{}, fmt.Errorf("%w: cannot refresh local user %q as shadow profile", ErrInvalidProfileRefresh, federationID)
+		}
+		var existing store.UserMapping
+		if err := e.store.View(ctx, func(tx store.Tx) error {
+			var gerr error
+			existing, gerr = tx.GetUserMapping(ctx, federationID)
+			return gerr
+		}); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return ProfileRefreshReport{}, err
+		} else if err == nil && existing.Anonymized {
+			return ProfileRefreshReport{}, fmt.Errorf("%w: user %s is anonymized and cannot be refreshed", ErrInvalidProfileRefresh, federationID)
+		}
+		pctx, cancel := context.WithTimeout(ctx, profileTimeout)
+		p, err := e.remote.Profile(pctx, federationID)
+		cancel()
+		if err != nil {
+			return ProfileRefreshReport{Requested: 1, Failed: 1}, err
+		}
+		if strings.TrimSpace(p.DisplayName) == "" {
+			return ProfileRefreshReport{Requested: 1, Failed: 1}, fmt.Errorf("remote server returned empty display_name for %s", federationID)
+		}
+		avatarURL := e.signMediaURL(p.AvatarMediaID)
+		shadow, err := e.site.UpsertShadowUser(ctx, adapterv1.UpsertShadowUserRequest{
+			FederationID:  federationID,
+			DisplayName:   p.DisplayName,
+			AvatarURL:     avatarURL,
+			AvatarMediaID: p.AvatarMediaID,
+			Bio:           p.Bio,
+		})
+		if err != nil {
+			return ProfileRefreshReport{Requested: 1, Failed: 1}, err
+		}
+		updatedNow := e.now()
+		if err := e.store.Update(ctx, func(tx store.Tx) error {
+			return tx.UpsertUserMapping(ctx, store.UserMapping{
+				FederationID:    federationID,
+				LocalUserID:     shadow.LocalUserID,
+				DisplayName:     p.DisplayName,
+				AvatarURL:       avatarURL,
+				AvatarMediaID:   p.AvatarMediaID,
+				Anonymized:      false,
+				ProfileStale:    false,
+				RefreshAttempts: 0,
+				NextRefreshAt:   e.nextProfileRefresh(updatedNow),
+				UpdatedAt:       updatedNow,
+			})
+		}); err != nil {
+			return ProfileRefreshReport{}, err
+		}
+		return ProfileRefreshReport{Requested: 1, Refreshed: 1, Users: []string{federationID}}, nil
+	}
+
+	var requested int
+	if err := e.store.Update(ctx, func(tx store.Tx) error {
+		var err error
+		requested, err = tx.MarkUsersForRefresh(ctx, "", now)
+		return err
+	}); err != nil {
+		return ProfileRefreshReport{}, err
+	}
+	var due []store.UserMapping
+	if err := e.store.View(ctx, func(tx store.Tx) error {
+		var err error
+		due, err = tx.ListUsersToRefresh(ctx, now, refreshBatch)
+		return err
+	}); err != nil {
+		return ProfileRefreshReport{}, err
+	}
+	report := ProfileRefreshReport{Requested: requested}
+	for _, u := range due {
+		if ctx.Err() != nil {
+			break
+		}
+		if e.refreshOneProfile(ctx, u) {
+			report.Refreshed++
+			report.Users = append(report.Users, u.FederationID)
+		} else {
+			report.Failed++
+		}
+	}
+	if requested > len(due) {
+		notify(e.refreshWake)
+	}
+	return report, nil
+}
+
+// refreshProfilesStep 重新拉取回退、手动触发或到达 TTL 的远端资料，并更新影子用户与头像签名链接。
 func (e *Engine) refreshProfilesStep(ctx context.Context) bool {
 	var users []store.UserMapping
 	if err := e.store.View(ctx, func(tx store.Tx) error {
@@ -379,30 +513,59 @@ func (e *Engine) refreshProfilesStep(ctx context.Context) bool {
 	}
 	progressed := false
 	for _, u := range users {
-		pctx, cancel := context.WithTimeout(ctx, profileTimeout)
-		p, err := e.remote.Profile(pctx, u.FederationID)
-		cancel()
-		if err == nil && p.DisplayName != "" {
-			avatarURL := e.signMediaURL(p.AvatarMediaID)
-			var shadow adapterv1.ShadowUser
-			shadow, err = e.site.UpsertShadowUser(ctx, adapterv1.UpsertShadowUserRequest{FederationID: u.FederationID, DisplayName: p.DisplayName, AvatarURL: avatarURL, Bio: p.Bio})
-			if err == nil {
-				u.LocalUserID, u.DisplayName, u.AvatarURL, u.ProfileStale, u.RefreshAttempts, u.NextRefreshAt = shadow.LocalUserID, p.DisplayName, avatarURL, false, 0, time.Time{}
-				progressed = true
-			}
+		if e.refreshOneProfile(ctx, u) {
+			progressed = true
 		}
-		switch {
-		case err != nil && s2s.AsError(err).Code == protocol.CodePeerNotAllowed:
-			// 用户来自白名单外的服务器（多方联邦中由持有方转发）：资料永远无法拉取，保留回退名，停止刷新。
-			u.ProfileStale, u.RefreshAttempts, u.NextRefreshAt = false, 0, time.Time{}
-		case err != nil:
-			u.RefreshAttempts++
-			u.NextRefreshAt = e.now().Add(e.backoff(u.RefreshAttempts))
+	}
+	return progressed
+}
+
+func (e *Engine) refreshOneProfile(ctx context.Context, u store.UserMapping) bool {
+	if u.Anonymized {
+		u.ProfileStale, u.RefreshAttempts, u.NextRefreshAt = false, 0, time.Time{}
+		_ = e.store.Update(ctx, func(tx store.Tx) error { return tx.UpsertUserMapping(ctx, u) })
+		return false
+	}
+	pctx, cancel := context.WithTimeout(ctx, profileTimeout)
+	p, err := e.remote.Profile(pctx, u.FederationID)
+	cancel()
+	progressed := false
+	now := e.now()
+	if err == nil && p.DisplayName != "" {
+		avatarURL := e.signMediaURL(p.AvatarMediaID)
+		var shadow adapterv1.ShadowUser
+		shadow, err = e.site.UpsertShadowUser(ctx, adapterv1.UpsertShadowUserRequest{
+			FederationID:  u.FederationID,
+			DisplayName:   p.DisplayName,
+			AvatarURL:     avatarURL,
+			AvatarMediaID: p.AvatarMediaID,
+			Bio:           p.Bio,
+		})
+		if err == nil {
+			u.LocalUserID = shadow.LocalUserID
+			u.DisplayName = p.DisplayName
+			u.AvatarURL = avatarURL
+			u.AvatarMediaID = p.AvatarMediaID
+			u.ProfileStale = false
+			u.RefreshAttempts = 0
+			u.NextRefreshAt = e.nextProfileRefresh(now)
+			progressed = true
 		}
-		u.UpdatedAt = e.now()
-		if uerr := e.store.Update(ctx, func(tx store.Tx) error { return tx.UpsertUserMapping(ctx, u) }); uerr != nil {
-			e.log.Error("persist profile refresh", "user", u.FederationID, "error", uerr)
-		}
+	} else if err == nil {
+		err = errors.New("remote profile returned empty display_name")
+	}
+	switch {
+	case err != nil && (s2s.AsError(err).Code == protocol.CodePeerNotAllowed || s2s.AsError(err).Code == protocol.CodeUserNotFound):
+		// 用户来自白名单外服务器或已不存在：停止后续自动刷新，避免无效轮询。
+		u.ProfileStale, u.RefreshAttempts, u.NextRefreshAt = false, 0, time.Time{}
+	case err != nil:
+		u.ProfileStale = true
+		u.RefreshAttempts++
+		u.NextRefreshAt = now.Add(e.backoff(u.RefreshAttempts))
+	}
+	u.UpdatedAt = now
+	if uerr := e.store.Update(ctx, func(tx store.Tx) error { return tx.UpsertUserMapping(ctx, u) }); uerr != nil {
+		e.log.Error("persist profile refresh", "user", u.FederationID, "error", uerr)
 	}
 	return progressed
 }

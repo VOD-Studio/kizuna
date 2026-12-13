@@ -117,6 +117,8 @@ type Tuning struct {
 	RetryMax time.Duration `yaml:"retry_max"`
 	// RequestTimeout 是单次服务器间请求与适配接口请求的超时，默认 30s。
 	RequestTimeout time.Duration `yaml:"request_timeout"`
+	// ProfileRefreshTTL 是影子用户远端资料的定期重拉与头像签名续签周期；默认 6h（且缺省不超过 media.url_ttl 的一半）。
+	ProfileRefreshTTL time.Duration `yaml:"profile_refresh_ttl"`
 }
 
 // Media 描述边车媒体代理配置。
@@ -211,6 +213,13 @@ func (c *Config) applyDefaults() {
 	if c.Media.URLTTL == 0 {
 		c.Media.URLTTL = 24 * time.Hour
 	}
+	if c.Tuning.ProfileRefreshTTL == 0 {
+		ttl := 6 * time.Hour
+		if half := c.Media.URLTTL / 2; half > 0 && half < ttl {
+			ttl = half
+		}
+		c.Tuning.ProfileRefreshTTL = ttl
+	}
 	c.Media.ProxyBaseURL = strings.TrimRight(c.Media.ProxyBaseURL, "/")
 	c.Server.PublicURL = strings.TrimRight(c.Server.PublicURL, "/")
 	c.Site.AdapterURL = strings.TrimRight(c.Site.AdapterURL, "/")
@@ -276,6 +285,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Tuning.RequestTimeout <= 0 {
 		add("tuning.request_timeout 必须为正")
+	}
+	if c.Tuning.ProfileRefreshTTL <= 0 {
+		add("tuning.profile_refresh_ttl 必须为正")
 	}
 	if c.Media.MaxFileBytes <= 0 {
 		add("media.max_file_bytes 必须为正")

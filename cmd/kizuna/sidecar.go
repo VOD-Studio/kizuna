@@ -157,6 +157,7 @@ func runControl(cmd string, args []string, stdout, stderr io.Writer) int {
 	reason := fs.String("reason", "", "blocks add：屏蔽原因说明")
 	id := fs.Int64("id", 0, "dead-letters replay/delete：死信 ID")
 	limit := fs.Int("limit", 50, "dead-letters list：返回条数上限")
+	user := fs.String("user", "", "profiles refresh：指定刷新单个远端用户（name@domain），留空刷新全部")
 	if err := fs.Parse(args); err != nil {
 		return usageCode(err)
 	}
@@ -225,6 +226,8 @@ func runControl(cmd string, args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		method, path = http.MethodDelete, fmt.Sprintf("%s/%d", app.PathDeadLetters, *id)
+	case "profiles refresh":
+		method, path, body = http.MethodPost, app.PathProfilesRefresh, app.RefreshProfilesRequest{FederationID: *user}
 	case "mappings rebuild":
 		method, path = http.MethodPost, app.PathRebuild
 	case "snapshot":
