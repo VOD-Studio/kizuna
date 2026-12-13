@@ -90,6 +90,8 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts ...Opti
 		Domain:        cfg.Server.Domain,
 		Secret:        cfg.Site.Secret,
 		ProxyBaseURL:  proxyBase,
+		CacheDir:      cfg.Media.CacheDir,
+		FetchTimeout:  cfg.Media.FetchTimeout,
 		URLTTL:        cfg.Media.URLTTL,
 		MaxFileBytes:  cfg.Media.MaxFileBytes,
 		MaxCacheBytes: cfg.Media.MaxCacheBytes,
@@ -138,6 +140,7 @@ func (a *App) wellKnown() protocol.WellKnown {
 // Run 运行边车直到 ctx 取消。publicLn 与 localLn 为 nil 时按配置地址监听。
 func (a *App) Run(ctx context.Context, publicLn, localLn net.Listener) error {
 	defer a.db.Close()
+	defer a.media.Close()
 	if insecure := a.cfg.InsecurePeers(); len(insecure) > 0 {
 		a.log.Warn("plain HTTP is allowed for some peers; use only during integration (ADR-0006)", "peers", insecure)
 	}

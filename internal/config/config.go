@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -122,8 +123,12 @@ type Tuning struct {
 type Media struct {
 	// MaxFileBytes 是单个媒体文件的字节上限，默认 10 MiB。
 	MaxFileBytes int64 `yaml:"max_file_bytes"`
-	// MaxCacheBytes 是媒体代理本地缓存的总字节上限，默认 128 MiB。
+	// MaxCacheBytes 是媒体代理本地磁盘缓存的总字节上限，默认 128 MiB。
 	MaxCacheBytes int64 `yaml:"max_cache_bytes"`
+	// CacheDir 是媒体磁盘缓存目录；留空时默认使用 storage.path 同目录下的 media-cache。
+	CacheDir string `yaml:"cache_dir"`
+	// FetchTimeout 是单次流式媒体拉取与写入的超时上限，默认 5m。
+	FetchTimeout time.Duration `yaml:"fetch_timeout"`
 	// AllowedMIME 是允许代理的 MIME 类型白名单；为空时默认允许常见图片类型。
 	AllowedMIME []string `yaml:"allowed_mime"`
 	// ProxyBaseURL 是签发给本地站点访问代理媒体的基址（不含尾部斜杠）；为空时自动使用 http://<local_listen>。
@@ -193,6 +198,12 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Media.MaxCacheBytes == 0 {
 		c.Media.MaxCacheBytes = 128 << 20
+	}
+	if c.Media.CacheDir == "" {
+		c.Media.CacheDir = filepath.Join(filepath.Dir(c.Storage.Path), "media-cache")
+	}
+	if c.Media.FetchTimeout == 0 {
+		c.Media.FetchTimeout = 5 * time.Minute
 	}
 	if len(c.Media.AllowedMIME) == 0 {
 		c.Media.AllowedMIME = []string{"image/jpeg", "image/png", "image/gif", "image/webp", "image/avif"}
@@ -271,6 +282,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Media.MaxCacheBytes < c.Media.MaxFileBytes {
 		add("media.max_cache_bytes 不能小于 media.max_file_bytes")
+	}
+	if c.Media.FetchTimeout <= 0 {
+		add("media.fetch_timeout 必须为正")
 	}
 	if c.Media.URLTTL <= 0 {
 		add("media.url_ttl 必须为正")

@@ -642,16 +642,13 @@ func (e *Engine) PollState(ctx context.Context, pollID string) (store.Poll, []ad
 	return poll, tally, voters, err
 }
 
-// Media 实现 S2S 媒体拉取端点（委托给本机媒体代理，严禁开放代理）。
-func (e *Engine) Media(ctx context.Context, origin, mediaID string) (string, []byte, *protocol.Error) {
+// ServeMedia 实现 S2S 流式媒体拉取端点（委托给本机媒体代理，支持 HEAD 与 Range，严禁开放代理）。
+func (e *Engine) ServeMedia(w http.ResponseWriter, r *http.Request, origin, mediaID string) {
 	if e.media == nil {
-		return "", nil, protocol.Errorf(http.StatusNotFound, protocol.CodeMediaNotFound, false, "media proxy is not configured")
+		protocol.WriteError(w, protocol.Errorf(http.StatusNotFound, protocol.CodeMediaNotFound, false, "media proxy is not configured"))
+		return
 	}
-	blob, perr := e.media.ServeS2S(ctx, origin, mediaID)
-	if perr != nil {
-		return "", nil, perr
-	}
-	return blob.ContentType, blob.Data, nil
+	e.media.ServeS2SHTTP(w, r, origin, mediaID)
 }
 
 // isRoomAdmin 判断成员角色是否拥有房间治理权限。

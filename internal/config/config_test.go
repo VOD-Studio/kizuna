@@ -33,6 +33,9 @@ func TestParseAppliesDefaults(t *testing.T) {
 	if cfg.Tuning.OutboxWait != 25*time.Second || cfg.Tuning.RetryMax != 10*time.Minute || cfg.Storage.Snapshot.Keep != 8 {
 		t.Fatalf("tuning/storage defaults: %+v %+v", cfg.Tuning, cfg.Storage)
 	}
+	if cfg.Media.FetchTimeout != 5*time.Minute || cfg.Media.CacheDir != "/var/lib/kizuna/media-cache" {
+		t.Fatalf("media defaults: %+v", cfg.Media)
+	}
 	if got := cfg.InsecurePeers(); len(got) != 1 || got[0] != "site-c.example" {
 		t.Fatalf("InsecurePeers = %v", got)
 	}

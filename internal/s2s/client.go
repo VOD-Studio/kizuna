@@ -9,24 +9,33 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"time"
 
 	"github.com/VOD-Studio/kizuna/internal/fedid"
 	"github.com/VOD-Studio/kizuna/internal/protocol"
 )
 
-// maxResponseBytes 限制读取对端响应体的大小，防止恶意对端耗尽内存。
+// maxResponseBytes 限制读取对端 JSON 响应体的大小，防止恶意对端耗尽内存。
 const maxResponseBytes = 16 << 20
 
 // Client 发送签名的服务器间请求。返回的错误恒为 *protocol.Error。
 type Client struct {
-	peers  *Peers
-	signer *Signer
-	http   *http.Client
+	peers     *Peers
+	signer    *Signer
+	http      *http.Client
+	mediaHTTP *http.Client
 }
 
 // NewClient 创建服务器间客户端。
 func NewClient(peers *Peers, signer *Signer, httpClient *http.Client) *Client {
-	return &Client{peers: peers, signer: signer, http: httpClient}
+	mediaHTTP := NewMediaHTTPClient(30 * time.Second)
+	if httpClient != nil {
+		mediaHTTP = &http.Client{
+			Transport:     httpClient.Transport,
+			CheckRedirect: httpClient.CheckRedirect,
+		}
+	}
+	return &Client{peers: peers, signer: signer, http: httpClient, mediaHTTP: mediaHTTP}
 }
 
 // Submit 把镜像方事件提交给持有方定序，返回定序后的事件。
@@ -60,43 +69,49 @@ func (c *Client) Profile(ctx context.Context, user string) (protocol.Profile, er
 	return resp, err
 }
 
-// GetMedia 通过签名端点从白名单对端拉取原始媒体字节流，受 maxBytes 上限约束。
-func (c *Client) GetMedia(ctx context.Context, domain, mediaID string, maxBytes int64) (string, []byte, error) {
+// OpenMedia 通过签名端点从白名单对端流式拉取原始媒体（支持 GET / HEAD 与可选 Range 请求头）。
+// 响应体大小不再受 JSON 16 MiB 上限截断，改由调用方（媒体代理）严格按 media.max_file_bytes 限流。
+// 状态码为 200、206 或 416 时 err 为 nil，调用方必须关闭返回的 body（非 nil 时）。
+func (c *Client) OpenMedia(ctx context.Context, domain, mediaID, method, rangeHeader string) (int, http.Header, io.ReadCloser, error) {
+	if method == "" {
+		method = http.MethodGet
+	}
+	if method != http.MethodGet && method != http.MethodHead {
+		return 0, nil, nil, protocol.Errorf(http.StatusMethodNotAllowed, protocol.CodeInvalidRequest, false, "unsupported media method %q", method)
+	}
 	peer, ok := c.peers.Get(domain)
 	if !ok || c.peers.IsBlocked(domain) {
-		return "", nil, protocol.Errorf(http.StatusForbidden, protocol.CodePeerNotAllowed, false, "server %q is not an allowed peer", domain)
+		return 0, nil, nil, protocol.Errorf(http.StatusForbidden, protocol.CodePeerNotAllowed, false, "server %q is not an allowed peer", domain)
 	}
 	target := peer.Endpoint.String() + protocol.PathPrefix + "/media/" + url.PathEscape(mediaID)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	req, err := http.NewRequestWithContext(ctx, method, target, nil)
 	if err != nil {
-		return "", nil, protocol.Errorf(0, protocol.CodeInvalidRequest, false, "build media request: %v", err)
+		return 0, nil, nil, protocol.Errorf(0, protocol.CodeInvalidRequest, false, "build media request: %v", err)
+	}
+	if rangeHeader != "" {
+		req.Header.Set("Range", rangeHeader)
 	}
 	if err := c.signer.Sign(req, nil); err != nil {
-		return "", nil, protocol.Errorf(0, protocol.CodeInternalError, true, "sign media request: %v", err)
+		return 0, nil, nil, protocol.Errorf(0, protocol.CodeInternalError, true, "sign media request: %v", err)
 	}
-	resp, err := c.http.Do(req)
+	resp, err := c.mediaHTTP.Do(req)
 	if err != nil {
 		if errors.Is(err, errRedirect) {
-			return "", nil, protocol.Errorf(0, protocol.CodeNetwork, true, "GET %s media: peer answered with a redirect", domain)
+			return 0, nil, nil, protocol.Errorf(0, protocol.CodeNetwork, true, "%s %s media: peer answered with a redirect", method, domain)
 		}
-		return "", nil, protocol.Errorf(0, protocol.CodeNetwork, true, "GET %s media: %v", domain, err)
+		return 0, nil, nil, protocol.Errorf(0, protocol.CodeNetwork, true, "%s %s media: %v", method, domain, err)
 	}
-	defer resp.Body.Close()
-	limit := maxBytes
-	if limit <= 0 || limit > maxResponseBytes {
-		limit = maxResponseBytes
+	switch resp.StatusCode {
+	case http.StatusOK, http.StatusPartialContent, http.StatusRequestedRangeNotSatisfiable:
+		return resp.StatusCode, resp.Header, resp.Body, nil
+	default:
+		defer resp.Body.Close()
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		if err != nil {
+			return 0, nil, nil, protocol.Errorf(resp.StatusCode, protocol.CodeNetwork, true, "read media error response: %v", err)
+		}
+		return 0, nil, nil, protocol.DecodeError(resp.StatusCode, raw)
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil {
-		return "", nil, protocol.Errorf(resp.StatusCode, protocol.CodeNetwork, true, "read media response: %v", err)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return "", nil, protocol.DecodeError(resp.StatusCode, raw)
-	}
-	if int64(len(raw)) > limit {
-		return "", nil, protocol.Errorf(http.StatusRequestEntityTooLarge, protocol.CodePayloadTooLarge, false, "media response exceeds %d bytes", limit)
-	}
-	return resp.Header.Get("Content-Type"), raw, nil
 }
 
 // SendEphemeral 向对端瞬态通道发送正在输入或在线状态事件（不重试、不补发）。
