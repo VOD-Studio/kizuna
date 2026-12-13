@@ -267,6 +267,10 @@ func (s *Site) handleSetReaction(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, "invalid reaction action", false)
 		return
 	}
+	if req.Media != nil && (strings.TrimSpace(req.Media.MediaID) == "" || strings.TrimSpace(req.Media.MimeType) == "") {
+		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, "reaction media requires media_id and mime_type", false)
+		return
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -295,16 +299,26 @@ func (s *Site) handleSetReaction(w http.ResponseWriter, r *http.Request) {
 		emoji:       req.Emoji,
 	}
 	active := req.Action == adapterv1.ReactionActionAdd
+	var mediaCopy *adapterv1.ReactionMedia
+	if req.Media != nil {
+		cp := *req.Media
+		mediaCopy = &cp
+	}
 	if active {
 		rs.reactions[key] = true
+		if mediaCopy != nil {
+			rs.reactionMedia[key] = mediaCopy
+		}
 	} else {
 		delete(rs.reactions, key)
+		delete(rs.reactionMedia, key)
 	}
 	rec := adapterv1.ReactionRecord{
 		MessageFederationID: msgFedID,
 		SenderFederationID:  req.SenderFederationID,
 		Emoji:               req.Emoji,
 		Active:              active,
+		Media:               mediaCopy,
 	}
 	rs.reactionEvents[req.EventFederationID] = rec
 	writeJSON(w, http.StatusOK, rec)

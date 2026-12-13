@@ -47,6 +47,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		return runControl("mappings rebuild", args[2:], stdout, stderr)
+	case "profiles":
+		if len(args) < 2 || args[1] != "refresh" {
+			printUsage(stderr)
+			return 2
+		}
+		return runControl("profiles refresh", args[2:], stdout, stderr)
 	case "peers":
 		if len(args) < 2 || (args[1] != "list" && args[1] != "add" && args[1] != "remove") {
 			printUsage(stderr)
@@ -84,6 +90,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  peers               对端白名单管理：list、add、remove")
 	fmt.Fprintln(w, "  blocks              屏蔽列表管理：list、add、remove")
 	fmt.Fprintln(w, "  dead-letters        死信管理：list、replay、delete")
+	fmt.Fprintln(w, "  profiles refresh    立即重拉远端影子用户资料与头像链接（可选 --user）")
 	fmt.Fprintln(w, "  mappings rebuild    从站点重建 ID 映射")
 	fmt.Fprintln(w, "  snapshot            立即生成数据库快照")
 	fmt.Fprintln(w, "  status              查看运行状态与最近的死信")

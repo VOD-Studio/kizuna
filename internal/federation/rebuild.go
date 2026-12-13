@@ -138,9 +138,14 @@ func (e *Engine) RebuildMappings(ctx context.Context) (RebuildReport, error) {
 			report.RecoveredMirrorRooms++
 		}
 		for _, u := range shadow {
+			nextRefresh := now
+			if u.Anonymized {
+				nextRefresh = time.Time{}
+			}
 			if err := tx.UpsertUserMapping(ctx, store.UserMapping{
 				FederationID: u.FederationID, LocalUserID: u.LocalUserID, DisplayName: u.DisplayName,
-				ProfileStale: !u.Anonymized, NextRefreshAt: now, UpdatedAt: now,
+				AvatarURL: u.AvatarURL, AvatarMediaID: u.AvatarMediaID, Anonymized: u.Anonymized,
+				ProfileStale: !u.Anonymized, NextRefreshAt: nextRefresh, UpdatedAt: now,
 			}); err != nil {
 				return err
 			}

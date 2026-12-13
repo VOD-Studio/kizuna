@@ -48,10 +48,11 @@ description: Use when integrating an existing chat site backend (any language) w
   - `GET /users/{local_user_id}`、`GET /rooms`、`GET /rooms/{room_id}`、`GET /rooms/{room_id}/members`
   - `PUT /rooms/{room_id}/federation`、`POST /rooms/{room_id}/invitations`
 - **阶段 B — 富消息与媒体代理**（按实现追加 `core.media`、`core.reply`、`core.edit`、`core.redact`、`ext.reaction`、`ext.sticker`、`ext.pat`、`ext.poll`）
-  - `GET /media/{media_id}`（返回原始字节与准确 `Content-Type`）
+  - `GET /media/{media_id}`（返回原始字节与准确 `Content-Type`；若支持视频播放建议支持 HTTP `Range` 返回 `206` 与 `HEAD`）
+  - `kizuna.message.media` 入站须遍历完整 `items[]` 数组并持久化全部媒体条目，不可仅取 `items[0]`
   - `PATCH /rooms/{room_id}/messages/{federation_id}`（已撤回消息返回 `409 CONFLICT`）
   - `POST /rooms/{room_id}/messages/{federation_id}/redact`（**强制清除正文与 `fallback_text` 并置 `redacted: true`**）
-  - `PUT /rooms/{room_id}/messages/{federation_id}/reactions`
+  - `PUT /rooms/{room_id}/messages/{federation_id}/reactions`（支持可选嵌套 `media` 对象承载自定义图片表情，`emoji` 仍为聚合与移除规范键）
   - 确保 `POST /rooms/{room_id}/messages` 在被引用消息缺失时正常落盘降级，不返回 404/400。
 - **阶段 C — 跨站私聊与实时状态**（追加 `core.dm`、`core.read`、`core.ephemeral`）
   - `POST /direct-messages`（按 `txn_id` 幂等，影子用户返 `403 SHADOW_USER_FORBIDDEN`）
@@ -68,7 +69,8 @@ description: Use when integrating an existing chat site backend (any language) w
 - 群管理员点击「开启联邦 / 退出联邦」时调用 `POST /local/v1/rooms/{id}/federate` 或 `/unfederate`。
 - 用户发起跨站私聊时调用 `POST /local/v1/direct-messages`（若边车返回 `403 DM_FORBIDDEN`，向用户提示无共同房间或对方关闭私聊）。
 - 正在输入 / 在线状态可调用 `POST /local/v1/ephemeral`（不要传任何离线时间字段）。
-- 前端渲染远端图片、贴纸、头像时，直接加载边车写入的签名代理 `url`（或通过站点反代 `/local/v1/media/` 转发到边车）。
+- 前端渲染远端图片、视频、贴纸、自定义表情、头像时，既可使用边车写入的签名代理 `url`，也推荐由站点后端同源代理携带 `Authorization: Bearer <shared-secret>` 转发到 `/local/v1/media/{media_id}`（支持 `Range` 206 流式播放且永不过期）。
+- 需立即同步远端陈旧头像或昵称时，可调用 `POST /local/v1/profiles/refresh`（可选传入 `federation_id`）；常规场景边车也会按 `tuning.profile_refresh_ttl` 自动定时刷新。
 
 ### 第 5 步：用 `kizuna conformance` 闭环验收
 

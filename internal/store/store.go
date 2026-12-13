@@ -153,11 +153,14 @@ type DeadLetter struct {
 
 // UserMapping 是远端用户在本地站点的影子用户映射与资料缓存。
 type UserMapping struct {
-	FederationID string
-	LocalUserID  string
-	DisplayName  string
-	AvatarURL    string
-	// ProfileStale 表示资料是回退值或已过期，需要后台重新拉取。
+	FederationID  string
+	LocalUserID   string
+	DisplayName   string
+	AvatarURL     string
+	AvatarMediaID string
+	// Anonymized 标记该远端账号已注销匿名化，定时与手动刷新均须跳过。
+	Anonymized bool
+	// ProfileStale 表示资料是回退值或被标记为立即重拉，需要后台重新拉取。
 	ProfileStale    bool
 	RefreshAttempts int
 	NextRefreshAt   time.Time
@@ -349,8 +352,10 @@ type MappingRepo interface {
 	GetRoomIDByLocal(ctx context.Context, localRoomID string) (string, error)
 	GetUserMapping(ctx context.Context, federationID string) (UserMapping, error)
 	UpsertUserMapping(ctx context.Context, u UserMapping) error
-	// ListUsersToRefresh 返回资料过期且退避已到期的影子用户。
+	// ListUsersToRefresh 返回资料过期、退避到期或到达 TTL 刷新时间的未匿名影子用户。
 	ListUsersToRefresh(ctx context.Context, now time.Time, limit int) ([]UserMapping, error)
+	// MarkUsersForRefresh 将指定用户（或为空时全部未匿名已映射影子用户）标记为立即刷新，返回受影响数量。
+	MarkUsersForRefresh(ctx context.Context, federationID string, now time.Time) (int, error)
 	UpsertMessageMapping(ctx context.Context, m MessageMapping) error
 	GetMessageMapping(ctx context.Context, federationID string) (MessageMapping, error)
 	// ClearMappings 清空全部映射表，供重建流程使用。

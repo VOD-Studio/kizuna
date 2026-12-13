@@ -534,10 +534,11 @@ func (e *Engine) handleRemoteUserEvent(ctx context.Context, origin string, ev pr
 		}
 		avatarURL := e.signMediaURL(p.AvatarMediaID)
 		shadow, err := e.site.UpsertShadowUser(ctx, adapterv1.UpsertShadowUserRequest{
-			FederationID: ev.Sender,
-			DisplayName:  p.DisplayName,
-			AvatarURL:    avatarURL,
-			Bio:          p.Bio,
+			FederationID:  ev.Sender,
+			DisplayName:   p.DisplayName,
+			AvatarURL:     avatarURL,
+			AvatarMediaID: p.AvatarMediaID,
+			Bio:           p.Bio,
 		})
 		if err != nil {
 			if site.IsRetryable(err) {
@@ -547,12 +548,15 @@ func (e *Engine) handleRemoteUserEvent(ctx context.Context, origin string, ev pr
 		}
 		if err := e.store.Update(ctx, func(tx store.Tx) error {
 			return tx.UpsertUserMapping(ctx, store.UserMapping{
-				FederationID: ev.Sender,
-				LocalUserID:  shadow.LocalUserID,
-				DisplayName:  p.DisplayName,
-				AvatarURL:    avatarURL,
-				ProfileStale: false,
-				UpdatedAt:    now,
+				FederationID:  ev.Sender,
+				LocalUserID:   shadow.LocalUserID,
+				DisplayName:   p.DisplayName,
+				AvatarURL:     avatarURL,
+				AvatarMediaID: p.AvatarMediaID,
+				Anonymized:    false,
+				ProfileStale:  false,
+				NextRefreshAt: e.nextProfileRefresh(now),
+				UpdatedAt:     now,
 			})
 		}); err != nil {
 			return nil, err
@@ -582,12 +586,15 @@ func (e *Engine) handleRemoteUserEvent(ctx context.Context, origin string, ev pr
 		}
 		if err := e.store.Update(ctx, func(tx store.Tx) error {
 			return tx.UpsertUserMapping(ctx, store.UserMapping{
-				FederationID: ev.Sender,
-				LocalUserID:  shadow.LocalUserID,
-				DisplayName:  shadow.DisplayName,
-				AvatarURL:    "",
-				ProfileStale: false,
-				UpdatedAt:    now,
+				FederationID:  ev.Sender,
+				LocalUserID:   shadow.LocalUserID,
+				DisplayName:   shadow.DisplayName,
+				AvatarURL:     "",
+				AvatarMediaID: "",
+				Anonymized:    true,
+				ProfileStale:  false,
+				NextRefreshAt: time.Time{},
+				UpdatedAt:     now,
 			})
 		}); err != nil {
 			return nil, err

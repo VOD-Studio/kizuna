@@ -3,12 +3,14 @@ package app
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"time"
 
 	adapterv1 "github.com/VOD-Studio/kizuna/adapter/v1"
 	"github.com/VOD-Studio/kizuna/internal/config"
+	"github.com/VOD-Studio/kizuna/internal/federation"
 	"github.com/VOD-Studio/kizuna/internal/keys"
 	"github.com/VOD-Studio/kizuna/internal/store"
 )
@@ -75,6 +77,11 @@ type KeySummary struct {
 // PrepareKeyRequest 是预发布新密钥的请求体。
 type PrepareKeyRequest struct {
 	ValidFor string `json:"valid_for,omitempty"`
+}
+
+// RefreshProfilesRequest 是手动触发影子用户资料刷新的请求体；federation_id 留空表示刷新全部未匿名影子用户。
+type RefreshProfilesRequest struct {
+	FederationID string `json:"federation_id,omitempty"`
 }
 
 func (a *App) handleMetrics(w http.ResponseWriter, r *http.Request) {
@@ -328,4 +335,22 @@ func (a *App) handleRemoveBlock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "unblocked", "kind": kind, "target": target})
+}
+
+func (a *App) handleRefreshProfiles(w http.ResponseWriter, r *http.Request) {
+	var req RefreshProfilesRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, "invalid refresh profiles request", false)
+		return
+	}
+	report, err := a.engine.RefreshProfiles(r.Context(), req.FederationID)
+	if err != nil {
+		if errors.Is(err, federation.ErrInvalidProfileRefresh) {
+			writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, err.Error(), false)
+			return
+		}
+		writeError(w, http.StatusBadGateway, adapterv1.ErrorCodeInternalError, err.Error(), true)
+		return
+	}
+	writeJSON(w, http.StatusOK, report)
 }

@@ -111,6 +111,7 @@ type roomState struct {
 	redactEvents   map[string]bool
 	reactionEvents map[string]adapterv1.ReactionRecord
 	reactions      map[reactionKey]bool
+	reactionMedia  map[reactionKey]*adapterv1.ReactionMedia
 	readReceipts   map[string]adapterv1.ReadReceipt
 	ephemerals     []RecordedEphemeral
 }
@@ -236,6 +237,7 @@ func newRoomState(r adapterv1.Room, now time.Time) *roomState {
 		redactEvents:   make(map[string]bool),
 		reactionEvents: make(map[string]adapterv1.ReactionRecord),
 		reactions:      make(map[reactionKey]bool),
+		reactionMedia:  make(map[reactionKey]*adapterv1.ReactionMedia),
 		readReceipts:   make(map[string]adapterv1.ReadReceipt),
 	}
 }
@@ -513,14 +515,15 @@ func (s *Site) pollOutbox(ctx context.Context, after string, limit, waitSec int)
 
 func (s *Site) shadowUserViewLocked(st *localUserState) adapterv1.ShadowUser {
 	return adapterv1.ShadowUser{
-		LocalUserID:  st.user.LocalUserID,
-		FederationID: st.user.FederationID,
-		DisplayName:  st.user.DisplayName,
-		AvatarURL:    st.user.AvatarURL,
-		Bio:          st.user.Bio,
-		CanLogin:     false,
-		Anonymized:   st.anonymized,
-		UpdatedAt:    st.updatedAt,
+		LocalUserID:   st.user.LocalUserID,
+		FederationID:  st.user.FederationID,
+		DisplayName:   st.user.DisplayName,
+		AvatarURL:     st.user.AvatarURL,
+		AvatarMediaID: st.user.AvatarMediaID,
+		Bio:           st.user.Bio,
+		CanLogin:      false,
+		Anonymized:    st.anonymized,
+		UpdatedAt:     st.updatedAt,
 	}
 }
 

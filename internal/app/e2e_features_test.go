@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	adapterv1 "github.com/VOD-Studio/kizuna/adapter/v1"
 	"github.com/VOD-Studio/kizuna/conformance/refsite"
 	"github.com/VOD-Studio/kizuna/internal/app"
+	"github.com/VOD-Studio/kizuna/internal/federation"
 	"github.com/VOD-Studio/kizuna/internal/keys"
 	"github.com/VOD-Studio/kizuna/internal/site"
 	"github.com/VOD-Studio/kizuna/internal/store"
@@ -885,5 +887,202 @@ func TestE2EP4MirrorUnfederateAndInviteRevoke(t *testing.T) {
 	time.Sleep(250 * time.Millisecond)
 	if ms, _ := b.messages(mirror); len(ms) != 0 {
 		t.Fatalf("B received messages after unfederating: %+v", ms)
+	}
+}
+
+func TestE2ECustomImageReactionStreamingRangeAndProfileRefresh(t *testing.T) {
+	a, b := newNode(t, "A", true), newNode(t, "B", true)
+	a.configure(b)
+	b.configure(a)
+	// 允许视频 MP4 并启用较短资料刷新 TTL 以验证自动续签与重拉。
+	a.cfg.Media.AllowedMIME = append(a.cfg.Media.AllowedMIME, "video/mp4")
+	b.cfg.Media.AllowedMIME = append(b.cfg.Media.AllowedMIME, "video/mp4")
+	b.cfg.Tuning.ProfileRefreshTTL = 200 * time.Millisecond
+	a.start()
+	b.start()
+	t.Cleanup(func() { a.stop(); b.stop() })
+
+	alice, bob := refsite.DefaultLocalUserID, refsite.DefaultLocalUserID
+	var room adapterv1.Room
+	if code := a.local(http.MethodPost, "/local/v1/rooms/"+refsite.DefaultRoomID+"/federate", app.FederateRequest{ActorLocalUserID: alice}, &room); code != http.StatusOK {
+		t.Fatalf("federate status %d", code)
+	}
+	fedRoom := room.FederationRoomID
+	conformanceInvite(t, a, refsite.DefaultRoomID, alice, b.user(bob), "inv-v02")
+	var mirror string
+	eventually(t, "mirror room ready on B", func() error {
+		var err error
+		mirror, err = b.mirrorRoom(fedRoom)
+		if err != nil {
+			return err
+		}
+		m, err := b.member(mirror, bob)
+		if err != nil || !m.Active {
+			return fmt.Errorf("bob not active: %+v %w", m, err)
+		}
+		return nil
+	})
+
+	// 1. 视频跨站 Range 流式播放（206）+ HEAD + 本地代理 Bearer 鉴权。
+	sampleMP4 := append([]byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0x00, 0x00, 0x02, 0x00, 'i', 's', 'o', 'm', 'm', 'p', '4', '1'}, bytes.Repeat([]byte("0123456789abcdef"), 256)...)
+	a.ref.PutLocalMedia("clip-1", "video/mp4", sampleMP4)
+	a.ref.PutLocalMedia("emoji-wave", "image/png", samplePNG)
+	a.ref.PutLocalMedia("av-silent-1", "image/png", samplePNG)
+	av2PNG := append(append([]byte(nil), samplePNG...), []byte("v2")...)
+	a.ref.PutLocalMedia("av-silent-2", "image/png", av2PNG)
+
+	videoPayload, _ := json.Marshal(adapterv1.MediaMessageContent{
+		Items: []adapterv1.MediaItem{{MediaID: "clip-1", MimeType: "video/mp4", Size: int64(len(sampleMP4))}},
+	})
+	if _, err := a.ref.LocalSendRichMessage(refsite.DefaultRoomID, alice, "txn-vid-1", adapterv1.EventMessageMedia, videoPayload, "[视频]", ""); err != nil {
+		t.Fatal(err)
+	}
+	var vidRec adapterv1.MessageRecord
+	eventually(t, "B receives video media message", func() error {
+		recs, err := b.allRecords(mirror)
+		if err != nil {
+			return err
+		}
+		for _, r := range recs {
+			if r.EventType == adapterv1.EventMessageMedia {
+				vidRec = r
+				return nil
+			}
+		}
+		return fmt.Errorf("video message not on B yet")
+	})
+	var vmc adapterv1.MediaMessageContent
+	if err := json.Unmarshal(vidRec.Content, &vmc); err != nil || len(vmc.Items) != 1 {
+		t.Fatalf("unexpected video content: %s", string(vidRec.Content))
+	}
+	// 通过签名 URL 发中段 Range 请求，验证跨站 206 流式透传。
+	rangeReq, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, vmc.Items[0].URL, nil)
+	rangeReq.Header.Set("Range", "bytes=100-255")
+	rangeResp, err := http.DefaultClient.Do(rangeReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rangeBody, _ := io.ReadAll(rangeResp.Body)
+	_ = rangeResp.Body.Close()
+	if rangeResp.StatusCode != http.StatusPartialContent || !bytes.Equal(rangeBody, sampleMP4[100:256]) || rangeResp.Header.Get("Accept-Ranges") != "bytes" {
+		t.Fatalf("cross-site video range status=%d len=%d accept=%q", rangeResp.StatusCode, len(rangeBody), rangeResp.Header.Get("Accept-Ranges"))
+	}
+	// 通过内网 Bearer 鉴权（无需 exp/sig）直接向 B 本地代理发 HEAD 与 Range。
+	bearerURL := "http://" + b.localAddr + "/local/v1/media/" + url.PathEscape(vmc.Items[0].MediaID)
+	headReq, _ := http.NewRequestWithContext(context.Background(), http.MethodHead, bearerURL, nil)
+	headReq.Header.Set(adapterv1.HeaderAuthorization, adapterv1.AuthSchemeBearer+testSecret)
+	headResp, err := http.DefaultClient.Do(headReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = headResp.Body.Close()
+	if headResp.StatusCode != http.StatusOK || headResp.ContentLength != int64(len(sampleMP4)) {
+		t.Fatalf("bearer media HEAD status=%d len=%d want %d", headResp.StatusCode, headResp.ContentLength, len(sampleMP4))
+	}
+
+	// 2. 自定义图片表情反应（嵌套 media）：出站清内网 URL + 补全联邦 ID，入站签名代理 URL，移除仅需 emoji。
+	if err := a.ref.LocalSetReactionWithMedia(refsite.DefaultRoomID, alice, vidRec.FederationID, ":custom_wave:", adapterv1.ReactionActionAdd, &adapterv1.ReactionMedia{
+		MediaID:  "emoji-wave",
+		URL:      "http://intranet-leak.local/secret.png",
+		MimeType: "image/png",
+		Width:    64,
+		Height:   64,
+		Alt:      "挥手",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wantKey := vidRec.FederationID + "|" + a.user(alice) + "|:custom_wave:"
+	var customProxyURL string
+	eventually(t, "B receives custom image reaction with signed media URL", func() error {
+		rm := b.ref.ReactionMedia(mirror)
+		m, ok := rm[wantKey]
+		if !ok || m == nil {
+			return fmt.Errorf("custom reaction media not yet on B: %v", rm)
+		}
+		if m.MediaID != "emoji-wave@"+a.addr || strings.Contains(m.URL, "intranet-leak") || !strings.Contains(m.URL, "/local/v1/media/") {
+			return fmt.Errorf("unexpected custom reaction media: %+v", m)
+		}
+		customProxyURL = m.URL
+		return nil
+	})
+	emResp, err := http.Get(customProxyURL) //nolint:gosec // 本地测试代理地址。
+	if err != nil {
+		t.Fatal(err)
+	}
+	emBody, _ := io.ReadAll(emResp.Body)
+	_ = emResp.Body.Close()
+	if emResp.StatusCode != http.StatusOK || !bytes.Equal(emBody, samplePNG) {
+		t.Fatalf("custom reaction proxy fetch status=%d len=%d", emResp.StatusCode, len(emBody))
+	}
+	if err := a.ref.LocalSetReaction(refsite.DefaultRoomID, alice, vidRec.FederationID, ":custom_wave:", adapterv1.ReactionActionRemove); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "custom image reaction removed on both sites", func() error {
+		if b.ref.Reactions(mirror)[wantKey] || a.ref.Reactions(refsite.DefaultRoomID)[wantKey] {
+			return fmt.Errorf("custom reaction still active")
+		}
+		return nil
+	})
+
+	// 3. 资料静默变更（对端未发 kizuna.user.profile）：手动 POST /local/v1/profiles/refresh 立即刷新 + 校验 avatar_media_id。
+	if err := a.ref.SetLocalProfileSilent(alice, "Alice Manual Refreshed", "av-silent-1", "manual bio"); err != nil {
+		t.Fatal(err)
+	}
+	var report federation.ProfileRefreshReport
+	if code := b.local(http.MethodPost, app.PathProfilesRefresh, app.RefreshProfilesRequest{FederationID: a.user(alice)}, &report); code != http.StatusOK || report.Refreshed != 1 {
+		t.Fatalf("manual single profile refresh = status=%d report=%+v", code, report)
+	}
+	page, err := b.site.ListShadowUsers(context.Background(), "", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundManual := false
+	for _, u := range page.Items {
+		if u.FederationID == a.user(alice) {
+			if u.DisplayName != "Alice Manual Refreshed" || u.AvatarMediaID != "av-silent-1@"+a.addr || !strings.Contains(u.AvatarURL, "/local/v1/media/") {
+				t.Fatalf("shadow user after manual refresh = %+v", u)
+			}
+			foundManual = true
+		}
+	}
+	if !foundManual {
+		t.Fatalf("alice shadow user not found on B")
+	}
+
+	// 4. 资料再次静默变更：不手动触发也不发事件，验证后台 TTL 定时自动重拉生效。
+	if err := a.ref.SetLocalProfileSilent(alice, "Alice TTL Refreshed", "av-silent-2", "ttl bio"); err != nil {
+		t.Fatal(err)
+	}
+	var refreshedAvatarURL string
+	eventually(t, "B automatically refreshes shadow profile via TTL", func() error {
+		p, err := b.site.ListShadowUsers(context.Background(), "", 100)
+		if err != nil {
+			return err
+		}
+		for _, u := range p.Items {
+			if u.FederationID == a.user(alice) && u.DisplayName == "Alice TTL Refreshed" && u.AvatarMediaID == "av-silent-2@"+a.addr {
+				refreshedAvatarURL = u.AvatarURL
+				return nil
+			}
+		}
+		return fmt.Errorf("shadow profile not yet TTL-refreshed: %+v", p.Items)
+	})
+	av2Resp, err := http.Get(refreshedAvatarURL) //nolint:gosec // 本地测试代理地址。
+	if err != nil {
+		t.Fatal(err)
+	}
+	av2Body, _ := io.ReadAll(av2Resp.Body)
+	_ = av2Resp.Body.Close()
+	if av2Resp.StatusCode != http.StatusOK || !bytes.Equal(av2Body, av2PNG) {
+		t.Fatalf("refreshed avatar proxy fetch status=%d len=%d", av2Resp.StatusCode, len(av2Body))
+	}
+
+	// 全量手动刷新与非法用户校验。
+	var allReport federation.ProfileRefreshReport
+	if code := b.local(http.MethodPost, app.PathProfilesRefresh, app.RefreshProfilesRequest{}, &allReport); code != http.StatusOK || allReport.Requested < 1 || allReport.Refreshed < 1 {
+		t.Fatalf("manual all profile refresh = status=%d report=%+v", code, allReport)
+	}
+	if code := b.local(http.MethodPost, app.PathProfilesRefresh, app.RefreshProfilesRequest{FederationID: "not-a-fedid"}, nil); code != http.StatusBadRequest {
+		t.Fatalf("invalid federation_id refresh status = %d, want 400", code)
 	}
 }
