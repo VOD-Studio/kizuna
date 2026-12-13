@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.1.1](https://github.com/VOD-Studio/kizuna/compare/v0.1.0...v0.1.1) (2026-12-13)
+
+
+### 新功能
+
+* **conformance:** 补充多图、图片反应与 Range 媒体验收 ([5dc1d8d](https://github.com/VOD-Studio/kizuna/commit/5dc1d8dcab8977dfe547ad5f20586e40c7c3f994))
+* **contract:** 扩展 v1 流式媒体、头像标识与图片表情反应契约 ([f483c33](https://github.com/VOD-Studio/kizuna/commit/f483c33bd51d6d78a2087002035b002ae74b56af))
+* **federation:** 实现图片表情反应及影子用户资料刷新 ([367c282](https://github.com/VOD-Studio/kizuna/commit/367c282f64f410086cf769b224b8b89412211e71))
+* **media:** 实现磁盘流式缓存、Range 透传与 Bearer 鉴权 ([5916fa8](https://github.com/VOD-Studio/kizuna/commit/5916fa8e98e933ea42a6cae6be729ee147dfc0c4))
+* 支持磁盘流式媒体代理、资料定时刷新与图片表情反应 ([bd66cd3](https://github.com/VOD-Studio/kizuna/commit/bd66cd328d4812b39298957e3b5bb591ace1bafc))
+
 ## 0.1.0 (2026-12-11)
 
 
