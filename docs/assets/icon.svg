@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="8 12.5 120 120" width="120" height="120" role="img" aria-label="Kizuna">
+  <title>Kizuna</title>
+  <defs>
+    <mask id="a" maskUnits="userSpaceOnUse" x="0" y="0" width="140" height="140">
+      <rect width="140" height="140" fill="#fff"/>
+      <path d="M73 50H95" stroke="#000" stroke-width="22" fill="none"/>
+    </mask>
+    <mask id="b" maskUnits="userSpaceOnUse" x="0" y="0" width="140" height="140">
+      <rect width="140" height="140" fill="#fff"/>
+      <path d="M41 82H63" stroke="#000" stroke-width="22" fill="none"/>
+    </mask>
+  </defs>
+  <g fill="none" stroke-width="11" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M38 22H66A18 18 0 0 1 84 40V64A18 18 0 0 1 66 82H42L25 95V78A18 18 0 0 1 20 65V40A18 18 0 0 1 38 22Z" stroke="#3E63DD" mask="url(#a)"/>
+    <path d="M70 50H98A18 18 0 0 1 116 68V93A18 18 0 0 1 111 106V123L94 110H70A18 18 0 0 1 52 92V68A18 18 0 0 1 70 50Z" stroke="#E5484D" mask="url(#b)"/>
+  </g>
+</svg>
