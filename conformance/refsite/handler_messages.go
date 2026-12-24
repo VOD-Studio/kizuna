@@ -53,21 +53,29 @@ func (s *Site) handleWriteRoomMessage(w http.ResponseWriter, r *http.Request) {
 
 	msgID := s.allocID("msg")
 	rec := &adapterv1.MessageRecord{
-		LocalMessageID:      msgID,
-		LocalRoomID:         roomID,
-		FederationID:        req.FederationID,
-		Seq:                 req.Seq,
-		SenderLocalUserID:   senderLocalID,
-		SenderFederationID:  req.SenderFederationID,
-		EventType:           req.EventType,
-		Content:             content,
-		FallbackText:        req.FallbackText,
-		ReplyToFederationID: req.ReplyToFederationID,
-		CreatedAt:           time.Now().UTC(),
+		LocalMessageID:         msgID,
+		LocalRoomID:            roomID,
+		FederationID:           req.FederationID,
+		Seq:                    req.Seq,
+		SenderLocalUserID:      senderLocalID,
+		SenderFederationID:     req.SenderFederationID,
+		EventType:              req.EventType,
+		Content:                content,
+		FallbackText:           req.FallbackText,
+		ReplyToFederationID:    req.ReplyToFederationID,
+		ThreadRootFederationID: req.ThreadRootFederationID,
+		TxnID:                  req.TxnID,
+		CreatedAt:              time.Now().UTC(),
 	}
 	rs.messages[msgID] = rec
 	rs.msgByFedID[req.FederationID] = msgID
 	rs.msgOrder = append(rs.msgOrder, msgID)
+	if req.TxnID != "" {
+		delete(rs.drafts, draftKey{senderFedID: req.SenderFederationID, txnID: req.TxnID})
+	}
+	if req.ResolvedMentions != nil {
+		rs.messageMentions[req.FederationID] = cloneResolvedMentions(*req.ResolvedMentions)
+	}
 
 	writeJSON(w, http.StatusCreated, *rec)
 }
@@ -207,6 +215,10 @@ func (s *Site) handleEditRoomMessage(w http.ResponseWriter, r *http.Request) {
 	rec.FallbackText = req.FallbackText
 	rec.Edited = true
 	rs.editEvents[req.EditFederationID] = true
+	if req.ResolvedMentions != nil {
+		rs.editMentions[req.EditFederationID] = cloneResolvedMentions(*req.ResolvedMentions)
+		rs.messageMentions[fedID] = cloneResolvedMentions(*req.ResolvedMentions)
+	}
 
 	writeJSON(w, http.StatusOK, *rec)
 }
@@ -474,19 +486,45 @@ func (s *Site) handlePushEphemeral(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, err.Error(), false)
 		return
 	}
-	if (req.Kind != adapterv1.EphemeralKindTyping && req.Kind != adapterv1.EphemeralKindPresence) || !validateFedID(req.SenderFederationID) {
+	if (req.Kind != adapterv1.EphemeralKindTyping && req.Kind != adapterv1.EphemeralKindPresence && req.Kind != adapterv1.EphemeralKindDraft) || !validateFedID(req.SenderFederationID) {
 		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, "invalid ephemeral event", false)
 		return
 	}
+	if req.Kind == adapterv1.EphemeralKindDraft && (strings.TrimSpace(req.TxnID) == "" || req.Rev < 1) {
+		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, "draft ephemeral requires txn_id and rev >= 1", false)
+		return
+	}
 
+	now := time.Now().UTC()
 	s.mu.Lock()
 	rs, ok := s.rooms[roomID]
 	if ok {
 		rs.ephemerals = append(rs.ephemerals, RecordedEphemeral{
 			LocalRoomID: roomID,
 			Event:       req,
-			ReceivedAt:  time.Now().UTC(),
+			ReceivedAt:  now,
 		})
+		if req.Kind == adapterv1.EphemeralKindDraft {
+			key := draftKey{senderFedID: req.SenderFederationID, txnID: req.TxnID}
+			prev, exists := rs.drafts[key]
+			if req.Cancelled {
+				if !exists || req.Rev >= prev.Rev {
+					delete(rs.drafts, key)
+				}
+			} else if !exists || req.Rev > prev.Rev {
+				var exp time.Time
+				if req.TTLMS > 0 {
+					exp = now.Add(time.Duration(req.TTLMS) * time.Millisecond)
+				}
+				rs.drafts[key] = ActiveDraft{
+					SenderFederationID: req.SenderFederationID,
+					TxnID:              req.TxnID,
+					Rev:                req.Rev,
+					Body:               req.Body,
+					ExpiresAt:          exp,
+				}
+			}
+		}
 	}
 	s.mu.Unlock()
 	if !ok {
@@ -494,4 +532,18 @@ func (s *Site) handlePushEphemeral(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func cloneResolvedMentions(in adapterv1.ResolvedMentions) adapterv1.ResolvedMentions {
+	out := adapterv1.ResolvedMentions{
+		Room:      in.Room,
+		AddedRoom: in.AddedRoom,
+	}
+	if len(in.Users) > 0 {
+		out.Users = append([]adapterv1.ResolvedMentionUser(nil), in.Users...)
+	}
+	if len(in.AddedUsers) > 0 {
+		out.AddedUsers = append([]adapterv1.ResolvedMentionUser(nil), in.AddedUsers...)
+	}
+	return out
 }

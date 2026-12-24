@@ -61,6 +61,20 @@ type RecordedEphemeral struct {
 	ReceivedAt  time.Time
 }
 
+// ActiveDraft 记录参考站点当前正在展示的流式草稿状态。
+type ActiveDraft struct {
+	SenderFederationID string
+	TxnID              string
+	Rev                int64
+	Body               string
+	ExpiresAt          time.Time
+}
+
+type draftKey struct {
+	senderFedID string
+	txnID       string
+}
+
 type mediaBlob struct {
 	ContentType string
 	Data        []byte
@@ -112,11 +126,14 @@ type roomState struct {
 	reactionEvents map[string]adapterv1.ReactionRecord
 	reactions      map[reactionKey]bool
 	reactionMedia  map[reactionKey]*adapterv1.ReactionMedia
-	readReceipts   map[string]adapterv1.ReadReceipt
-	ephemerals     []RecordedEphemeral
-	stateEvents    map[string]bool
-	profileSeq     int64
-	accessSeq      int64
+	readReceipts    map[string]adapterv1.ReadReceipt
+	ephemerals      []RecordedEphemeral
+	drafts          map[draftKey]ActiveDraft
+	messageMentions map[string]adapterv1.ResolvedMentions
+	editMentions    map[string]adapterv1.ResolvedMentions
+	stateEvents     map[string]bool
+	profileSeq      int64
+	accessSeq       int64
 }
 
 // AllCapabilities 返回参考站点默认支持的全部 v1 能力列表。
@@ -134,10 +151,14 @@ func AllCapabilities() []string {
 		adapterv1.CapabilityCoreRoomProfile,
 		adapterv1.CapabilityCoreRoomAccess,
 		adapterv1.CapabilityCoreBot,
+		adapterv1.CapabilityCoreMention,
+		adapterv1.CapabilityCoreDraft,
 		adapterv1.CapabilityExtReaction,
 		adapterv1.CapabilityExtSticker,
 		adapterv1.CapabilityExtPat,
 		adapterv1.CapabilityExtPoll,
+		adapterv1.CapabilityExtForward,
+		adapterv1.CapabilityExtThread,
 	}
 }
 
@@ -243,9 +264,12 @@ func newRoomState(r adapterv1.Room, now time.Time) *roomState {
 		redactEvents:   make(map[string]bool),
 		reactionEvents: make(map[string]adapterv1.ReactionRecord),
 		reactions:      make(map[reactionKey]bool),
-		reactionMedia:  make(map[reactionKey]*adapterv1.ReactionMedia),
-		readReceipts:   make(map[string]adapterv1.ReadReceipt),
-		stateEvents:    make(map[string]bool),
+		reactionMedia:   make(map[reactionKey]*adapterv1.ReactionMedia),
+		readReceipts:    make(map[string]adapterv1.ReadReceipt),
+		drafts:          make(map[draftKey]ActiveDraft),
+		messageMentions: make(map[string]adapterv1.ResolvedMentions),
+		editMentions:    make(map[string]adapterv1.ResolvedMentions),
+		stateEvents:     make(map[string]bool),
 	}
 }
 

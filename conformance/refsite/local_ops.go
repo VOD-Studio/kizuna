@@ -595,6 +595,70 @@ func (s *Site) LocalUpdateRoomAccess(roomID, actorLocalUserID string, policy ada
 	return nil
 }
 
+// ActiveDrafts 返回房间中在 at 时刻尚未过期的活跃流式草稿列表。
+func (s *Site) ActiveDrafts(localRoomID string, at time.Time) []ActiveDraft {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rs, ok := s.rooms[localRoomID]
+	if !ok {
+		return nil
+	}
+	out := make([]ActiveDraft, 0, len(rs.drafts))
+	for k, d := range rs.drafts {
+		if !d.ExpiresAt.IsZero() && !at.Before(d.ExpiresAt) {
+			delete(rs.drafts, k)
+			continue
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
+// MessageMentions 返回房间中指定消息落盘时解析到的结构化提及。
+func (s *Site) MessageMentions(localRoomID, msgFedID string) (adapterv1.ResolvedMentions, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rs, ok := s.rooms[localRoomID]
+	if !ok {
+		return adapterv1.ResolvedMentions{}, false
+	}
+	m, ok := rs.messageMentions[msgFedID]
+	if !ok {
+		return adapterv1.ResolvedMentions{}, false
+	}
+	return cloneResolvedMentions(m), true
+}
+
+// EditMentions 返回房间中指定编辑事件解析到的提及（含新增被提及者）。
+func (s *Site) EditMentions(localRoomID, editFedID string) (adapterv1.ResolvedMentions, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rs, ok := s.rooms[localRoomID]
+	if !ok {
+		return adapterv1.ResolvedMentions{}, false
+	}
+	m, ok := rs.editMentions[editFedID]
+	if !ok {
+		return adapterv1.ResolvedMentions{}, false
+	}
+	return cloneResolvedMentions(m), true
+}
+
+// AllEditMentions 返回房间内所有已记录编辑事件的提及映射副本。
+func (s *Site) AllEditMentions(localRoomID string) map[string]adapterv1.ResolvedMentions {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rs, ok := s.rooms[localRoomID]
+	if !ok {
+		return nil
+	}
+	out := make(map[string]adapterv1.ResolvedMentions, len(rs.editMentions))
+	for k, v := range rs.editMentions {
+		out[k] = cloneResolvedMentions(v)
+	}
+	return out
+}
+
 // ReactionMedia 返回某房间当前激活的自定义图片表情反应媒体元数据（msgFedID|senderFedID|emoji -> *ReactionMedia）。
 func (s *Site) ReactionMedia(localRoomID string) map[string]*adapterv1.ReactionMedia {
 	s.mu.Lock()
