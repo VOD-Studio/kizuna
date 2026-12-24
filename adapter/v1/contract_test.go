@@ -249,6 +249,7 @@ func TestGoTypesMatchOpenAPISchemas(t *testing.T) {
 		"UpsertMirrorRoomRequest":    reflect.TypeFor[adapterv1.UpsertMirrorRoomRequest](),
 		"MirrorRoom":                 reflect.TypeFor[adapterv1.MirrorRoom](),
 		"RoomAccessPolicy":           reflect.TypeFor[adapterv1.RoomAccessPolicy](),
+		"RoomPins":                   reflect.TypeFor[adapterv1.RoomPins](),
 		"RoomProfileState":           reflect.TypeFor[adapterv1.RoomProfileState](),
 		"UpdateRoomStateRequest":     reflect.TypeFor[adapterv1.UpdateRoomStateRequest](),
 		"RoomUpdatePayload":          reflect.TypeFor[adapterv1.RoomUpdatePayload](),

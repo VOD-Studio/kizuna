@@ -481,8 +481,8 @@ paths:
     put:
       operationId: updateRoomState
       tags: [write-on-behalf]
-      summary: 代写同步房间状态全量快照（群资料、准入策略等）
-      description: 持有方定序 `kizuna.room.update` 或 `kizuna.room.access` 后由边车调用；站点须按状态类别单调比较 `seq`（重放旧事件绝不回滚新状态），按 `event_federation_id` 幂等，且严禁回流发件箱。
+      summary: 代写同步房间状态全量快照（群资料、准入策略、置顶列表）
+      description: 持有方定序 `kizuna.room.update`、`kizuna.room.access` 或 `kizuna.room.pins` 后由边车调用；站点须按状态类别单调比较 `seq`（重放旧事件绝不回滚新状态），按 `event_federation_id` 幂等，且严禁回流发件箱。
       parameters:
         - $ref: "#/components/parameters/RoomID"
       requestBody:
@@ -1265,6 +1265,18 @@ components:
           type: boolean
           description: 是否允许机器人成员加入该房间（默认 `false`）。
 
+    RoomPins:
+      type: object
+      description: 房间置顶消息的全量快照；既是 `kizuna.room.pins` 的负载，也用于边车向站点同步置顶列表。
+      required: [message_ids]
+      properties:
+        message_ids:
+          type: array
+          maxItems: 100
+          items:
+            type: string
+          description: 当前置顶消息的联邦 ID，按展示顺序排列且不重复；空列表表示没有置顶。可能引用早于本站加入点的消息，站点须原样保存并在展示时忽略本站没有的消息。
+
     RoomProfileState:
       type: object
       description: 房间群资料全量快照（供边车向站点同步房间状态）。
@@ -1303,6 +1315,8 @@ components:
           $ref: "#/components/schemas/RoomProfileState"
         access:
           $ref: "#/components/schemas/RoomAccessPolicy"
+        pins:
+          $ref: "#/components/schemas/RoomPins"
 
     UpsertMirrorRoomRequest:
       type: object
@@ -1950,6 +1964,8 @@ components:
           description: 群头像媒体标识。
         access:
           $ref: "#/components/schemas/RoomAccessPolicy"
+        pins:
+          $ref: "#/components/schemas/RoomPins"
         federated:
           type: boolean
           description: 当前是否处于联邦状态。

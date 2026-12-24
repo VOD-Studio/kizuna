@@ -36,6 +36,7 @@ const (
 	CapabilityExtPoll         = "ext.poll"
 	CapabilityExtForward      = "ext.forward"
 	CapabilityExtThread       = "ext.thread"
+	CapabilityExtPin          = "ext.pin"
 )
 
 // v1 命名空间事件类型常量。
@@ -51,6 +52,7 @@ const (
 	EventRoomInviteRevoke  = "kizuna.room.invite.revoke"
 	EventRoomUpdate        = "kizuna.room.update"
 	EventRoomAccess        = "kizuna.room.access"
+	EventRoomPins          = "kizuna.room.pins"
 	EventMemberJoin        = "kizuna.member.join"
 	EventMemberLeave       = "kizuna.member.leave"
 	EventMemberKick        = "kizuna.member.kick"
@@ -70,6 +72,9 @@ const (
 	EventEphemeralPresence = "kizuna.ephemeral.presence"
 	EventEphemeralDraft    = "kizuna.ephemeral.draft"
 )
+
+// MaxPinnedMessages 是单个房间置顶列表的最大长度（条）；超出时持有方拒绝定序。
+const MaxPinnedMessages = 100
 
 // RoomKind 表示房间类别。
 type RoomKind string

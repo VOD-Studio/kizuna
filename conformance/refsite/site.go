@@ -135,6 +135,7 @@ type roomState struct {
 	stateEvents     map[string]bool
 	profileSeq      int64
 	accessSeq       int64
+	pinsSeq         int64
 }
 
 // AllCapabilities 返回参考站点默认支持的全部 v1 能力列表。
@@ -162,6 +163,7 @@ func AllCapabilities() []string {
 		adapterv1.CapabilityExtPoll,
 		adapterv1.CapabilityExtForward,
 		adapterv1.CapabilityExtThread,
+		adapterv1.CapabilityExtPin,
 	}
 }
 
@@ -595,6 +597,18 @@ func cloneAccessPolicy(a *adapterv1.RoomAccessPolicy) *adapterv1.RoomAccessPolic
 	}
 	cp := *a
 	return &cp
+}
+
+func clonePins(p *adapterv1.RoomPins) *adapterv1.RoomPins {
+	if p == nil {
+		return nil
+	}
+	return &adapterv1.RoomPins{MessageIDs: append([]string{}, p.MessageIDs...)}
+}
+
+func cloneRoom(r adapterv1.Room) adapterv1.Room {
+	r.Access, r.Pins = cloneAccessPolicy(r.Access), clonePins(r.Pins)
+	return r
 }
 
 func (s *Site) mirrorRoomViewLocked(rs *roomState) adapterv1.MirrorRoom {

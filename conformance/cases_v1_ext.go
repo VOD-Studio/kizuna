@@ -4,13 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	adapterv1 "github.com/VOD-Studio/kizuna/adapter/v1"
 )
 
-// v1ExtCases 返回 v1 扩展路线新增的一致的性测试用例（按功能分组）。
+// v1ExtCases 返回 v1 扩展路线新增的一致性测试用例（按功能分组）。
 func v1ExtCases() []Case {
 	return []Case{
 		{
@@ -26,6 +27,13 @@ func v1ExtCases() []Case {
 			Description:  "PUT /rooms/{room_id}/state 按 seq 单调应用群资料与准入策略，重放旧序号不回滚且不回流发件箱",
 			Capabilities: []string{adapterv1.CapabilityCoreText, adapterv1.CapabilityCoreRoomProfile, adapterv1.CapabilityCoreRoomAccess},
 			Run:          caseRoomStateSnapshotMonotonic,
+		},
+		{
+			ID:           "room_state.pins_snapshot_replace",
+			Group:        "room-state",
+			Description:  "PUT /rooms/{room_id}/state 以置顶列表全量快照整体替换旧列表，按 seq 单调且不回流发件箱",
+			Capabilities: []string{adapterv1.CapabilityCoreText, adapterv1.CapabilityExtPin},
+			Run:          caseRoomStatePinsReplace,
 		},
 		{
 			ID:           "bots.shadow_user_is_bot_roundtrip",
@@ -174,6 +182,52 @@ func caseRoomStateSnapshotMonotonic(ctx context.Context, env *Env) error {
 	}
 
 	return assertNoOutboxEvents(ctx, env, outboxBefore, "room state snapshot update")
+}
+
+func caseRoomStatePinsReplace(ctx context.Context, env *Env) error {
+	_, room, err := setupShadowAndMirrorRoom(ctx, env, "rspins")
+	if err != nil {
+		return err
+	}
+	outboxBefore, err := drainOutboxTail(ctx, env.Client)
+	if err != nil {
+		return err
+	}
+	run := strings.ToUpper(env.RunID)
+	// 引用的消息都不在本站：早于加入点的置顶必须原样保存，不得报错或过滤。
+	first := fmt.Sprintf("01J9Z8PN1%s00@site-b.example", run)
+	second := fmt.Sprintf("01J9Z8PN2%s00@site-c.example", run)
+	steps := []struct {
+		seq  int64
+		send []string
+		want []string
+	}{
+		{seq: 5, send: []string{first, second}, want: []string{first, second}},
+		{seq: 3, send: []string{first}, want: []string{first, second}},
+		{seq: 7, send: []string{second}, want: []string{second}},
+		{seq: 9, send: []string{}, want: []string{}},
+	}
+	for _, s := range steps {
+		req := adapterv1.UpdateRoomStateRequest{
+			EventFederationID: fmt.Sprintf("01J9Z8PS%d%s00@site-b.example", s.seq, run),
+			Seq:               s.seq,
+			ActorFederationID: "admin-" + env.RunID + "@site-b.example",
+			Pins:              &adapterv1.RoomPins{MessageIDs: s.send},
+		}
+		for range 2 {
+			if _, _, err := env.Client.UpdateRoomState(ctx, room.LocalRoomID, req); err != nil {
+				return err
+			}
+		}
+		got, _, err := env.Client.GetRoom(ctx, room.LocalRoomID)
+		if err != nil {
+			return err
+		}
+		if got.Pins == nil || !slices.Equal(got.Pins.MessageIDs, s.want) {
+			return fmt.Errorf("pins after snapshot seq=%d = %+v, want %v", s.seq, got.Pins, s.want)
+		}
+	}
+	return assertNoOutboxEvents(ctx, env, outboxBefore, "pins snapshot update")
 }
 
 func caseBotShadowUserRoundtrip(ctx context.Context, env *Env) error {

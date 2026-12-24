@@ -365,10 +365,13 @@ func (s *Site) handleUpdateRoomState(w http.ResponseWriter, r *http.Request) {
 			rs.accessSeq = req.Seq
 			rs.updatedAt = now
 		}
+		if req.Pins != nil && req.Seq >= rs.pinsSeq {
+			rs.room.Pins = clonePins(req.Pins)
+			rs.pinsSeq = req.Seq
+			rs.updatedAt = now
+		}
 		rs.stateEvents[req.EventFederationID] = true
 	}
 
-	out := rs.room
-	out.Access = cloneAccessPolicy(rs.room.Access)
-	writeJSON(w, http.StatusOK, out)
+	writeJSON(w, http.StatusOK, cloneRoom(rs.room))
 }

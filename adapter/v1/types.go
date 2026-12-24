@@ -145,6 +145,13 @@ type RoomAccessPolicy struct {
 	BotAdmission bool `json:"bot_admission"`
 }
 
+// RoomPins 是房间置顶消息的全量快照，既是 kizuna.room.pins 的负载，也用于边车向站点同步置顶列表。
+type RoomPins struct {
+	// MessageIDs 是当前置顶消息的联邦 ID，按展示顺序排列、不重复、最多 100 条；必填，空列表表示没有置顶，由发起方提供、持有方校验。
+	// 列表可能引用本站没有的消息（早于本站加入点），站点须原样保存并在展示时忽略。
+	MessageIDs []string `json:"message_ids"`
+}
+
 // RoomProfileState 描述房间群资料全量快照（用于边车向站点同步房间状态）。
 type RoomProfileState struct {
 	// Name 是群名称；必填且非空，由边车提供。
@@ -157,7 +164,7 @@ type RoomProfileState struct {
 	AvatarMediaID string `json:"avatar_media_id,omitempty"`
 }
 
-// UpdateRoomStateRequest 是边车向站点推送房间状态全量快照（群资料、准入策略等）的请求体。
+// UpdateRoomStateRequest 是边车向站点推送房间状态全量快照（群资料、准入策略、置顶列表）的请求体。
 // 站点须按快照类型单调比较 seq，重放旧事件绝不回滚新状态，且严禁回流发件箱。
 type UpdateRoomStateRequest struct {
 	// EventFederationID 是触发本次状态更新的事件联邦 ID（幂等键）；必填，由边车提供。
@@ -170,6 +177,8 @@ type UpdateRoomStateRequest struct {
 	Profile *RoomProfileState `json:"profile,omitempty"`
 	// Access 是本次变更的准入策略全量快照；可选，仅 kizuna.room.access 时填充。
 	Access *RoomAccessPolicy `json:"access,omitempty"`
+	// Pins 是本次变更的置顶列表全量快照；可选，仅 kizuna.room.pins 时填充，站点以它整体替换原列表。
+	Pins *RoomPins `json:"pins,omitempty"`
 }
 
 // UpsertMirrorRoomRequest 是边车请求站点幂等创建或更新本地镜像房间的载荷。
@@ -570,6 +579,8 @@ type Room struct {
 	AvatarMediaID string `json:"avatar_media_id,omitempty"`
 	// Access 是房间的当前准入策略快照；可选，由站点返回。
 	Access *RoomAccessPolicy `json:"access,omitempty"`
+	// Pins 是房间的当前置顶列表；可选，声明 ext.pin 且收到过置顶快照的站点返回。
+	Pins *RoomPins `json:"pins,omitempty"`
 	// Federated 表示房间当前是否开启联邦；必填，由站点返回。
 	Federated bool `json:"federated"`
 	// FederationRoomID 是绑定的联邦房间 ID；可选，开启联邦或历史归档房间必填。
