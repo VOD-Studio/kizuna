@@ -113,19 +113,19 @@ type localUserState struct {
 }
 
 type roomState struct {
-	room           adapterv1.Room
-	updatedAt      time.Time
-	members        map[string]*adapterv1.RoomMember // key: local_user_id
-	memberEvents   map[string]bool
-	messages       map[string]*adapterv1.MessageRecord // key: local_message_id
-	msgByFedID     map[string]string                   // federation_id -> local_message_id
-	msgByTxn       map[string]string                   // txn_id -> local_message_id
-	msgOrder       []string                            // local_message_id 写入顺序
-	editEvents     map[string]bool
-	redactEvents   map[string]bool
-	reactionEvents map[string]adapterv1.ReactionRecord
-	reactions      map[reactionKey]bool
-	reactionMedia  map[reactionKey]*adapterv1.ReactionMedia
+	room            adapterv1.Room
+	updatedAt       time.Time
+	members         map[string]*adapterv1.RoomMember // key: local_user_id
+	memberEvents    map[string]bool
+	messages        map[string]*adapterv1.MessageRecord // key: local_message_id
+	msgByFedID      map[string]string                   // federation_id -> local_message_id
+	msgByTxn        map[string]string                   // txn_id -> local_message_id
+	msgOrder        []string                            // local_message_id 写入顺序
+	editEvents      map[string]bool
+	redactEvents    map[string]bool
+	reactionEvents  map[string]adapterv1.ReactionRecord
+	reactions       map[reactionKey]bool
+	reactionMedia   map[reactionKey]*adapterv1.ReactionMedia
 	readReceipts    map[string]adapterv1.ReadReceipt
 	ephemerals      []RecordedEphemeral
 	drafts          map[draftKey]ActiveDraft
@@ -256,17 +256,17 @@ func (s *Site) Secret() string {
 
 func newRoomState(r adapterv1.Room, now time.Time) *roomState {
 	return &roomState{
-		room:           r,
-		updatedAt:      now,
-		members:        make(map[string]*adapterv1.RoomMember),
-		memberEvents:   make(map[string]bool),
-		messages:       make(map[string]*adapterv1.MessageRecord),
-		msgByFedID:     make(map[string]string),
-		msgByTxn:       make(map[string]string),
-		editEvents:     make(map[string]bool),
-		redactEvents:   make(map[string]bool),
-		reactionEvents: make(map[string]adapterv1.ReactionRecord),
-		reactions:      make(map[reactionKey]bool),
+		room:            r,
+		updatedAt:       now,
+		members:         make(map[string]*adapterv1.RoomMember),
+		memberEvents:    make(map[string]bool),
+		messages:        make(map[string]*adapterv1.MessageRecord),
+		msgByFedID:      make(map[string]string),
+		msgByTxn:        make(map[string]string),
+		editEvents:      make(map[string]bool),
+		redactEvents:    make(map[string]bool),
+		reactionEvents:  make(map[string]adapterv1.ReactionRecord),
+		reactions:       make(map[reactionKey]bool),
 		reactionMedia:   make(map[reactionKey]*adapterv1.ReactionMedia),
 		readReceipts:    make(map[string]adapterv1.ReadReceipt),
 		drafts:          make(map[draftKey]ActiveDraft),
