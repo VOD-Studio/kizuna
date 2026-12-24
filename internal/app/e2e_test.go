@@ -29,7 +29,7 @@ const testSecret = "e2e-shared-secret-0123456789abcdef"
 
 // node 是一个站点（内存参考站点）加一个边车。
 type node struct {
-	t         *testing.T
+	t         testing.TB
 	name      string
 	ref       *refsite.Site
 	siteSrv   *httptest.Server
@@ -43,7 +43,7 @@ type node struct {
 }
 
 type testLogWriter struct {
-	t    *testing.T
+	t    testing.TB
 	name string
 }
 
@@ -53,7 +53,7 @@ func (w testLogWriter) Write(p []byte) (int, error) {
 }
 
 // newNode 创建站点与边车；push 为 true 时站点额外启用推送路径。
-func newNode(t *testing.T, name string, push bool) *node {
+func newNode(t testing.TB, name string, push bool) *node {
 	t.Helper()
 	n := &node{t: t, name: name, dir: t.TempDir(), done: make(chan error, 1)}
 	n.addr = freeAddr(t)
@@ -72,7 +72,7 @@ func newNode(t *testing.T, name string, push bool) *node {
 	return n
 }
 
-func freeAddr(t *testing.T) string {
+func freeAddr(t testing.TB) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -105,7 +105,12 @@ func (n *node) configure(peers ...*node) {
 
 func (n *node) start() {
 	n.t.Helper()
-	log := slog.New(slog.NewTextHandler(testLogWriter{n.t, n.name}, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	var log *slog.Logger
+	if _, isBench := n.t.(*testing.B); isBench {
+		log = slog.New(slog.DiscardHandler)
+	} else {
+		log = slog.New(slog.NewTextHandler(testLogWriter{n.t, n.name}, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	a, err := app.New(ctx, n.cfg, log)
 	if err != nil {
@@ -144,7 +149,11 @@ func (n *node) stop() {
 	n.cancel()
 	n.cancel = nil
 	started := time.Now()
-	defer func() { n.t.Logf("%s stop took %v", n.name, time.Since(started).Round(time.Millisecond)) }()
+	defer func() {
+		if _, isBench := n.t.(*testing.B); !isBench {
+			n.t.Logf("%s stop took %v", n.name, time.Since(started).Round(time.Millisecond))
+		}
+	}()
 	select {
 	case err := <-n.done:
 		if err != nil {
@@ -173,14 +182,16 @@ func (n *node) local(method, path string, body any, out any) int {
 
 func (n *node) user(id string) string { return id + "@" + n.addr }
 
-func eventually(t *testing.T, what string, check func() error) {
+func eventually(t testing.TB, what string, check func() error) {
 	t.Helper()
 	started := time.Now()
 	deadline := started.Add(20 * time.Second)
 	var last error
 	for time.Now().Before(deadline) {
 		if last = check(); last == nil {
-			t.Logf("%s: %v", what, time.Since(started).Round(time.Millisecond))
+			if _, isBench := t.(*testing.B); !isBench {
+				t.Logf("%s: %v", what, time.Since(started).Round(time.Millisecond))
+			}
 			return
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -485,7 +496,7 @@ func TestTwoSidecarsEndToEnd(t *testing.T) {
 }
 
 // conformanceInvite 让 A 站本地用户通过适配接口邀请远端用户（站点写入发件箱）。
-func conformanceInvite(t *testing.T, n *node, localRoom, actor, target, txn string) adapterv1.InvitationRecord {
+func conformanceInvite(t testing.TB, n *node, localRoom, actor, target, txn string) adapterv1.InvitationRecord {
 	t.Helper()
 	raw, _ := json.Marshal(adapterv1.InviteRemoteUserRequest{ActorLocalUserID: actor, TargetFederationID: target, TxnID: txn})
 	req, _ := http.NewRequest(http.MethodPost, n.siteSrv.URL+"/rooms/"+localRoom+"/invitations", bytes.NewReader(raw))

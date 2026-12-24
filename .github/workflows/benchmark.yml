@@ -1,0 +1,53 @@
+name: Benchmark
+
+# 记录压测趋势供性能优化比对，不纳入 CI OK 合并门禁（ADR-0017）。
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    paths:
+      - "**/*.go"
+      - "go.mod"
+      - "go.sum"
+      - "Makefile"
+      - ".github/workflows/benchmark.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    name: Benchmark trend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          build-cache-scope: bench
+      - name: 运行性能基准测试
+        run: |
+          set -euo pipefail
+          make bench | tee bench.txt
+          {
+            echo "## 性能基准结果"
+            echo ""
+            echo '```'
+            grep -E '^(goos:|goarch:|pkg:|cpu:|Benchmark)' bench.txt || cat bench.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: benchmark-${{ github.run_id }}-${{ github.run_attempt }}
+          path: bench.txt
+          if-no-files-found: warn
+          retention-days: 30

@@ -12,7 +12,7 @@ QEMU_BINFMT_IMAGE     := docker.io/tonistiigi/binfmt:qemu-v10.0.4@sha256:8f58e62
 REGISTRY_IMAGE        := docker.io/library/registry:3.0.0@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e
 
 .DEFAULT_GOAL := help
-.PHONY: help build test vet lint fmt fmt-check tidy-check vuln actionlint openapi-lint compat snapshot check ci-env install-tools
+.PHONY: help build test bench vet lint fmt fmt-check tidy-check vuln actionlint openapi-lint compat snapshot check ci-env install-tools
 
 ## help: 列出可用目标
 help:
@@ -25,6 +25,10 @@ build:
 ## test: 运行测试（含竞态检测与覆盖率）
 test:
 	go test -race -shuffle=on -count=1 -coverprofile=coverage.out ./...
+
+## bench: 运行性能压测并输出吞吐与 p50/p99 延迟
+bench:
+	go test -run=^$$ -bench=^Benchmark -benchmem -count=1 ./internal/app
 
 ## vet: go vet
 vet:
