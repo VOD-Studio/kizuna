@@ -302,6 +302,18 @@ type AckMessageRequest struct {
 	Seq int64 `json:"seq"`
 }
 
+// RejectMessageRequest 是边车将持有方永久性拒绝提交（如内容超限）的结果回传给发送方站点的请求体（ADR-0011）。
+type RejectMessageRequest struct {
+	// TxnID 是被拒绝的本地待确认消息事务幂等键；必填，由边车回传。
+	TxnID string `json:"txn_id"`
+	// EventFederationID 是被拒绝事件的联邦 ID；可选，由边车提供。
+	EventFederationID string `json:"event_federation_id,omitempty"`
+	// Code 是持有方返回的机器可读错误码（如 CONTENT_TOO_LARGE、PERMISSION_DENIED）；必填，由边车提供。
+	Code string `json:"code"`
+	// Message 是面向排障与展示的拒绝原因说明；必填，由边车提供。
+	Message string `json:"message"`
+}
+
 // MessageRecord 表示站点已持久化的联邦消息映射记录。
 type MessageRecord struct {
 	// LocalMessageID 是站点本地消息 ID；必填，对同一 FederationID 必须幂等稳定。
@@ -678,22 +690,56 @@ type MemberChangePayload struct {
 	Role MemberRole `json:"role,omitempty"`
 }
 
+// MediaThumbnail 描述视频封面或文件预览引用的独立缩略图媒体元数据（ADR-0012）。
+type MediaThumbnail struct {
+	// MediaID 是缩略图媒体标识（本地站点媒体 ID 或 <id>@<origin_domain> 联邦媒体 ID）；必填，由发送方提供。
+	MediaID string `json:"media_id"`
+	// URL 是经接收方边车签名的本地媒体代理访问地址；可选，出站时清除，入站时由接收方边车填充。
+	URL string `json:"url,omitempty"`
+	// MimeType 是缩略图 MIME 类型（如 image/jpeg、image/webp）；必填，由发送方提供。
+	MimeType string `json:"mime_type"`
+	// Size 是缩略图字节大小；可选（> 0），由发送方提供。
+	Size int64 `json:"size,omitempty"`
+	// Width 是缩略图像素宽度；可选，由发送方提供。
+	Width int64 `json:"width,omitempty"`
+	// Height 是缩略图像素高度；可选，由发送方提供。
+	Height int64 `json:"height,omitempty"`
+	// SHA256 是缩略图原始字节的 64 位小写十六进制 SHA-256 摘要；可选，由发送方提供。
+	SHA256 string `json:"sha256,omitempty"`
+}
+
 // MediaItem 描述消息或贴纸中的单个媒体附件元数据。
 type MediaItem struct {
 	// MediaID 是媒体标识（本地站点媒体 ID 或 <id>@<origin_domain> 联邦媒体 ID）；必填，由发送方生成。
 	MediaID string `json:"media_id"`
-	// URL 是经接收方边车签名的本地媒体代理访问地址；可选，由接收方边车填充。
+	// URL 是经接收方边车签名的本地媒体代理访问地址；可选，由接收方边车填充，被拒收占位时置空。
 	URL string `json:"url,omitempty"`
-	// MimeType 是媒体 MIME 类型（如 image/png）；必填，由发送方提供。
+	// Kind 是媒体条目类型（image/video/audio/voice/file）；可选，缺省按 mime_type 推断（ADR-0012）。
+	Kind MediaKind `json:"kind,omitempty"`
+	// Name 是文件原始名称（如 report.pdf、voice.ogg）；可选，由发送方提供。
+	Name string `json:"name,omitempty"`
+	// MimeType 是媒体 MIME 类型（如 image/png、audio/ogg、application/pdf）；必填，由发送方提供。
 	MimeType string `json:"mime_type"`
 	// Size 是媒体字节大小；必填（>= 1），由发送方提供。
 	Size int64 `json:"size"`
-	// Width 是图片像素宽度；可选，由发送方提供。
+	// Width 是图片或视频像素宽度；可选，由发送方提供。
 	Width int64 `json:"width,omitempty"`
-	// Height 是图片像素高度；可选，由发送方提供。
+	// Height 是图片或视频像素高度；可选，由发送方提供。
 	Height int64 `json:"height,omitempty"`
-	// Alt 是图片替代文本说明；可选，由发送方提供。
+	// DurationMS 是语音、音频或视频时长（单位：毫秒）；可选，由发送方提供。
+	DurationMS int64 `json:"duration_ms,omitempty"`
+	// Waveform 是语音波形振幅采样数组（使用指针以保持 MediaItem 可比较性）；可选，由发送方提供。
+	Waveform *[]int64 `json:"waveform,omitempty"`
+	// SHA256 是媒体原始字节的 64 位小写十六进制 SHA-256 摘要；可选，由发送方提供，接收方边车落盘校验（ADR-0012）。
+	SHA256 string `json:"sha256,omitempty"`
+	// Thumbnail 是视频封面或文件预览引用的独立缩略图；可选，由发送方提供（ADR-0012）。
+	Thumbnail *MediaThumbnail `json:"thumbnail,omitempty"`
+	// Alt 是媒体替代文本说明；可选，由发送方提供。
 	Alt string `json:"alt,omitempty"`
+	// Unavailable 表示该条目因超出接收方边车媒体策略而降级为占位，整条消息照常写入；可选，仅由接收方边车设置。
+	Unavailable bool `json:"unavailable,omitempty"`
+	// UnavailableReason 说明条目被接收方策略拒收的原因（如 size_exceeded、mime_not_allowed）；可选，仅由接收方边车设置。
+	UnavailableReason string `json:"unavailable_reason,omitempty"`
 }
 
 // MediaMessageContent 是 kizuna.message.media 的负载。

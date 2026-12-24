@@ -366,6 +366,30 @@ paths:
         "409":
           $ref: "#/components/responses/Conflict"
 
+  /rooms/{room_id}/messages/reject:
+    post:
+      operationId: rejectRoomMessage
+      tags: [write-on-behalf]
+      summary: 凭事务 ID 回传持有方永久性拒绝提交的错误（如内容超限）
+      description: 发送方边车收到持有方定序拒绝（如 `CONTENT_TOO_LARGE`）后调用，通知发送方站点将对应 `txn_id` 标记失败并呈现错误码与原因；站点按 `txn_id` 幂等处理且严禁回流发件箱。
+      parameters:
+        - $ref: "#/components/parameters/RoomID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RejectMessageRequest"
+      responses:
+        "204":
+          description: 站点已记录提交拒绝通知
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /rooms/{room_id}/messages/{federation_id}:
     patch:
       operationId: editRoomMessage
@@ -973,6 +997,11 @@ components:
       description: 瞬态通道事件种类。
       enum: [typing, presence, draft]
 
+    MediaKind:
+      type: string
+      description: 媒体条目展示与交互类型；缺省时按 `mime_type` 推断。
+      enum: [image, video, audio, voice, file]
+
     ErrorCode:
       type: string
       description: 适配接口统一机器可读错误码。
@@ -1491,6 +1520,24 @@ components:
           format: int64
           minimum: 1
           description: 持有方分配的房间序号。
+
+    RejectMessageRequest:
+      type: object
+      description: 持有方永久性拒绝提交后由边车回传给发送方站点的通知请求（ADR-0011）。
+      required: [txn_id, code, message]
+      properties:
+        txn_id:
+          type: string
+          description: 被拒绝的本地待确认消息事务幂等键。
+        event_federation_id:
+          type: string
+          description: 被拒绝提交的事件联邦 ID。
+        code:
+          type: string
+          description: 持有方返回的机器可读拒绝错误码（如 `CONTENT_TOO_LARGE`）。
+        message:
+          type: string
+          description: 面向排障与展示的拒绝原因说明。
 
     MessageRecord:
       type: object
@@ -2085,6 +2132,36 @@ components:
         role:
           $ref: "#/components/schemas/MemberRole"
 
+    MediaThumbnail:
+      type: object
+      description: 视频封面或文件预览引用的独立缩略图媒体元数据（ADR-0012）。
+      required: [media_id, mime_type]
+      properties:
+        media_id:
+          type: string
+          description: 缩略图媒体标识（本地媒体 ID 或 `<id>@<origin_domain>`）。
+        url:
+          type: string
+          description: 经接收方边车签名的本地媒体代理访问地址。
+        mime_type:
+          type: string
+          description: 缩略图 MIME 类型。
+        size:
+          type: integer
+          format: int64
+          description: 缩略图字节大小。
+        width:
+          type: integer
+          format: int64
+          description: 缩略图像素宽度。
+        height:
+          type: integer
+          format: int64
+          description: 缩略图像素高度。
+        sha256:
+          type: string
+          description: 缩略图原始字节的 64 位小写十六进制 SHA-256 摘要。
+
     MediaItem:
       type: object
       description: 消息或贴纸中的单个媒体附件元数据。
@@ -2095,10 +2172,15 @@ components:
           description: 媒体标识（本地站点媒体 ID 或 `<id>@<origin_domain>` 联邦媒体 ID）。
         url:
           type: string
-          description: 经接收方边车签名的本地媒体代理访问地址。
+          description: 经接收方边车签名的本地媒体代理访问地址；条目被拒收占位时为空。
+        kind:
+          $ref: "#/components/schemas/MediaKind"
+        name:
+          type: string
+          description: 文件原始名称（如 `report.pdf`、`voice.ogg`）。
         mime_type:
           type: string
-          description: 媒体 MIME 类型（如 `image/png`）。
+          description: 媒体 MIME 类型（如 `image/png`、`audio/ogg`、`application/pdf`）。
         size:
           type: integer
           format: int64
@@ -2106,14 +2188,35 @@ components:
         width:
           type: integer
           format: int64
-          description: 图片像素宽度。
+          description: 图片或视频像素宽度。
         height:
           type: integer
           format: int64
-          description: 图片像素高度。
+          description: 图片或视频像素高度。
+        duration_ms:
+          type: integer
+          format: int64
+          description: 语音、音频或视频时长（单位：毫秒）。
+        waveform:
+          type: ["array", "null"]
+          items:
+            type: integer
+            format: int64
+          description: 语音波形振幅采样数组。
+        sha256:
+          type: string
+          description: 媒体原始字节的 64 位小写十六进制 SHA-256 摘要，由接收方边车落盘校验。
+        thumbnail:
+          $ref: "#/components/schemas/MediaThumbnail"
         alt:
           type: string
           description: 替代文本说明。
+        unavailable:
+          type: boolean
+          description: 条目因超出接收方策略降级为占位时为 `true`。
+        unavailable_reason:
+          type: string
+          description: 条目不可用原因（如 `size_exceeded`、`mime_not_allowed`）。
 
     MediaMessageContent:
       type: object

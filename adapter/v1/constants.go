@@ -16,6 +16,8 @@ const (
 const (
 	CapabilityCoreText        = "core.text"
 	CapabilityCoreMedia       = "core.media"
+	CapabilityCoreMediaFile   = "core.media.file"
+	CapabilityCoreMediaVoice  = "core.media.voice"
 	CapabilityCoreReply       = "core.reply"
 	CapabilityCoreEdit        = "core.edit"
 	CapabilityCoreRedact      = "core.redact"
@@ -131,6 +133,17 @@ const (
 	EphemeralKindTyping   EphemeralKind = "typing"
 	EphemeralKindPresence EphemeralKind = "presence"
 	EphemeralKindDraft    EphemeralKind = "draft"
+)
+
+// MediaKind 表示媒体条目的展示与交互类型。
+type MediaKind string
+
+const (
+	MediaKindImage MediaKind = "image"
+	MediaKindVideo MediaKind = "video"
+	MediaKindAudio MediaKind = "audio"
+	MediaKindVoice MediaKind = "voice"
+	MediaKindFile  MediaKind = "file"
 )
 
 // ErrorCode 是适配接口统一机器可读错误码。
