@@ -354,7 +354,7 @@ func (s *Site) handleApplyMemberChange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	localUserID, isShadow, fedID, found := s.resolveMemberTargetLocked(targetID)
+	localUserID, isShadow, isBot, fedID, found := s.resolveMemberTargetLocked(targetID)
 	if !found {
 		writeError(w, http.StatusNotFound, adapterv1.ErrorCodeNotFound, "target user not found", false)
 		return
@@ -366,10 +366,13 @@ func (s *Site) handleApplyMemberChange(w http.ResponseWriter, r *http.Request) {
 			LocalUserID:  localUserID,
 			FederationID: fedID,
 			IsShadow:     isShadow,
+			IsBot:        isBot || req.IsBot,
 			Role:         adapterv1.MemberRoleMember,
 			Active:       true,
 		}
 		rs.members[localUserID] = member
+	} else if req.IsBot {
+		member.IsBot = true
 	}
 
 	if !rs.memberEvents[req.EventFederationID] {
@@ -415,20 +418,20 @@ func validateMemberChangeRequest(req adapterv1.MemberChangeRequest) string {
 }
 
 // resolveMemberTargetLocked 优先按影子用户联邦 ID 解析，其次支持匹配本地用户（便于持有方对镜像站本地用户下发禁言/踢人）。
-func (s *Site) resolveMemberTargetLocked(target string) (localUserID string, isShadow bool, fedID string, ok bool) {
+func (s *Site) resolveMemberTargetLocked(target string) (localUserID string, isShadow, isBot bool, fedID string, ok bool) {
 	if id, mapped := s.shadowByFedID[target]; mapped {
-		return id, true, target, true
+		return id, true, s.users[id].user.IsBot, target, true
 	}
 	if st, exists := s.users[target]; exists {
-		return st.user.LocalUserID, st.user.IsShadow, st.user.FederationID, true
+		return st.user.LocalUserID, st.user.IsShadow, st.user.IsBot, st.user.FederationID, true
 	}
 	// 允许用 <local_user_id>@<domain> 形式的联邦地址命中本站普通本地用户。
 	if name, _, hasAt := strings.Cut(target, "@"); hasAt {
 		if st, exists := s.users[name]; exists && !st.user.IsShadow {
-			return st.user.LocalUserID, false, target, true
+			return st.user.LocalUserID, false, st.user.IsBot, target, true
 		}
 	}
-	return "", false, "", false
+	return "", false, false, "", false
 }
 
 func (s *Site) handleUpdateReadReceipt(w http.ResponseWriter, r *http.Request) {

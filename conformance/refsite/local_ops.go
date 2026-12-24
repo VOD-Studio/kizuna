@@ -518,6 +518,83 @@ func (s *Site) Reactions(localRoomID string) map[string]bool {
 	return out
 }
 
+// LocalUpdateRoomProfile 模拟本地用户修改群资料并写入 kizuna.room.update 发件箱事件。
+func (s *Site) LocalUpdateRoomProfile(roomID, actorLocalUserID, name, topic, avatarMediaID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rs, ok := s.rooms[roomID]
+	if !ok {
+		return errors.New("room not found")
+	}
+	if rs.room.ReadOnly {
+		return errors.New("room is read-only archive")
+	}
+	if u, ok := s.users[actorLocalUserID]; !ok || u.user.IsShadow {
+		return errors.New("actor must be a local user")
+	}
+	if !rs.room.Federated {
+		rs.room.Name = name
+		rs.room.Topic = topic
+		rs.room.AvatarMediaID = avatarMediaID
+		rs.updatedAt = time.Now().UTC()
+		return nil
+	}
+	now := time.Now().UTC()
+	payload, _ := json.Marshal(adapterv1.RoomUpdatePayload{
+		Name:          name,
+		Topic:         topic,
+		AvatarMediaID: avatarMediaID,
+	})
+	s.appendOutboxLocked(context.Background(), adapterv1.OutboxEvent{
+		EventType:        adapterv1.EventRoomUpdate,
+		LocalRoomID:      roomID,
+		FederationRoomID: rs.room.FederationRoomID,
+		ActorLocalUserID: actorLocalUserID,
+		OccurredAt:       now,
+		Payload:          payload,
+		FallbackText:     actorLocalUserID + " 将群名改为 " + name,
+	})
+	return nil
+}
+
+// LocalUpdateRoomAccess 模拟本地用户修改房间准入策略并写入 kizuna.room.access 发件箱事件。
+func (s *Site) LocalUpdateRoomAccess(roomID, actorLocalUserID string, policy adapterv1.RoomAccessPolicy) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rs, ok := s.rooms[roomID]
+	if !ok {
+		return errors.New("room not found")
+	}
+	if rs.room.ReadOnly {
+		return errors.New("room is read-only archive")
+	}
+	if u, ok := s.users[actorLocalUserID]; !ok || u.user.IsShadow {
+		return errors.New("actor must be a local user")
+	}
+	if policy.JoinRule == "" {
+		policy.JoinRule = adapterv1.JoinRuleInvite
+	}
+	if !rs.room.Federated {
+		rs.room.Access = cloneAccessPolicy(&policy)
+		rs.updatedAt = time.Now().UTC()
+		return nil
+	}
+	now := time.Now().UTC()
+	payload, _ := json.Marshal(adapterv1.RoomAccessPayload(policy))
+	s.appendOutboxLocked(context.Background(), adapterv1.OutboxEvent{
+		EventType:        adapterv1.EventRoomAccess,
+		LocalRoomID:      roomID,
+		FederationRoomID: rs.room.FederationRoomID,
+		ActorLocalUserID: actorLocalUserID,
+		OccurredAt:       now,
+		Payload:          payload,
+		FallbackText:     actorLocalUserID + " 更新了房间准入策略",
+	})
+	return nil
+}
+
 // ReactionMedia 返回某房间当前激活的自定义图片表情反应媒体元数据（msgFedID|senderFedID|emoji -> *ReactionMedia）。
 func (s *Site) ReactionMedia(localRoomID string) map[string]*adapterv1.ReactionMedia {
 	s.mu.Lock()

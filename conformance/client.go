@@ -211,6 +211,12 @@ func (c *Client) ListRoomMessagesPage(ctx context.Context, roomID, after string,
 	return doJSON[adapterv1.MessageListResponse](ctx, c, http.MethodGet, path, nil, http.StatusOK)
 }
 
+// UpdateRoomState 向站点推送房间状态全量快照（群资料、准入策略等），按 seq 单调推进且不回流发件箱。
+func (c *Client) UpdateRoomState(ctx context.Context, roomID string, req adapterv1.UpdateRoomStateRequest) (adapterv1.Room, RawResponse, error) {
+	path := "/rooms/" + url.PathEscape(roomID) + "/state"
+	return doJSON[adapterv1.Room](ctx, c, http.MethodPut, path, req, http.StatusOK)
+}
+
 // ApplyMemberChange 以持有方广播的成员事件代写房间成员变更（按 event_federation_id 幂等）。
 func (c *Client) ApplyMemberChange(ctx context.Context, roomID, federationUserID string, req adapterv1.MemberChangeRequest) (adapterv1.RoomMember, RawResponse, error) {
 	path := "/rooms/" + url.PathEscape(roomID) + "/members/" + url.PathEscape(federationUserID)

@@ -114,6 +114,9 @@ type roomState struct {
 	reactionMedia  map[reactionKey]*adapterv1.ReactionMedia
 	readReceipts   map[string]adapterv1.ReadReceipt
 	ephemerals     []RecordedEphemeral
+	stateEvents    map[string]bool
+	profileSeq     int64
+	accessSeq      int64
 }
 
 // AllCapabilities 返回参考站点默认支持的全部 v1 能力列表。
@@ -128,6 +131,9 @@ func AllCapabilities() []string {
 		adapterv1.CapabilityCoreEphemeral,
 		adapterv1.CapabilityCoreDM,
 		adapterv1.CapabilityCoreGovernance,
+		adapterv1.CapabilityCoreRoomProfile,
+		adapterv1.CapabilityCoreRoomAccess,
+		adapterv1.CapabilityCoreBot,
 		adapterv1.CapabilityExtReaction,
 		adapterv1.CapabilityExtSticker,
 		adapterv1.CapabilityExtPat,
@@ -239,6 +245,7 @@ func newRoomState(r adapterv1.Room, now time.Time) *roomState {
 		reactions:      make(map[reactionKey]bool),
 		reactionMedia:  make(map[reactionKey]*adapterv1.ReactionMedia),
 		readReceipts:   make(map[string]adapterv1.ReadReceipt),
+		stateEvents:    make(map[string]bool),
 	}
 }
 
@@ -261,6 +268,31 @@ func (s *Site) AddLocalUser(localUserID, displayName string) error {
 		user: adapterv1.LocalUser{
 			LocalUserID: localUserID,
 			DisplayName: displayName,
+			CanLogin:    true,
+			Privacy: adapterv1.UserPrivacySettings{
+				AllowFederatedDM:  true,
+				ShareReadReceipts: true,
+				SharePresence:     true,
+			},
+		},
+		updatedAt: time.Now().UTC(),
+	}
+	return nil
+}
+
+// AddLocalBot 新增一个标记为机器人成员的本地用户（默认允许私聊）。
+func (s *Site) AddLocalBot(localUserID, displayName string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if _, exists := s.users[localUserID]; exists {
+		return errors.New("user already exists")
+	}
+	s.users[localUserID] = &localUserState{
+		user: adapterv1.LocalUser{
+			LocalUserID: localUserID,
+			DisplayName: displayName,
+			IsBot:       true,
 			CanLogin:    true,
 			Privacy: adapterv1.UserPrivacySettings{
 				AllowFederatedDM:  true,
@@ -328,6 +360,7 @@ func (s *Site) LocalJoinRoom(roomID, actorLocalUserID, targetLocalUserID string,
 	}
 	rs.members[targetLocalUserID] = &adapterv1.RoomMember{
 		LocalUserID: targetLocalUserID,
+		IsBot:       s.users[targetLocalUserID].user.IsBot,
 		Role:        role,
 		Active:      true,
 	}
@@ -521,10 +554,19 @@ func (s *Site) shadowUserViewLocked(st *localUserState) adapterv1.ShadowUser {
 		AvatarURL:     st.user.AvatarURL,
 		AvatarMediaID: st.user.AvatarMediaID,
 		Bio:           st.user.Bio,
+		IsBot:         st.user.IsBot,
 		CanLogin:      false,
 		Anonymized:    st.anonymized,
 		UpdatedAt:     st.updatedAt,
 	}
+}
+
+func cloneAccessPolicy(a *adapterv1.RoomAccessPolicy) *adapterv1.RoomAccessPolicy {
+	if a == nil {
+		return nil
+	}
+	cp := *a
+	return &cp
 }
 
 func (s *Site) mirrorRoomViewLocked(rs *roomState) adapterv1.MirrorRoom {
@@ -534,6 +576,10 @@ func (s *Site) mirrorRoomViewLocked(rs *roomState) adapterv1.MirrorRoom {
 		OwnerDomain:      rs.room.OwnerDomain,
 		Name:             rs.room.Name,
 		Kind:             rs.room.Kind,
+		Topic:            rs.room.Topic,
+		AvatarURL:        rs.room.AvatarURL,
+		AvatarMediaID:    rs.room.AvatarMediaID,
+		Access:           cloneAccessPolicy(rs.room.Access),
 		ReadOnly:         rs.room.ReadOnly,
 		UpdatedAt:        rs.updatedAt,
 	}
