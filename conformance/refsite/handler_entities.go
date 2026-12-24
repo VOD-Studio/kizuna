@@ -168,6 +168,7 @@ func (s *Site) handleUpsertMirrorRoom(w http.ResponseWriter, r *http.Request) {
 		if req.Access != nil {
 			rs.room.Access = cloneAccessPolicy(req.Access)
 		}
+		rs.room.PredecessorFederationRoomID = req.PredecessorFederationRoomID
 		rs.updatedAt = now
 		writeJSON(w, http.StatusOK, s.mirrorRoomViewLocked(rs))
 		return
@@ -187,6 +188,8 @@ func (s *Site) handleUpsertMirrorRoom(w http.ResponseWriter, r *http.Request) {
 		Role:             adapterv1.FederationRoleMirror,
 		OwnerDomain:      req.OwnerDomain,
 		ReadOnly:         false,
+
+		PredecessorFederationRoomID: req.PredecessorFederationRoomID,
 	}, now)
 	s.rooms[localID] = rs
 	s.roomOrder = append(s.roomOrder, localID)
@@ -365,10 +368,13 @@ func (s *Site) handleUpdateRoomState(w http.ResponseWriter, r *http.Request) {
 			rs.accessSeq = req.Seq
 			rs.updatedAt = now
 		}
+		if req.Pins != nil && req.Seq >= rs.pinsSeq {
+			rs.room.Pins = clonePins(req.Pins)
+			rs.pinsSeq = req.Seq
+			rs.updatedAt = now
+		}
 		rs.stateEvents[req.EventFederationID] = true
 	}
 
-	out := rs.room
-	out.Access = cloneAccessPolicy(rs.room.Access)
-	writeJSON(w, http.StatusOK, out)
+	writeJSON(w, http.StatusOK, cloneRoom(rs.room))
 }

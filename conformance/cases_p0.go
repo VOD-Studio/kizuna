@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -104,7 +105,7 @@ func DefaultCases() []Case {
 			Capabilities: []string{adapterv1.CapabilityCoreText, adapterv1.CapabilityCoreRedact},
 			Run:          caseRedactMandatoryExecution,
 		},
-	}, append(append(append(append(p1Cases(), p2Cases()...), p3Cases()...), p4Cases()...), v1ExtCases()...)...)
+	}, slices.Concat(p1Cases(), p2Cases(), p3Cases(), p4Cases(), v1ExtCases(), successionCases())...)
 }
 
 func caseAuthRejectMissingSecret(ctx context.Context, env *Env) error {

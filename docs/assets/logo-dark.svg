@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="8 14 456 116" width="456" height="116" role="img" aria-label="Kizuna">
+  <title>Kizuna</title>
+  <defs>
+    <mask id="a" maskUnits="userSpaceOnUse" x="0" y="0" width="140" height="140">
+      <rect width="140" height="140" fill="#fff"/>
+      <path d="M73 50H95" stroke="#000" stroke-width="22" fill="none"/>
+    </mask>
+    <mask id="b" maskUnits="userSpaceOnUse" x="0" y="0" width="140" height="140">
+      <rect width="140" height="140" fill="#fff"/>
+      <path d="M41 82H63" stroke="#000" stroke-width="22" fill="none"/>
+    </mask>
+  </defs>
+  <g fill="none" stroke-width="11" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M38 22H66A18 18 0 0 1 84 40V64A18 18 0 0 1 66 82H42L25 95V78A18 18 0 0 1 20 65V40A18 18 0 0 1 38 22Z" stroke="#3E63DD" mask="url(#a)"/>
+    <path d="M70 50H98A18 18 0 0 1 116 68V93A18 18 0 0 1 111 106V123L94 110H70A18 18 0 0 1 52 92V68A18 18 0 0 1 70 50Z" stroke="#E5484D" mask="url(#b)"/>
+  </g>
+  <path d="M164 38V102 M196 58L166 82 M176 75L198 102 M220 60V102 M242 60H274L242 102H276 M298 60V84A18 18 0 0 0 334 84V60 M334 84V102 M358 102V60 M358 78A18 18 0 0 1 394 78V102 M452 81A20 21 0 1 1 412 81A20 21 0 1 1 452 81Z M452 60V102" fill="none" stroke="#EDEEF0" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="220" cy="41" r="6.5" fill="#E5484D"/>
+</svg>

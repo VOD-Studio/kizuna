@@ -22,6 +22,9 @@
 | v1 核心 | `core.text`, `core.media`, `core.reply`, `core.edit`, `core.redact`, `core.read`, `core.ephemeral`, `core.dm`, `core.governance` |
 | v1 原生扩展 | `ext.reaction`, `ext.sticker`, `ext.pat`, `ext.poll` |
 | 自定义扩展 | `x.<reverse-domain>.<feature>` |
+| 边车传输 | `core.batch_submit`, `core.transfer_follow`：只取决于边车版本，站点不声明 |
+
+上表是分层示例，完整清单以[协议参考文档](../protocol/v1.md)与适配接口类型包为准。
 
 两台边车交互时对双方 `capabilities` 求交集，并结合本地站点能力过滤；对端未声明的能力不得发送依赖专用语义的控制命令，若发生扩展消息投递，对端按 `fallback_text` 降级。
 

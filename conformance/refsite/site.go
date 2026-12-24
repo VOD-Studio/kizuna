@@ -104,6 +104,8 @@ type Site struct {
 	invitationsByTxn map[inviteKey]adapterv1.InvitationRecord
 	dmByTxn          map[string]string    // txn_id -> local_room_id
 	media            map[string]mediaBlob // local_media_id -> blob
+	knocks           map[string]Knock     // knock_id -> 待审入群申请
+	knockResults     map[string]adapterv1.KnockResultRequest
 }
 
 type localUserState struct {
@@ -135,6 +137,7 @@ type roomState struct {
 	stateEvents     map[string]bool
 	profileSeq      int64
 	accessSeq       int64
+	pinsSeq         int64
 }
 
 // AllCapabilities 返回参考站点默认支持的全部 v1 能力列表。
@@ -162,6 +165,10 @@ func AllCapabilities() []string {
 		adapterv1.CapabilityExtPoll,
 		adapterv1.CapabilityExtForward,
 		adapterv1.CapabilityExtThread,
+		adapterv1.CapabilityExtPin,
+		adapterv1.CapabilityExtDirectory,
+		adapterv1.CapabilityCoreRoomTransfer,
+		adapterv1.CapabilityCoreRoomContinuation,
 	}
 }
 
@@ -197,6 +204,8 @@ func New(opts Options) *Site {
 		invitationsByTxn: make(map[inviteKey]adapterv1.InvitationRecord),
 		dmByTxn:          make(map[string]string),
 		media:            make(map[string]mediaBlob),
+		knocks:           make(map[string]Knock),
+		knockResults:     make(map[string]adapterv1.KnockResultRequest),
 	}
 
 	// 预置一个可登录的普通本地用户与一个本地群房间，便于开箱即跑一致性套件。
@@ -448,6 +457,15 @@ func (s *Site) registerMirrorIndexLocked(fedRoomID, localRoomID string) {
 	s.mirrorByFedID[fedRoomID] = localRoomID
 }
 
+// unregisterMirrorIndexLocked 在房间不再是镜像（归属移交到本站）时移出镜像索引。
+func (s *Site) unregisterMirrorIndexLocked(fedRoomID string) {
+	if _, ok := s.mirrorByFedID[fedRoomID]; !ok {
+		return
+	}
+	delete(s.mirrorByFedID, fedRoomID)
+	s.mirrorOrder = slices.DeleteFunc(s.mirrorOrder, func(id string) bool { return id == fedRoomID })
+}
+
 // requireLocalActorLocked 校验操作者存在且并非影子用户，否则返回对应 HTTP 状态与错误码。
 func (s *Site) requireLocalActorLocked(userID, action string) (int, adapterv1.ErrorCode, string) {
 	actor, ok := s.users[userID]
@@ -595,6 +613,18 @@ func cloneAccessPolicy(a *adapterv1.RoomAccessPolicy) *adapterv1.RoomAccessPolic
 	}
 	cp := *a
 	return &cp
+}
+
+func clonePins(p *adapterv1.RoomPins) *adapterv1.RoomPins {
+	if p == nil {
+		return nil
+	}
+	return &adapterv1.RoomPins{MessageIDs: append([]string{}, p.MessageIDs...)}
+}
+
+func cloneRoom(r adapterv1.Room) adapterv1.Room {
+	r.Access, r.Pins = cloneAccessPolicy(r.Access), clonePins(r.Pins)
+	return r
 }
 
 func (s *Site) mirrorRoomViewLocked(rs *roomState) adapterv1.MirrorRoom {

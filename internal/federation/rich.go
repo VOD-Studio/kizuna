@@ -579,10 +579,19 @@ func isMessageRedacted(ctx context.Context, tx store.Tx, roomID, targetID string
 	if err != nil {
 		return false, err
 	}
-	for after := int64(0); after < room.LastSeq; {
-		batch, err := tx.ListEvents(ctx, roomID, after, room.LastSeq, 500)
+	hit, err := anyRedacted(ctx, tx, roomID, room.LastSeq, map[string]bool{targetID: true})
+	return hit != "", err
+}
+
+// anyRedacted 在房间序号 1..last 中查找撤回过 targets 中任一消息的事件，返回首个命中的消息 ID；没有时返回空串。
+func anyRedacted(ctx context.Context, tx store.Tx, roomID string, last int64, targets map[string]bool) (string, error) {
+	if len(targets) == 0 {
+		return "", nil
+	}
+	for after := int64(0); after < last; {
+		batch, err := tx.ListEvents(ctx, roomID, after, last, 500)
 		if err != nil || len(batch) == 0 {
-			return false, err
+			return "", err
 		}
 		for _, s := range batch {
 			after = s.Seq
@@ -593,13 +602,12 @@ func isMessageRedacted(ctx context.Context, tx store.Tx, roomID, targetID string
 			if err != nil {
 				continue
 			}
-			var c adapterv1.MessageRedactPayload
-			if json.Unmarshal(ev.Content, &c) == nil && c.TargetFederationID == targetID {
-				return true, nil
+			if c, ok := decodeContent[adapterv1.MessageRedactPayload](ev); ok && targets[c.TargetFederationID] {
+				return c.TargetFederationID, nil
 			}
 		}
 	}
-	return false, nil
+	return "", nil
 }
 
 func computePollTally(ctx context.Context, tx store.Tx, poll store.Poll, opts []adapterv1.PollOption) ([]adapterv1.PollOptionTally, int64, error) {
@@ -929,11 +937,24 @@ func (e *Engine) closeExpiredPollsStep(ctx context.Context) int {
 			if err != nil || room.Role != store.RoleOwner || room.State != store.RoomActive {
 				return err
 			}
+			sender := p.Creator
+			if fedid.Domain(sender) != e.domain {
+				// 投票创建于归属移交之前：以本站的群主或管理员代为截止。
+				members, err := tx.ListMembers(ctx, p.RoomID, true)
+				if err != nil {
+					return err
+				}
+				i := slices.IndexFunc(members, func(m store.Member) bool { return m.Domain == e.domain && isRoomAdmin(m.Role) })
+				if i < 0 {
+					return nil
+				}
+				sender = members[i].UserID
+			}
 			ev := protocol.Event{
 				ID:           fedid.NewEventID(e.domain, now),
 				Type:         adapterv1.EventExtPollClose,
 				Room:         p.RoomID,
-				Sender:       p.Creator,
+				Sender:       sender,
 				OriginTS:     now.UnixMilli(),
 				Content:      mustJSON(adapterv1.PollCloseContent{PollFederationID: p.PollID}),
 				FallbackText: "[投票已截止] " + p.Question,

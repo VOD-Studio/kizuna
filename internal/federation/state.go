@@ -69,19 +69,29 @@ func (e *Engine) sequence(ctx context.Context, tx store.Tx, room store.Room, ev 
 	if err := e.completeOwnerContent(ctx, tx, room, &ev, now); err != nil {
 		return protocol.Event{}, false, err
 	}
-	ev.Seq = room.LastSeq + 1
-	if _, err := tx.InsertEvent(ctx, storedEvent(ev), now); err != nil {
+	if err := e.appendEvent(ctx, tx, &room, &ev, now); err != nil {
 		return protocol.Event{}, false, err
+	}
+	if unpin, ok := e.unpinRedacted(room, ev, now); ok {
+		if err := e.appendEvent(ctx, tx, &room, &unpin, now); err != nil {
+			return protocol.Event{}, false, err
+		}
+	}
+	return ev, true, nil
+}
+
+// appendEvent 为已通过校验的事件分配下一个序号并落库，随后执行其状态影响；room 随之推进。
+func (e *Engine) appendEvent(ctx context.Context, tx store.Tx, room *store.Room, ev *protocol.Event, now time.Time) error {
+	ev.Seq = room.LastSeq + 1
+	if _, err := tx.InsertEvent(ctx, storedEvent(*ev), now); err != nil {
+		return err
 	}
 	room.LastSeq = ev.Seq
 	room.UpdatedAt = now
-	if err := e.applyStateEffects(ctx, tx, &room, ev, now); err != nil {
-		return protocol.Event{}, false, err
+	if err := e.applyStateEffects(ctx, tx, room, *ev, now); err != nil {
+		return err
 	}
-	if err := tx.UpdateRoom(ctx, room); err != nil {
-		return protocol.Event{}, false, err
-	}
-	return ev, true, nil
+	return tx.UpdateRoom(ctx, *room)
 }
 
 // completeOwnerContent 由持有方补全并校验成员类事件的内容（邀请快照、自我加入与离开约束）。
@@ -112,45 +122,52 @@ func (e *Engine) completeOwnerContent(ctx context.Context, tx store.Tx, room sto
 		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err
 		}
-		members, err := tx.ListMembers(ctx, room.ID, true)
-		if err != nil {
+		c.Role = string(adapterv1.MemberRoleMember)
+		if c.Room, c.Members, err = joinSnapshot(ctx, tx, room, protocol.MemberEntry{User: c.Target, Role: c.Role, IsBot: c.TargetIsBot}); err != nil {
 			return err
 		}
-		access := roomAccessPolicy(room)
-		c.Role = string(adapterv1.MemberRoleMember)
-		c.Room = protocol.RoomInfo{
-			Name:          room.Name,
-			Kind:          room.Kind,
-			Topic:         room.Topic,
-			AvatarMediaID: room.AvatarMediaID,
-			Access:        &access,
-		}
-		c.Members = make([]protocol.MemberEntry, 0, len(members)+1)
-		for _, m := range members {
-			c.Members = append(c.Members, protocol.MemberEntry{User: m.UserID, Role: m.Role, IsBot: m.IsBot})
-		}
-		c.Members = append(c.Members, protocol.MemberEntry{User: c.Target, Role: c.Role, IsBot: c.TargetIsBot})
-		slices.SortFunc(c.Members, func(a, b protocol.MemberEntry) int { return strings.Compare(a.User, b.User) })
 		ev.Content = mustJSON(c)
 	case adapterv1.EventMemberJoin:
 		c, err := memberContent(*ev)
 		if err != nil {
 			return err
 		}
-		if fedid.Domain(ev.Sender) != e.domain {
-			return reject(protocol.CodePermissionDenied, "remote users join through invitations")
+		origin := fedid.Domain(ev.Sender)
+		if origin != e.domain {
+			// 远端用户只能直接加入公开的群房间（ADR-0015），角色固定为普通成员。
+			if room.Kind == string(adapterv1.RoomKindDirect) || room.JoinRule != string(adapterv1.JoinRulePublic) {
+				return reject(protocol.CodePermissionDenied, "room %s is not open to public join", room.ID)
+			}
+			c.Role = string(adapterv1.MemberRoleMember)
 		}
 		if room.Kind != string(adapterv1.RoomKindDirect) && !room.BotAdmission && c.IsBot {
 			return reject(protocol.CodePermissionDenied, "room %s does not admit bot members", room.ID)
 		}
 		if m, err := tx.GetMember(ctx, room.ID, c.Target); err == nil && m.Active {
 			return reject(protocol.CodePermissionDenied, "%s is already a member", c.Target)
+		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
 		}
 		if c.Role == "" {
 			c.Role = string(adapterv1.MemberRoleMember)
 		}
+		c.Room, c.Members = nil, nil
+		if origin != e.domain {
+			rs, err := tx.GetRoomServer(ctx, room.ID, origin)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+			if err != nil || rs.UntilSeq > 0 {
+				// 来源服务器当前没有开放的可见窗口：本事件就是它的加入点，附带快照供其建立镜像房间。
+				info, members, err := joinSnapshot(ctx, tx, room, protocol.MemberEntry{User: c.Target, Role: c.Role, IsBot: c.IsBot})
+				if err != nil {
+					return err
+				}
+				c.Room, c.Members = &info, members
+			}
+		}
 		ev.Content = mustJSON(c)
-	case adapterv1.EventRoomUpdate, adapterv1.EventRoomAccess:
+	case adapterv1.EventRoomUpdate, adapterv1.EventRoomAccess, adapterv1.EventRoomPins:
 		return e.validateRoomSnapshotOwner(ctx, tx, room, ev)
 	case adapterv1.EventMemberLeave:
 		c, err := memberContent(*ev)
@@ -174,10 +191,36 @@ func (e *Engine) completeOwnerContent(ctx context.Context, tx store.Tx, room sto
 	case adapterv1.EventMemberKick,
 		adapterv1.EventMemberMute,
 		adapterv1.EventMemberRole,
-		adapterv1.EventRoomInviteRevoke:
+		adapterv1.EventRoomInviteRevoke,
+		adapterv1.EventRoomTombstone:
 		return e.validateGovernanceOwner(ctx, tx, room, ev)
 	}
 	return nil
+}
+
+// joinSnapshot 生成加入点事件携带的房间状态与成员快照；joiner 是即将加入、尚未写入成员表的用户。
+func joinSnapshot(ctx context.Context, tx store.Tx, room store.Room, joiner protocol.MemberEntry) (protocol.RoomInfo, []protocol.MemberEntry, error) {
+	members, err := tx.ListMembers(ctx, room.ID, true)
+	if err != nil {
+		return protocol.RoomInfo{}, nil, err
+	}
+	entries := make([]protocol.MemberEntry, 0, len(members)+1)
+	for _, m := range members {
+		entries = append(entries, protocol.MemberEntry{User: m.UserID, Role: m.Role, IsBot: m.IsBot})
+	}
+	entries = append(entries, joiner)
+	slices.SortFunc(entries, func(a, b protocol.MemberEntry) int { return strings.Compare(a.User, b.User) })
+	return roomInfo(room), entries, nil
+}
+
+// roomInfo 生成房间状态快照。
+func roomInfo(room store.Room) protocol.RoomInfo {
+	access := roomAccessPolicy(room)
+	info := protocol.RoomInfo{Name: room.Name, Kind: room.Kind, Topic: room.Topic, AvatarMediaID: room.AvatarMediaID, Access: &access, Predecessor: room.Predecessor}
+	if len(room.Pins) > 0 {
+		info.Pins = &adapterv1.RoomPins{MessageIDs: room.Pins}
+	}
+	return info
 }
 
 func memberContent(ev protocol.Event) (protocol.MemberContent, error) {
@@ -208,35 +251,17 @@ func (e *Engine) applyStateEffects(ctx context.Context, tx store.Tx, room *store
 		if !ok {
 			return nil
 		}
-		// 镜像方在加入点导入成员快照：加入前的历史不可见，成员列表只能来自快照。
-		if room.Role == store.RoleMirror && ev.Seq == room.BaseSeq+1 {
-			if ev.Seq > room.ProfileSeq {
-				if c.Room.Name != "" {
-					room.Name = c.Room.Name
-				}
-				room.Topic = c.Room.Topic
-				room.AvatarMediaID = c.Room.AvatarMediaID
-				room.ProfileSeq = ev.Seq
-			}
-			if c.Room.Access != nil && ev.Seq > room.AccessSeq {
-				if validJoinRule(c.Room.Access.JoinRule) {
-					room.JoinRule = string(c.Room.Access.JoinRule)
-				}
-				room.Listed = c.Room.Access.Listed
-				room.BotAdmission = c.Room.Access.BotAdmission
-				room.AccessSeq = ev.Seq
-			}
-			for _, m := range c.Members {
-				if err := upsertActiveMember(ctx, tx, room.ID, m.User, m.Role, m.IsBot, ev.Seq); err != nil {
-					return err
-				}
-			}
+		if err := e.importJoinSnapshot(ctx, tx, room, ev); err != nil {
+			return err
 		}
 		role := c.Role
 		if role == "" {
 			role = string(adapterv1.MemberRoleMember)
 		}
 		if err := upsertActiveMember(ctx, tx, room.ID, c.Target, role, c.TargetIsBot, ev.Seq); err != nil {
+			return err
+		}
+		if err := approvePendingKnocks(ctx, tx, room.ID, c.Target, now); err != nil {
 			return err
 		}
 		if room.Role == store.RoleOwner {
@@ -250,8 +275,19 @@ func (e *Engine) applyStateEffects(ctx context.Context, tx store.Tx, room *store
 		if c.Role == "" {
 			c.Role = string(adapterv1.MemberRoleMember)
 		}
-		return upsertActiveMember(ctx, tx, room.ID, c.Target, c.Role, c.IsBot, ev.Seq)
-	case adapterv1.EventRoomUpdate, adapterv1.EventRoomAccess:
+		if err := e.importJoinSnapshot(ctx, tx, room, ev); err != nil {
+			return err
+		}
+		if err := upsertActiveMember(ctx, tx, room.ID, c.Target, c.Role, c.IsBot, ev.Seq); err != nil {
+			return err
+		}
+		if err := approvePendingKnocks(ctx, tx, room.ID, c.Target, now); err != nil {
+			return err
+		}
+		if room.Role == store.RoleOwner {
+			return e.openWindow(ctx, tx, room.ID, fedid.Domain(c.Target), ev.Seq)
+		}
+	case adapterv1.EventRoomUpdate, adapterv1.EventRoomAccess, adapterv1.EventRoomPins:
 		applyRoomSnapshotStateEffect(room, ev)
 		return nil
 	case adapterv1.EventMemberLeave:
@@ -279,7 +315,7 @@ func (e *Engine) applyStateEffects(ctx context.Context, tx store.Tx, room *store
 		case room.Role == store.RoleOwner && domain != e.domain:
 			return e.closeWindow(ctx, tx, room.ID, domain, ev.Seq)
 		case room.Role == store.RoleMirror && domain == e.domain:
-			// 本站最后一个成员离开：镜像房间进入 left，等待再次被邀请时以新的加入点重新开始。
+			// 本站最后一个成员离开：镜像房间进入 left，等待再次加入时以新的加入点重新开始。
 			room.State = store.RoomLeft
 		}
 	case adapterv1.EventExtPollCreate, adapterv1.EventExtPollVote, adapterv1.EventExtPollClose:
@@ -288,8 +324,11 @@ func (e *Engine) applyStateEffects(ctx context.Context, tx store.Tx, room *store
 		adapterv1.EventMemberMute,
 		adapterv1.EventMemberRole,
 		adapterv1.EventRoomInviteRevoke,
-		adapterv1.EventRoomUnfederated:
+		adapterv1.EventRoomUnfederated,
+		adapterv1.EventRoomTombstone:
 		return e.applyGovernanceStateEffect(ctx, tx, room, ev)
+	case adapterv1.EventRoomTransfer:
+		return e.applyTransferStateEffect(ctx, tx, room, ev, now)
 	}
 	return nil
 }
@@ -361,36 +400,28 @@ func (e *Engine) closeWindow(ctx context.Context, tx store.Tx, roomID, server st
 	return tx.UpsertRoomServer(ctx, rs)
 }
 
-// storeRemoteEvent 由镜像方保存持有方定序的事件并推进连续水位；返回是否接受。
-// 未知房间只接受发给本站用户的邀请（新的加入点）；处于 left 的房间同理。
+// storeRemoteEvent 由镜像方保存服务器 owner 发来的已定序事件并推进连续水位；返回是否接受。
+// 未知房间只接受本站用户的加入点事件（邀请，或携带快照的公开加入），发送方即为持有方；处于 left 的房间同理。
+// 已知房间只接受所记录持有方的新事件；其他服务器的新事件返回可重试的 ROOM_MOVED（归属可能刚移交），并标记向所记录的持有方补发。
 func (e *Engine) storeRemoteEvent(ctx context.Context, tx store.Tx, owner string, ev protocol.Event, now time.Time) (*protocol.Error, error) {
 	if ev.Seq < 1 {
 		return protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "room events must carry seq >= 1"), nil
 	}
-	if fedid.Domain(ev.Room) != owner {
-		return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "room %s is not owned by %s", ev.Room, owner), nil
-	}
 	room, err := tx.GetRoom(ctx, ev.Room)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		invite, ok := e.localInvite(ev)
+		if fedid.Domain(ev.Room) == e.domain {
+			return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "room %s was not created by this server", ev.Room), nil
+		}
+		join, ok := e.localJoinPoint(ev)
 		if !ok {
 			return protocol.Errorf(http.StatusNotFound, protocol.CodeRoomNotFound, false, "unknown room %s", ev.Room), nil
 		}
-		joinRule := string(adapterv1.JoinRuleInvite)
-		listed, botAdmission := false, false
-		if invite.Room.Access != nil {
-			if validJoinRule(invite.Room.Access.JoinRule) {
-				joinRule = string(invite.Room.Access.JoinRule)
-			}
-			listed = invite.Room.Access.Listed
-			botAdmission = invite.Room.Access.BotAdmission
-		}
+		// 群资料、准入策略、置顶与成员在推进水位时由 importJoinSnapshot 导入。
 		room = store.Room{
-			ID: ev.Room, Role: store.RoleMirror, OwnerDomain: owner, Kind: invite.Room.Kind, Name: invite.Room.Name,
-			Topic: invite.Room.Topic, AvatarMediaID: invite.Room.AvatarMediaID, ProfileSeq: ev.Seq,
-			JoinRule: joinRule, Listed: listed, BotAdmission: botAdmission, AccessSeq: ev.Seq,
-			State: store.RoomActive, LastSeq: ev.Seq - 1, BaseSeq: ev.Seq - 1, AppliedSeq: ev.Seq - 1, CreatedAt: now, UpdatedAt: now,
+			ID: ev.Room, Role: store.RoleMirror, OwnerDomain: owner, Kind: join.room.Kind, Name: join.room.Name,
+			JoinRule: string(adapterv1.JoinRuleInvite), State: store.RoomActive,
+			LastSeq: ev.Seq - 1, BaseSeq: ev.Seq - 1, AppliedSeq: ev.Seq - 1, CreatedAt: now, UpdatedAt: now,
 		}
 		if room.Kind == "" {
 			room.Kind = string(adapterv1.RoomKindGroup)
@@ -400,17 +431,29 @@ func (e *Engine) storeRemoteEvent(ctx context.Context, tx store.Tx, owner string
 		}
 	case err != nil:
 		return nil, err
+	case ev.Seq <= room.LastSeq && e.alreadyStored(ctx, tx, ev):
+		return nil, nil // 移交前后两个持有方可能重复投递同一事件。
 	case room.Role == store.RoleOwner:
 		return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "room %s is owned by this server", ev.Room), nil
 	case room.State == store.RoomArchived:
 		return protocol.Errorf(http.StatusConflict, protocol.CodeRoomArchived, false, "room %s is archived", ev.Room), nil
 	case room.State == store.RoomLeft && ev.Seq > room.LastSeq:
-		if _, ok := e.localInvite(ev); !ok {
+		if _, ok := e.localJoinPoint(ev); !ok {
 			return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "this server has no members in room %s", ev.Room), nil
 		}
-		// 再次被邀请：窗口之间的事件不可见，以本次邀请为新的加入点。
+		// 再次加入：窗口之间的事件不可见，以本次事件为新的加入点。
 		room.State, room.LastSeq, room.BaseSeq, room.AppliedSeq = store.RoomActive, ev.Seq-1, ev.Seq-1, ev.Seq-1
-		room.BackfillNeeded = false
+		room.BackfillNeeded, room.OwnerDomain = false, owner
+	case room.OwnerDomain != owner:
+		if !room.BackfillNeeded && room.State == store.RoomActive {
+			room.BackfillNeeded, room.BackfillAttempts, room.BackfillNextAt, room.UpdatedAt = true, 0, time.Time{}, now
+			if err := tx.UpdateRoom(ctx, room); err != nil {
+				return nil, err
+			}
+		}
+		pe := protocol.Errorf(http.StatusMisdirectedRequest, protocol.CodeRoomMoved, true, "room %s is owned by %s as far as this server knows", ev.Room, room.OwnerDomain)
+		pe.Owner = room.OwnerDomain
+		return pe, nil
 	}
 
 	if ev.Seq <= room.BaseSeq {
@@ -424,6 +467,12 @@ func (e *Engine) storeRemoteEvent(ctx context.Context, tx store.Tx, owner string
 		return nil, err
 	}
 	return nil, e.advanceMirror(ctx, tx, room, now)
+}
+
+// alreadyStored 判断同一序号上已存储的正是该事件。
+func (e *Engine) alreadyStored(ctx context.Context, tx store.Tx, ev protocol.Event) bool {
+	stored, err := tx.GetEvent(ctx, ev.Room, ev.Seq)
+	return err == nil && stored.ID == ev.ID
 }
 
 // storeTombstone 为无法通过校验的持有方事件占位，保持序号连续；应用时跳过。
@@ -474,15 +523,86 @@ func (e *Engine) advanceMirror(ctx context.Context, tx store.Tx, room store.Room
 	return tx.UpdateRoom(ctx, room)
 }
 
-// localInvite 判断事件是否为发给本站用户的邀请。
-func (e *Engine) localInvite(ev protocol.Event) (protocol.InviteContent, bool) {
-	if ev.Type != adapterv1.EventRoomInvite {
-		return protocol.InviteContent{}, false
+// joinPoint 是加入点事件携带的快照：接收方服务器从该事件的序号起可见房间。
+type joinPoint struct {
+	// target 是被邀请或加入的用户。
+	target  string
+	room    protocol.RoomInfo
+	members []protocol.MemberEntry
+}
+
+// decodeJoinPoint 解析携带快照的邀请或公开加入事件；其他事件返回 false。
+func decodeJoinPoint(ev protocol.Event) (joinPoint, bool) {
+	switch ev.Type {
+	case adapterv1.EventRoomInvite:
+		c, ok := decodeContent[protocol.InviteContent](ev)
+		return joinPoint{target: c.Target, room: c.Room, members: c.Members}, ok
+	case adapterv1.EventMemberJoin:
+		c, ok := decodeContent[protocol.MemberContent](ev)
+		if !ok || c.Room == nil {
+			return joinPoint{}, false
+		}
+		return joinPoint{target: c.Target, room: *c.Room, members: c.Members}, true
 	}
-	var c protocol.InviteContent
-	if err := json.Unmarshal(ev.Content, &c); err != nil {
-		return protocol.InviteContent{}, false
+	return joinPoint{}, false
+}
+
+// localJoinPoint 判断事件是否为本站用户的加入点。
+func (e *Engine) localJoinPoint(ev protocol.Event) (joinPoint, bool) {
+	jp, ok := decodeJoinPoint(ev)
+	if !ok {
+		return joinPoint{}, false
 	}
-	name, domain, err := fedid.ParseUser(c.Target)
-	return c, err == nil && domain == e.domain && name != ""
+	name, domain, err := fedid.ParseUser(jp.target)
+	return jp, err == nil && domain == e.domain && name != ""
+}
+
+// importJoinSnapshot 由镜像方在加入点导入房间状态与成员快照：加入前的历史不可见，当前状态只能来自快照。
+func (e *Engine) importJoinSnapshot(ctx context.Context, tx store.Tx, room *store.Room, ev protocol.Event) error {
+	if room.Role != store.RoleMirror || ev.Seq != room.BaseSeq+1 {
+		return nil
+	}
+	jp, ok := decodeJoinPoint(ev)
+	if !ok {
+		return nil
+	}
+	if ev.Seq > room.ProfileSeq {
+		if jp.room.Name != "" {
+			room.Name = jp.room.Name
+		}
+		room.Topic, room.AvatarMediaID, room.ProfileSeq = jp.room.Topic, jp.room.AvatarMediaID, ev.Seq
+	}
+	room.Predecessor = jp.room.Predecessor
+	if a := jp.room.Access; a != nil && ev.Seq > room.AccessSeq {
+		if validJoinRule(a.JoinRule) {
+			room.JoinRule = string(a.JoinRule)
+		}
+		room.Listed, room.BotAdmission, room.AccessSeq = a.Listed, a.BotAdmission, ev.Seq
+	}
+	if ev.Seq > room.PinsSeq {
+		room.Pins, room.PinsSeq = nil, ev.Seq
+		if jp.room.Pins != nil {
+			room.Pins = jp.room.Pins.MessageIDs
+		}
+	}
+	// 再次加入时，上一个窗口遗留的成员可能已在不可见区间内离开，以快照为准。
+	stale, err := tx.ListMembers(ctx, room.ID, true)
+	if err != nil {
+		return err
+	}
+	for _, m := range stale {
+		if slices.ContainsFunc(jp.members, func(entry protocol.MemberEntry) bool { return entry.User == m.UserID }) {
+			continue
+		}
+		m.Active, m.UpdatedSeq = false, ev.Seq
+		if err := tx.UpsertMember(ctx, m); err != nil {
+			return err
+		}
+	}
+	for _, m := range jp.members {
+		if err := upsertActiveMember(ctx, tx, room.ID, m.User, m.Role, m.IsBot, ev.Seq); err != nil {
+			return err
+		}
+	}
+	return nil
 }

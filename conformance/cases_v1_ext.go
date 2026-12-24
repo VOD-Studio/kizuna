@@ -4,13 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	adapterv1 "github.com/VOD-Studio/kizuna/adapter/v1"
 )
 
-// v1ExtCases 返回 v1 扩展路线新增的一致的性测试用例（按功能分组）。
+// v1ExtCases 返回 v1 扩展路线新增的一致性测试用例（按功能分组）。
 func v1ExtCases() []Case {
 	return []Case{
 		{
@@ -26,6 +28,41 @@ func v1ExtCases() []Case {
 			Description:  "PUT /rooms/{room_id}/state 按 seq 单调应用群资料与准入策略，重放旧序号不回滚且不回流发件箱",
 			Capabilities: []string{adapterv1.CapabilityCoreText, adapterv1.CapabilityCoreRoomProfile, adapterv1.CapabilityCoreRoomAccess},
 			Run:          caseRoomStateSnapshotMonotonic,
+		},
+		{
+			ID:           "room_state.pins_snapshot_replace",
+			Group:        "room-state",
+			Description:  "PUT /rooms/{room_id}/state 以置顶列表全量快照整体替换旧列表，按 seq 单调且不回流发件箱",
+			Capabilities: []string{adapterv1.CapabilityCoreText, adapterv1.CapabilityExtPin},
+			Run:          caseRoomStatePinsReplace,
+		},
+		{
+			ID:           "room_state.local_user_public_join",
+			Group:        "room-state",
+			Description:  "代写本站用户直接加入对端公开房间（操作者即目标用户），解析为本地成员且不回流发件箱",
+			Capabilities: []string{adapterv1.CapabilityCoreText, adapterv1.CapabilityCoreRoomAccess},
+			Run:          caseRoomStateLocalUserPublicJoin,
+		},
+		{
+			ID:           "knocks.push_idempotent_without_side_effects",
+			Group:        "knocks",
+			Description:  "POST /rooms/{room_id}/knocks 幂等受理待审入群申请，不创建影子用户或成员且不回流发件箱",
+			Capabilities: []string{adapterv1.CapabilityCoreText, adapterv1.CapabilityCoreRoomAccess},
+			Run:          caseKnocksPush,
+		},
+		{
+			ID:           "knocks.result_notification",
+			Group:        "knocks",
+			Description:  "POST /knock-results 幂等受理入群申请被拒绝或过期的通知且不回流发件箱",
+			Capabilities: []string{adapterv1.CapabilityCoreText, adapterv1.CapabilityCoreRoomAccess},
+			Run:          caseKnocksResult,
+		},
+		{
+			ID:           "directory.listed_policy_and_profile_readable",
+			Group:        "directory",
+			Description:  "准入策略的 listed 开关与群资料可经 GET /rooms/{room_id} 如实读回，本地群头像可经 GET /media/{media_id} 获取",
+			Capabilities: []string{adapterv1.CapabilityCoreText, adapterv1.CapabilityCoreRoomAccess, adapterv1.CapabilityExtDirectory},
+			Run:          caseDirectoryListed,
 		},
 		{
 			ID:           "bots.shadow_user_is_bot_roundtrip",
@@ -174,6 +211,95 @@ func caseRoomStateSnapshotMonotonic(ctx context.Context, env *Env) error {
 	}
 
 	return assertNoOutboxEvents(ctx, env, outboxBefore, "room state snapshot update")
+}
+
+// caseRoomStateLocalUserPublicJoin 验证经边车发起的公开加入：站点没有前置的本地变更，成员由边车代写，
+// 且 actor_federation_id 与目标都是本站用户，站点不得因此当作本地操作写入发件箱。
+func caseRoomStateLocalUserPublicJoin(ctx context.Context, env *Env) error {
+	if env.Config.SiteDomain == "" || env.Config.LocalUserID == "" {
+		return Skip("未配置站点域名或本地用户（--site-domain、--local-user-id）")
+	}
+	_, room, err := setupShadowAndMirrorRoom(ctx, env, "rsjoin")
+	if err != nil {
+		return err
+	}
+	outboxBefore, err := drainOutboxTail(ctx, env.Client)
+	if err != nil {
+		return err
+	}
+	shadowsBefore, err := countShadowUsers(ctx, env)
+	if err != nil {
+		return err
+	}
+	self := env.Config.LocalUserID + "@" + env.Config.SiteDomain
+	member, _, err := env.Client.ApplyMemberChange(ctx, room.LocalRoomID, self, adapterv1.MemberChangeRequest{
+		// 加入事件由本站边车生成，事件 ID 的域名是本站域名。
+		EventFederationID: fmt.Sprintf("01J9Z8PJN%s00@%s", strings.ToUpper(env.RunID), env.Config.SiteDomain),
+		Action:            adapterv1.MemberActionJoin,
+		ActorFederationID: self,
+		Role:              adapterv1.MemberRoleMember,
+		Seq:               7,
+	})
+	if err != nil {
+		return err
+	}
+	if member.LocalUserID != env.Config.LocalUserID || member.IsShadow || !member.Active || member.Role != adapterv1.MemberRoleMember {
+		return fmt.Errorf("public join resolved to %+v, want active local member %q", member, env.Config.LocalUserID)
+	}
+	shadowsAfter, err := countShadowUsers(ctx, env)
+	if err != nil {
+		return err
+	}
+	if shadowsAfter != shadowsBefore {
+		return fmt.Errorf("public join of a local user created %d shadow user(s)", shadowsAfter-shadowsBefore)
+	}
+	return assertNoOutboxEvents(ctx, env, outboxBefore, "public join written by the sidecar")
+}
+
+func caseRoomStatePinsReplace(ctx context.Context, env *Env) error {
+	_, room, err := setupShadowAndMirrorRoom(ctx, env, "rspins")
+	if err != nil {
+		return err
+	}
+	outboxBefore, err := drainOutboxTail(ctx, env.Client)
+	if err != nil {
+		return err
+	}
+	run := strings.ToUpper(env.RunID)
+	// 引用的消息都不在本站：早于加入点的置顶必须原样保存，不得报错或过滤。
+	first := fmt.Sprintf("01J9Z8PN1%s00@site-b.example", run)
+	second := fmt.Sprintf("01J9Z8PN2%s00@site-c.example", run)
+	steps := []struct {
+		seq  int64
+		send []string
+		want []string
+	}{
+		{seq: 5, send: []string{first, second}, want: []string{first, second}},
+		{seq: 3, send: []string{first}, want: []string{first, second}},
+		{seq: 7, send: []string{second}, want: []string{second}},
+		{seq: 9, send: []string{}, want: []string{}},
+	}
+	for _, s := range steps {
+		req := adapterv1.UpdateRoomStateRequest{
+			EventFederationID: fmt.Sprintf("01J9Z8PS%d%s00@site-b.example", s.seq, run),
+			Seq:               s.seq,
+			ActorFederationID: "admin-" + env.RunID + "@site-b.example",
+			Pins:              &adapterv1.RoomPins{MessageIDs: s.send},
+		}
+		for range 2 {
+			if _, _, err := env.Client.UpdateRoomState(ctx, room.LocalRoomID, req); err != nil {
+				return err
+			}
+		}
+		got, _, err := env.Client.GetRoom(ctx, room.LocalRoomID)
+		if err != nil {
+			return err
+		}
+		if got.Pins == nil || !slices.Equal(got.Pins.MessageIDs, s.want) {
+			return fmt.Errorf("pins after snapshot seq=%d = %+v, want %v", s.seq, got.Pins, s.want)
+		}
+	}
+	return assertNoOutboxEvents(ctx, env, outboxBefore, "pins snapshot update")
 }
 
 func caseBotShadowUserRoundtrip(ctx context.Context, env *Env) error {
@@ -431,6 +557,127 @@ func caseThreadsWriteAndList(ctx context.Context, env *Env) error {
 		return fmt.Errorf("ListRoomMessages lost thread_root_federation_id: %+v, err=%w", list.Items, err)
 	}
 	return assertNoOutboxEvents(ctx, env, outboxBefore, "thread reply")
+}
+
+func caseKnocksPush(ctx context.Context, env *Env) error {
+	if env.Config.RoomID == "" {
+		return Skip("未配置本地房间（--room-id）")
+	}
+	outboxBefore, err := drainOutboxTail(ctx, env.Client)
+	if err != nil {
+		return err
+	}
+	shadowsBefore, err := countShadowUsers(ctx, env)
+	if err != nil {
+		return err
+	}
+	applicant := "applicant-" + env.RunID + "@site-b.example"
+	now := time.Now().UTC().Truncate(time.Second)
+	req := adapterv1.KnockRequest{
+		KnockID:               fmt.Sprintf("01J9Z8KNK%s00@site-a.example", strings.ToUpper(env.RunID)),
+		ApplicantFederationID: applicant,
+		DisplayName:           "Remote Applicant",
+		Reason:                "conformance",
+		CreatedAt:             now,
+		ExpiresAt:             now.Add(time.Hour),
+	}
+	for range 2 {
+		resp, err := env.Client.PushRoomKnock(ctx, env.Config.RoomID, req)
+		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
+			return Skip("站点未实现 POST /rooms/{room_id}/knocks，不得允许群主把房间设为 knock")
+		}
+		if err != nil {
+			return err
+		}
+	}
+	shadowsAfter, err := countShadowUsers(ctx, env)
+	if err != nil {
+		return err
+	}
+	if shadowsAfter != shadowsBefore {
+		return fmt.Errorf("a pending knock created %d shadow user(s)", shadowsAfter-shadowsBefore)
+	}
+	members, _, err := env.Client.ListRoomMembers(ctx, env.Config.RoomID)
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(members.Items, func(m adapterv1.RoomMember) bool { return m.FederationID == applicant }) {
+		return fmt.Errorf("a pending knock added %s to the room", applicant)
+	}
+	return assertNoOutboxEvents(ctx, env, outboxBefore, "knock push")
+}
+
+func caseKnocksResult(ctx context.Context, env *Env) error {
+	if env.Config.LocalUserID == "" {
+		return Skip("未配置本地用户（--local-user-id）")
+	}
+	outboxBefore, err := drainOutboxTail(ctx, env.Client)
+	if err != nil {
+		return err
+	}
+	for i, status := range []adapterv1.KnockResultStatus{adapterv1.KnockResultRejected, adapterv1.KnockResultExpired} {
+		req := adapterv1.KnockResultRequest{
+			KnockID:              fmt.Sprintf("01J9Z8KNR%d%s0@site-b.example", i, strings.ToUpper(env.RunID)),
+			FederationRoomID:     fmt.Sprintf("01J9Z8KNM%s00@site-b.example", strings.ToUpper(env.RunID)),
+			ApplicantLocalUserID: env.Config.LocalUserID,
+			Status:               status,
+		}
+		for range 2 {
+			resp, err := env.Client.PushKnockResult(ctx, req)
+			if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
+				return Skip("站点未实现 POST /knock-results，用户无法得知申请被拒绝或过期")
+			}
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return assertNoOutboxEvents(ctx, env, outboxBefore, "knock result notification")
+}
+
+func caseDirectoryListed(ctx context.Context, env *Env) error {
+	shadow, room, err := setupShadowAndMirrorRoom(ctx, env, "dir")
+	if err != nil {
+		return err
+	}
+	for i, listed := range []bool{true, false} {
+		policy := adapterv1.RoomAccessPolicy{JoinRule: adapterv1.JoinRulePublic, Listed: listed}
+		if _, _, err := env.Client.UpdateRoomState(ctx, room.LocalRoomID, adapterv1.UpdateRoomStateRequest{
+			EventFederationID: fmt.Sprintf("01J9Z8DIR%s%d@site-b.example", strings.ToUpper(env.RunID), i),
+			Seq:               int64(10 + i),
+			ActorFederationID: shadow.FederationID,
+			Access:            &policy,
+		}); err != nil {
+			return err
+		}
+		got, _, err := env.Client.GetRoom(ctx, room.LocalRoomID)
+		if err != nil {
+			return err
+		}
+		if got.Access == nil || *got.Access != policy {
+			return fmt.Errorf("GET /rooms/%s access = %+v, want %+v", room.LocalRoomID, got.Access, policy)
+		}
+	}
+	if env.Config.RoomID == "" {
+		return nil
+	}
+	own, _, err := env.Client.GetRoom(ctx, env.Config.RoomID)
+	if err != nil {
+		return err
+	}
+	if own.Name == "" {
+		return fmt.Errorf("GET /rooms/%s returned an empty name, the room cannot be listed", env.Config.RoomID)
+	}
+	if own.AvatarMediaID != "" && !strings.Contains(own.AvatarMediaID, "@") {
+		resp, err := env.Client.GetMedia(ctx, own.AvatarMediaID)
+		if err != nil {
+			return err
+		}
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("GET /media/%s (room avatar) status = %d", own.AvatarMediaID, resp.StatusCode)
+		}
+	}
+	return nil
 }
 
 func caseLimitsRejectMessage(ctx context.Context, env *Env) error {

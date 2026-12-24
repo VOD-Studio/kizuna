@@ -1,47 +1,129 @@
-# Kizuna
+<div align="center">
 
-独立部署的站点间聊天联邦边车（Sidecar）。每个站点在后端旁部署一份 Kizuna 进程，让不同技术栈的独立聊天站点以**真实用户身份**（头像、昵称、引用、编辑撤回、已读与治理）互通群聊与跨站私聊，站点只需实现一层薄适配接口。
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+  <img src="docs/assets/logo-light.svg" alt="Kizuna" width="360">
+</picture>
 
-```text
-站点 A 后端 ──适配接口 (内网 Bearer)──▶ Kizuna A ◀══ S2S 协议 (HTTPS + RFC 9421) ══▶ Kizuna B ◀──适配接口 (内网 Bearer)── 站点 B 后端
+**让独立部署的聊天站点以真实用户身份互通的联邦边车**
+
+[![CI](https://github.com/VOD-Studio/kizuna/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/VOD-Studio/kizuna/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/VOD-Studio/kizuna?sort=semver)](https://github.com/VOD-Studio/kizuna/releases/latest)
+[![Go Version](https://img.shields.io/github/go-mod/go-version/VOD-Studio/kizuna)](go.mod)
+[![Go Reference](https://pkg.go.dev/badge/github.com/VOD-Studio/kizuna/adapter/v1.svg)](https://pkg.go.dev/github.com/VOD-Studio/kizuna/adapter/v1)
+[![Image](https://img.shields.io/badge/ghcr.io-vod--studio%2Fkizuna-2496ED?logo=docker&logoColor=white)](https://github.com/VOD-Studio/kizuna/pkgs/container/kizuna)
+[![License](https://img.shields.io/github/license/VOD-Studio/kizuna)](LICENSE)
+
+[快速开始](#快速开始) · [接入站点](#接入站点) · [部署指南](docs/guides/deployment.md) · [协议参考](docs/protocol/v1.md) · [适配接口](api/adapter/v1/openapi.yaml) · [更新日志](CHANGELOG.md)
+
+</div>
+
+---
+
+Kizuna（絆，「羁绊」）是部署在站点后端旁边的单个 Go 进程。不同技术栈的聊天站点各运行一份，就能互通群聊与私聊：对方用户带着自己的头像和昵称出现在本站房间里，引用、编辑、撤回、已读与治理照常生效。
+
+签名、定序、投递、补发、媒体代理和 ID 映射都由边车完成，站点只需实现一层薄适配接口。
+
+## 架构
+
+```mermaid
+flowchart LR
+  subgraph A["站点 A"]
+    SA["站点后端"] <-->|"内网接口"| KA["Kizuna A"]
+  end
+  subgraph B["站点 B"]
+    KB["Kizuna B"] <-->|"内网接口"| SB["站点后端"]
+  end
+  KA <==>|"服务器间协议 v1<br/>HTTPS + 签名"| KB
 ```
 
-## 职责边界
+- **内网接口**：边车调用站点实现的适配接口，站点调用边车的本地接口；同一共享密钥做 Bearer 鉴权，不对公网开放。
+- **服务器间协议**：业务请求都带 RFC 9421 Ed25519 签名；除对接申请外，只接受白名单内的对端。
+- **房间归属制**：每个联邦房间同一时刻只由一方的边车权威持有，它分配序号、校验权限并向各参与站点投递；其他站点保存镜像房间。私聊由发起方持有。系统不做多主复制，因此各站看到的消息顺序一致。
 
-Kizuna 采用**房间归属制**（每个联邦房间只由一方权威持有，私聊由发起方持有，不做多主复制），将联邦复杂度收敛在边车内：
-
-| 边车负责（只写一次） | 站点后端负责（薄适配接口） |
+| 边车负责 | 站点后端负责 |
 |---|---|
-| Ed25519 密钥与 RFC 9421 签名 / 防重放 / 对端白名单 | 业务事务内写发件箱，暴露 `GET /outbox` 长轮询（可选推送唤醒） |
-| 持有方权威定序（无空洞 `seq`）、投递退避与宕机自动补发 | 持久化不可登录的影子用户与镜像房间，按 `federation_id` 幂等去重 |
-| 媒体流式代理（防盗链、大小/MIME 校验、磁盘 LRU 缓存、Range 透传、防开放代理） | 提供代写接口（消息、回声确认、编辑撤回、反应、成员变更、状态） |
-| 跨站私聊双侧校验、隐私开关门禁（已读/在线不出站）、治理与屏蔽 | 暴露本地用户资料/隐私开关、房间成员与 `GET /media/{media_id}` 查询 |
-| 内置 SQLite WAL 存储、定时快照、ID 映射重建与 Prometheus 指标 | 接入房间联邦开关、远端邀请与私聊触发，通过一致性测试套件验收 |
+| Ed25519 密钥、请求签名、防重放与对端白名单 | 在业务事务内写发件箱，提供 `GET /outbox` |
+| 房间定序、退避投递、断线补发 | 保存影子用户与镜像房间，按 `federation_id` 幂等去重 |
+| 媒体流式代理、校验与缓存 | 提供消息、成员与房间状态的写入接口 |
+| 私聊校验、隐私门禁、屏蔽与限流 | 提供本地用户资料、隐私开关与媒体读取 |
+| ID 映射、快照、监控指标与运维 CLI | 提供界面入口，并通过一致性测试套件 |
 
-## 功能一览
+## 功能
 
-| 模块 | 能力 |
-|---|---|
-| 核心与可靠性 | RFC 9421 签名防重放、白名单、持有方定序、退避投递、缺口/宕机补发、可从站点重建的 ID 映射、`VACUUM INTO` 定时快照 |
-| 富消息与扩展 | 多图/视频/音频/语音/文件与贴纸（按 SHA-256 校验与去重的磁盘流式媒体代理、缩略图、安全下载头、独立对外媒体域名、接收策略公开与拒收占位、Range 206 与 Bearer/签名双鉴权）、群资料与准入策略全量快照同步、机器人成员标识与房间准入控制、结构化提及与 `@全体` 校验、流式草稿（节流合并与最终消息取代）、转发标记（不含联邦地址）与话题线程、跨站引用与缺失降级、持有方确认的编辑与撤回、纯文本与自定义图片表情反应按序收敛、拍一拍、持有方创建/计票/自动截止的投票、头像与昵称资料推送及 TTL/手动刷新、命名空间扩展与 `fallback_text` 能力降级 |
-| 私聊与实时状态 | 发起方持有的跨站私聊（校验共同联邦房间与接收方开关）、已读水位（断线最终一致、关闭开关不出站）、正在输入与在线状态（瞬态通道不补发、关闭开关不出站、不外发离线时间） |
-| 治理、隐私与运维 | 持有方内容上限与 `well-known` 上限声明、入站按对端 × 端点分组令牌桶限流与 `Retry-After`、持有方单用户提交限流、持有方踢人/禁言（含时长）/角色变更/撤销邀请广播、用户与整站屏蔽（解封自动补发）、账号注销匿名化（保留历史消息）、退出联邦只读归档、内网管理接口与运维 CLI、Prometheus `/metrics` |
+**消息**
 
-## 站点接入流程
+- 文本、引用、编辑、撤回与结构化提及（含 `@全体`）
+- 图片、视频、音频、语音、文件与贴纸，按 SHA-256 校验并经边车代理
+- 表情反应、拍一拍、投票、转发标记与话题线程
+- 机器人成员与流式草稿
+- 对端不支持的内容降级为 `fallback_text` 展示
 
-1. **对接适配接口契约**
-   - Go 站点可直接引用零内部依赖的类型包：
-     ```bash
-     go get github.com/VOD-Studio/kizuna/adapter/v1
-     ```
-   - 任意语言站点按 [OpenAPI 3.1 契约](api/adapter/v1/openapi.yaml) 实现，可参考内置内存实现 [conformance/refsite](conformance/refsite)。
-   - 使用 AI Coding Agent 接入现有站点时，可直接喂给它根目录 [llms.txt](llms.txt)，或安装随仓提供的接入技能 [skills/kizuna-adapter-integration/SKILL.md](skills/kizuna-adapter-integration/SKILL.md)。
-2. **用黑盒一致性测试套件验收**
+**房间与成员**
+
+- 群资料、准入策略与置顶列表跨站同步
+- 邀请、公开加入、入群申请与房间目录
+- 踢人、禁言、角色变更与撤销邀请
+- 归属移交：持有方下线前把房间交给另一站点，历史与序号不变
+- 续建房间：持有方失联后由参与站点接续，原房间归档并指向新房间
+
+**私聊与状态**
+
+- 跨站私聊，要求双方同在一个联邦房间且接收方允许
+- 已读水位、正在输入与在线状态；用户关闭开关后不出站
+
+**可靠性与运维**
+
+- 持久化投递队列，对端宕机恢复后自动补齐
+- 对接申请与审批、运行时管理白名单、无停机密钥轮换
+- 用户与整站屏蔽、按对端与按用户限流
+- 定时快照、ID 映射可从站点重建、Prometheus 指标、死信重放
+
+## 快速开始
+
+用内置的参考站点体验一致性测试，不需要任何配置：
+
+```bash
+docker run --rm ghcr.io/vod-studio/kizuna:latest conformance --refsite
+```
+
+正式运行需要一个已实现适配接口的站点。先准备配置与签名密钥：
+
+```bash
+mkdir -p /srv/kizuna/data /srv/kizuna/secrets
+openssl rand -hex 32 > /srv/kizuna/secrets/kizuna-adapter    # 站点后端使用同一份
+curl -fsSL https://raw.githubusercontent.com/VOD-Studio/kizuna/main/deploy/config.example.yaml \
+  -o /srv/kizuna/config.yaml                                 # 按注释修改
+chown -R 65532:65532 /srv/kizuna/data                        # 镜像以 nonroot 运行
+
+docker run --rm \
+  -v /srv/kizuna/data:/var/lib/kizuna \
+  -v /srv/kizuna/config.yaml:/etc/kizuna/config.yaml:ro \
+  ghcr.io/vod-studio/kizuna:0.1 keys init
+```
+
+再按[部署指南](docs/guides/deployment.md#2-运行边车)启动边车、配置反向代理并与对端建立联邦。
+
+| 端口 | 用途 | 暴露范围 |
+|---|---|---|
+| `8448` | 服务器间协议 | 经反向代理以 HTTPS 对外 |
+| `8449` | 本地接口、运维 CLI、`/healthz`、`/readyz`、`/metrics` | 仅内网 |
+
+各平台二进制与校验方式见 [Releases](https://github.com/VOD-Studio/kizuna/releases) 和[发版手册](docs/guides/release.md#校验下载的产物)。
+
+## 接入站点
+
+1. **实现适配接口。** 以 [OpenAPI 3.1 规范](api/adapter/v1/openapi.yaml)为准，任何语言都可以实现；[conformance/refsite](conformance/refsite) 是可运行的参考实现。Go 站点可直接引用只含类型与常量的包：
+
    ```bash
-   # 先用内置参考站点确认套件本身正常（38 项用例）
-   kizuna conformance --refsite
+   go get github.com/VOD-Studio/kizuna/adapter/v1
+   ```
 
-   # 验收你的站点适配接口，可按 --groups 逐组调试并输出 JSON 报告
+2. **按能力逐步声明。** `core.text` 必选，其余能力实现一项声明一项，未声明的内容由边车降级。能力、事件与字段清单见[协议参考](docs/protocol/v1.md)。
+
+3. **用一致性测试验收。** 套件共 47 项用例，按站点声明的能力运行；`--groups` 可只跑指定分组：
+
+   ```bash
    kizuna conformance \
      --target http://127.0.0.1:8080/adapter/v1 \
      --secret "$KIZUNA_ADAPTER_SECRET" \
@@ -50,54 +132,45 @@ Kizuna 采用**房间归属制**（每个联邦房间只由一方权威持有，
      --site-domain site-a.example \
      --json-out report.json
    ```
-3. **部署边车并与对端建连**
-   完整配置、反向代理（`/.well-known/kizuna` 与 `/_kizuna/`）、密钥轮换、数据恢复与监控抓取见[部署指南](docs/guides/deployment.md)。
 
-## 快速运行
+用 AI 编程助手接入时，把 [llms.txt](llms.txt) 交给它，或安装[接入 Skill](skills/kizuna-adapter-integration/SKILL.md)。
 
-发布镜像位于 `ghcr.io/vod-studio/kizuna`（含具体版本号、`MAJOR.MINOR` 与 `latest` 标签），也可从源码构建：
+> 协议参考、接入手册与部署指南中的端点、能力和事件由测试与代码比对，出现遗漏时 CI 失败。
 
-```bash
-make build                                           # 输出 bin/kizuna
-cp deploy/config.example.yaml /etc/kizuna/config.yaml
-kizuna keys init --config /etc/kizuna/config.yaml    # 生成 Ed25519 服务器签名密钥
-kizuna serve --config /etc/kizuna/config.yaml        # 启动公网 S2S (8448) 与内网本地接口 (8449)
-```
-
-### 常用运维命令
-
-所有控制命令默认通过配置文件中的 `server.local_listen`（内网 `8449`）与共享密钥调用运行中的边车：
+## 常用命令
 
 ```bash
 kizuna status                                        # 运行状态、队列深度与最近死信
-kizuna room list                                     # 查看联邦房间与各对端投递进度
+kizuna peers list|add|remove|request|requests        # 管理对端白名单与对接申请
+kizuna room list                                     # 联邦房间与投递进度
 kizuna room federate --room <id> --actor <user>      # 为本地房间开启联邦
-kizuna room unfederate --room <id> --actor <user>    # 退出联邦并归档
-kizuna peers list|add|remove                         # 运行时管理白名单对端
-kizuna blocks list|add|remove                        # 屏蔽或解封远端用户 / 服务器
-kizuna dead-letters list|replay|delete               # 查看、重放或清理死信
 kizuna keys prepare|activate|retire|list             # 无停机密钥轮换
-kizuna profiles refresh [--user <name@domain>]       # 立即刷新远端影子用户资料与头像链接
-kizuna mappings rebuild                              # 从站点重建丢失的 ID 映射表
-kizuna snapshot                                      # 立即生成一致性快照
 ```
 
-内网健康检查与监控端点：`GET /healthz`、`GET /readyz`、`GET /metrics`（Prometheus 文本格式）。
-
-## 本地开发
-
-```bash
-make check    # 依次执行 fmt-check、tidy-check、go vet、golangci-lint 与全量 -race 测试
-```
+房间加入、移交、续建、屏蔽、死信与快照等全部命令见[部署指南](docs/guides/deployment.md#5-运维与监控)。
 
 ## 文档
 
-| 文档 | 内容 |
+| 文档 | 读者与内容 |
 |---|---|
-| [docs/guides/deployment.md](docs/guides/deployment.md) | 从零接入部署、nginx 反代、Prometheus 监控、密钥轮换与容灾恢复 |
-| [api/adapter/v1/openapi.yaml](api/adapter/v1/openapi.yaml) | 站点适配接口 v1 完整 OpenAPI 3.1 规范 |
-| [docs/protocol/v1.md](docs/protocol/v1.md) | 服务器间协议 v1 端点、事件信封、签名与错误码 |
-| [CONTEXT.md](CONTEXT.md) | 全仓库统一领域术语表 |
-| [docs/README.md](docs/README.md) | 全部 ADR、发版手册与文档索引 |
-| [llms.txt](llms.txt) | 面向 LLM / AI Agent 的高密度站点接入单页手册 |
-| [skills/kizuna-adapter-integration/SKILL.md](skills/kizuna-adapter-integration/SKILL.md) | 可直接安装的站点适配器 AI 接入工作流 Skill |
+| [部署指南](docs/guides/deployment.md) | 站点运维：部署、对接、监控、密钥轮换与恢复 |
+| [适配接口 OpenAPI](api/adapter/v1/openapi.yaml) | 站点开发：边车与站点之间的接口契约 |
+| [服务器间协议 v1](docs/protocol/v1.md) | 协议实现：端点、事件、签名与错误码 |
+| [llms.txt](llms.txt) · [接入 Skill](skills/kizuna-adapter-integration/SKILL.md) | AI 编程助手：单页接入手册与分步流程 |
+| [领域术语表](CONTEXT.md) | 所有人：统一术语 |
+| [文档索引](docs/README.md) | 架构决策记录、发版手册与其余文档 |
+
+## 参与开发
+
+需要 `go.mod` 指定的 Go 版本。提交前运行：
+
+```bash
+make install-tools   # 首次：安装 lint 与兼容性检查工具
+make check           # 格式、依赖、vet、lint 与 -race 测试
+```
+
+分支、提交与文档约定见 [AGENTS.md](AGENTS.md)。问题与建议请提交到 [Issues](https://github.com/VOD-Studio/kizuna/issues)。
+
+## 许可证
+
+[MIT](LICENSE) © VOD-Studio

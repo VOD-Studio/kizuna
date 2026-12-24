@@ -133,17 +133,7 @@ func (e *Engine) ensureLocalRoom(ctx context.Context, room store.Room) (string, 
 	if room.Role == store.RoleOwner {
 		return "", errors.New("owner room has no local mapping; run mapping rebuild")
 	}
-	access := roomAccessPolicy(room)
-	mr, err := e.site.UpsertMirrorRoom(ctx, adapterv1.UpsertMirrorRoomRequest{
-		FederationRoomID: room.ID,
-		OwnerDomain:      room.OwnerDomain,
-		Name:             room.Name,
-		Kind:             adapterv1.RoomKind(room.Kind),
-		Topic:            room.Topic,
-		AvatarURL:        e.signMediaURL(room.AvatarMediaID),
-		AvatarMediaID:    room.AvatarMediaID,
-		Access:           &access,
-	})
+	mr, err := e.upsertMirrorRoom(ctx, room)
 	if err != nil {
 		return "", err
 	}
@@ -152,6 +142,23 @@ func (e *Engine) ensureLocalRoom(ctx context.Context, room store.Room) (string, 
 	}
 	e.log.Info("mirror room created", "room", room.ID, "local_room", mr.LocalRoomID)
 	return mr.LocalRoomID, nil
+}
+
+// upsertMirrorRoom 以存储中的房间状态幂等创建或更新站点上的镜像房间。
+func (e *Engine) upsertMirrorRoom(ctx context.Context, room store.Room) (adapterv1.MirrorRoom, error) {
+	access := roomAccessPolicy(room)
+	return e.site.UpsertMirrorRoom(ctx, adapterv1.UpsertMirrorRoomRequest{
+		FederationRoomID: room.ID,
+		OwnerDomain:      room.OwnerDomain,
+		Name:             room.Name,
+		Kind:             adapterv1.RoomKind(room.Kind),
+		Topic:            room.Topic,
+		AvatarURL:        e.signMediaURL(room.AvatarMediaID),
+		AvatarMediaID:    room.AvatarMediaID,
+		Access:           &access,
+
+		PredecessorFederationRoomID: room.Predecessor,
+	})
 }
 
 func (e *Engine) applyEvent(ctx context.Context, room store.Room, local string, stored store.Event) error {
@@ -163,7 +170,7 @@ func (e *Engine) applyEvent(ctx context.Context, room store.Room, local string, 
 		return permanent("INVALID_EVENT", "%v", err)
 	}
 	// 镜像站点自卫：被屏蔽用户或被屏蔽服务器产生的普通消息、控制与反应事件直接丢弃并记录，不写入本地站点。
-	if ev.Origin() != e.domain && ev.Type != adapterv1.EventRoomUnfederated {
+	if ev.Origin() != e.domain && ev.Type != adapterv1.EventRoomUnfederated && ev.Type != adapterv1.EventRoomTransfer && ev.Type != adapterv1.EventRoomTombstone {
 		if kind, blocked := e.blockedKind(ctx, ev.Sender, ev.Origin()); blocked {
 			e.metrics.ObserveBlocked(kind)
 			e.log.Info("dropped event from blocked sender", "kind", kind, "room", room.ID, "seq", ev.Seq, "sender", ev.Sender, "type", ev.Type)
@@ -173,14 +180,18 @@ func (e *Engine) applyEvent(ctx context.Context, room store.Room, local string, 
 	switch ev.Type {
 	case adapterv1.EventRoomInvite:
 		return e.applyInvite(ctx, room, local, ev)
-	case adapterv1.EventRoomUpdate, adapterv1.EventRoomAccess:
+	case adapterv1.EventRoomUpdate, adapterv1.EventRoomAccess, adapterv1.EventRoomPins:
 		return e.applyRoomSnapshotToSite(ctx, room, local, ev)
 	case adapterv1.EventMemberJoin, adapterv1.EventMemberLeave:
 		var c protocol.MemberContent
 		if err := json.Unmarshal(ev.Content, &c); err != nil {
 			return permanent("INVALID_EVENT", "invalid member content")
 		}
-		if e.originatedLocally(ev, c.Target) {
+		if err := e.applyJoinSnapshot(ctx, room, local, ev); err != nil {
+			return err
+		}
+		// 经本地接口发起的加入没有站点侧的前置变更，必须写回站点。
+		if e.originatedLocally(ev, c.Target) && !strings.HasPrefix(ev.TxnID, joinTxnPrefix) {
 			return nil
 		}
 		action := adapterv1.MemberActionJoin
@@ -194,6 +205,10 @@ func (e *Engine) applyEvent(ctx context.Context, room store.Room, local string, 
 		adapterv1.EventRoomInviteRevoke,
 		adapterv1.EventRoomUnfederated:
 		return e.applyGovernanceToSite(ctx, room, local, ev)
+	case adapterv1.EventRoomTransfer:
+		return e.applyTransferToSite(ctx, room, local, ev)
+	case adapterv1.EventRoomTombstone:
+		return e.applyTombstoneToSite(ctx, local, ev)
 	case adapterv1.EventMessageEdit,
 		adapterv1.EventMessageRedact,
 		adapterv1.EventExtReactionSet,
@@ -220,17 +235,8 @@ func (e *Engine) applyInvite(ctx context.Context, room store.Room, local string,
 	if err := json.Unmarshal(ev.Content, &c); err != nil {
 		return permanent("INVALID_EVENT", "invalid invite content")
 	}
-	if room.Role == store.RoleMirror && ev.Seq == room.BaseSeq+1 {
-		for _, m := range c.Members {
-			if m.User == c.Target {
-				continue
-			}
-			// 快照成员没有各自的事件，用确定性派生 ID 作为幂等键。
-			id := fedid.DeterministicULID(ev.ID+"|"+m.User) + "@" + room.OwnerDomain
-			if err := e.applyMember(ctx, local, m.User, adapterv1.MemberActionJoin, adapterv1.MemberRole(m.Role), m.IsBot, id, ev.Sender, ev.Seq); err != nil {
-				return err
-			}
-		}
+	if err := e.applyJoinSnapshot(ctx, room, local, ev); err != nil {
+		return err
 	}
 	if e.originatedLocally(ev, c.Target) {
 		return nil

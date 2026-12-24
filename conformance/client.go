@@ -197,15 +197,25 @@ func (c *Client) AckRoomMessage(ctx context.Context, roomID string, req adapterv
 
 // RejectRoomMessage 将持有方永久性拒绝提交的错误码与原因回传给发送方站点（预期 204 No Content）。
 func (c *Client) RejectRoomMessage(ctx context.Context, roomID string, req adapterv1.RejectMessageRequest) (RawResponse, error) {
-	path := "/rooms/" + url.PathEscape(roomID) + "/messages/reject"
+	return c.expectNoContent(ctx, "/rooms/"+url.PathEscape(roomID)+"/messages/reject", req)
+}
+
+// PushRoomKnock 推送一份待审入群申请（预期 204 No Content）。
+func (c *Client) PushRoomKnock(ctx context.Context, roomID string, req adapterv1.KnockRequest) (RawResponse, error) {
+	return c.expectNoContent(ctx, "/rooms/"+url.PathEscape(roomID)+"/knocks", req)
+}
+
+// PushKnockResult 通知申请方站点入群申请未获批准（预期 204 No Content）。
+func (c *Client) PushKnockResult(ctx context.Context, req adapterv1.KnockResultRequest) (RawResponse, error) {
+	return c.expectNoContent(ctx, "/knock-results", req)
+}
+
+func (c *Client) expectNoContent(ctx context.Context, path string, req any) (RawResponse, error) {
 	resp, err := c.Do(ctx, http.MethodPost, path, req)
-	if err != nil {
-		return resp, err
+	if err == nil && resp.StatusCode != http.StatusNoContent {
+		err = fmt.Errorf("POST %s status = %d, body = %s", path, resp.StatusCode, string(resp.Body))
 	}
-	if resp.StatusCode != http.StatusNoContent {
-		return resp, fmt.Errorf("POST %s status = %d, body = %s", path, resp.StatusCode, string(resp.Body))
-	}
-	return resp, nil
+	return resp, err
 }
 
 // ListRoomMessages 查询指定房间内已持久化的联邦消息映射；federationID 非空时精确过滤。
@@ -267,6 +277,18 @@ func (c *Client) ListRoomMembers(ctx context.Context, roomID string) (adapterv1.
 // EnableRoomFederation 为房间绑定 federation_room_id 并设置归属角色。
 func (c *Client) EnableRoomFederation(ctx context.Context, roomID string, req adapterv1.EnableFederationRequest) (adapterv1.Room, RawResponse, error) {
 	path := "/rooms/" + url.PathEscape(roomID) + "/federation"
+	return doJSON[adapterv1.Room](ctx, c, http.MethodPut, path, req, http.StatusOK)
+}
+
+// ContinueRoom 为持有方失联的镜像房间建立续建房间（按 federation_room_id 幂等，允许返回 200 或 201）。
+func (c *Client) ContinueRoom(ctx context.Context, roomID string, req adapterv1.ContinueRoomRequest) (adapterv1.Room, RawResponse, error) {
+	path := "/rooms/" + url.PathEscape(roomID) + "/continuation"
+	return doJSON[adapterv1.Room](ctx, c, http.MethodPost, path, req, http.StatusOK, http.StatusCreated)
+}
+
+// SetRoomSuccessor 归档房间并指向续建房间。
+func (c *Client) SetRoomSuccessor(ctx context.Context, roomID string, req adapterv1.SetRoomSuccessorRequest) (adapterv1.Room, RawResponse, error) {
+	path := "/rooms/" + url.PathEscape(roomID) + "/successor"
 	return doJSON[adapterv1.Room](ctx, c, http.MethodPut, path, req, http.StatusOK)
 }
 

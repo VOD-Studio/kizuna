@@ -14,7 +14,7 @@
 |---|---|---|---|
 | `id` | string | 来源边车 | `<ulid>@<origin_domain>`，全局唯一，全链路幂等键 |
 | `type` | string | 来源边车 | 命名空间化事件类型，如 `kizuna.message.text` |
-| `room` | string | 持有方分配 | `<ulid>@<owner_domain>`，联邦房间唯一标识 |
+| `room` | string | 创建者分配 | `<ulid>@<creator_domain>`，联邦房间唯一标识，不随归属移交改变（ADR-0016） |
 | `sender` | string | 来源边车 | `<name>@<origin_domain>`，事件发起用户联邦地址 |
 | `origin_ts` | int64 | 来源边车 | 事件产生时的 UTC 毫秒时间戳 |
 | `seq` | int64 | 仅持有方 | 房间内从 `1` 起严格递增、无空洞；镜像方提交时省略或为 `0` |

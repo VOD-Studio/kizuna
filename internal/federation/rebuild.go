@@ -184,10 +184,15 @@ func (e *Engine) recoverMirrorRoom(ctx context.Context, tx store.Tx, rr rebuildR
 		listed = r.Access.Listed
 		botAdmission = r.Access.BotAdmission
 	}
+	var pins []string
+	if r.Pins != nil {
+		pins = r.Pins.MessageIDs
+	}
 	if err := tx.InsertRoom(ctx, store.Room{
 		ID: r.FederationRoomID, Role: store.RoleMirror, OwnerDomain: r.OwnerDomain, Kind: string(r.Kind),
 		Name: r.Name, Topic: r.Topic, AvatarMediaID: r.AvatarMediaID, ProfileSeq: rr.maxSeq,
-		JoinRule: joinRule, Listed: listed, BotAdmission: botAdmission, AccessSeq: rr.maxSeq, State: state,
+		JoinRule: joinRule, Listed: listed, BotAdmission: botAdmission, AccessSeq: rr.maxSeq,
+		Pins: pins, PinsSeq: rr.maxSeq, State: state,
 		LastSeq: rr.maxSeq, BaseSeq: rr.maxSeq, AppliedSeq: rr.maxSeq, BackfillNeeded: state == store.RoomActive, CreatedAt: now, UpdatedAt: now,
 	}); err != nil {
 		return err

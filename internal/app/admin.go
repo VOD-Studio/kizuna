@@ -1,8 +1,10 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -12,6 +14,7 @@ import (
 	"github.com/VOD-Studio/kizuna/internal/config"
 	"github.com/VOD-Studio/kizuna/internal/federation"
 	"github.com/VOD-Studio/kizuna/internal/keys"
+	"github.com/VOD-Studio/kizuna/internal/protocol"
 	"github.com/VOD-Studio/kizuna/internal/store"
 )
 
@@ -20,6 +23,44 @@ type OpenDMRequest struct {
 	InitiatorLocalUserID string `json:"initiator_local_user_id"`
 	TargetFederationID   string `json:"target_federation_id"`
 	TxnID                string `json:"txn_id,omitempty"`
+}
+
+// JoinRoomRequest 是本站用户直接加入对端公开房间的请求体。
+type JoinRoomRequest struct {
+	// ActorLocalUserID 是加入房间的本地用户 ID，不得为影子用户。必填。
+	ActorLocalUserID string `json:"actor_local_user_id"`
+	// FederationRoomID 是目标联邦房间 ID。必填。
+	FederationRoomID string `json:"federation_room_id"`
+	// OwnerDomain 是当前持有方域名；可选，省略时取本机已知的持有方或房间 ID 的域名。
+	OwnerDomain string `json:"owner_domain,omitempty"`
+}
+
+// TransferRoomRequest 是把本站持有的房间移交给对端用户的请求体。
+type TransferRoomRequest struct {
+	// ActorLocalUserID 是发起移交的本地群主或管理员 ID；必填。
+	ActorLocalUserID string `json:"actor_local_user_id"`
+	// TargetFederationID 是接任群主的远端用户联邦地址；必填，须为房间的活跃成员。
+	TargetFederationID string `json:"target_federation_id"`
+}
+
+// ContinueRoomRequest 是为持有方失联的镜像房间发起续建的请求体。
+type ContinueRoomRequest struct {
+	// ActorLocalUserID 是发起续建的本地用户 ID；必填，须为原房间的活跃成员，成为新房间的群主。
+	ActorLocalUserID string `json:"actor_local_user_id"`
+}
+
+// TombstoneRoomRequest 是持有方归档房间并指向续建房间的请求体。
+type TombstoneRoomRequest struct {
+	// ActorLocalUserID 是发起归档的本地群主或管理员 ID；必填。
+	ActorLocalUserID string `json:"actor_local_user_id"`
+	adapterv1.RoomTombstonePayload
+}
+
+// KnockRoomRequest 是本站用户向对端房间提交入群申请的请求体。
+type KnockRoomRequest struct {
+	JoinRoomRequest
+	// Reason 是申请理由；可选，最多 1024 字节。
+	Reason string `json:"reason,omitempty"`
 }
 
 // LocalEphemeralRequest 是站点低延迟推送瞬态事件（正在输入/在线状态/流式草稿）的请求体。
@@ -41,6 +82,18 @@ type AddPeerRequest struct {
 	Domain            string `json:"domain"`
 	Endpoint          string `json:"endpoint"`
 	AllowInsecureHTTP bool   `json:"allow_insecure_http,omitempty"`
+}
+
+// RequestPeeringRequest 是代本站向对端提交对接申请的请求体（ADR-0014）。
+type RequestPeeringRequest struct {
+	// Domain 是对端联邦域名。必填。
+	Domain string `json:"domain"`
+	// Endpoint 是对端边车 origin；可选，默认 https://<domain>。
+	Endpoint string `json:"endpoint,omitempty"`
+	// Message 是给对端运维的留言；可选，最多 1024 字节。
+	Message string `json:"message,omitempty"`
+	// AllowInsecureHTTP 允许该对端使用明文 HTTP，仅限联调期（ADR-0006）。
+	AllowInsecureHTTP bool `json:"allow_insecure_http,omitempty"`
 }
 
 // BlockRequest 是新增用户或服务器屏蔽的请求体。
@@ -113,6 +166,64 @@ func (a *App) handleUnfederate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, room)
 }
 
+func (a *App) handleTransferRoom(w http.ResponseWriter, r *http.Request) {
+	var req TransferRoomRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ActorLocalUserID == "" || req.TargetFederationID == "" {
+		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, "actor_local_user_id and target_federation_id are required", false)
+		return
+	}
+	info, perr := a.engine.StartTransfer(r.Context(), r.PathValue("local_room_id"), req.ActorLocalUserID, req.TargetFederationID)
+	if perr != nil {
+		writeProtocolError(w, perr)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, info)
+}
+
+func (a *App) handleCancelTransfer(w http.ResponseWriter, r *http.Request) {
+	if perr := a.engine.CancelTransfer(r.Context(), r.PathValue("local_room_id")); perr != nil {
+		writeProtocolError(w, perr)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *App) handleContinueRoom(w http.ResponseWriter, r *http.Request) {
+	var req ContinueRoomRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ActorLocalUserID == "" {
+		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, "actor_local_user_id is required", false)
+		return
+	}
+	info, perr := a.engine.ContinueRoom(r.Context(), r.PathValue("local_room_id"), req.ActorLocalUserID)
+	if perr != nil {
+		writeProtocolError(w, perr)
+		return
+	}
+	writeJSON(w, http.StatusOK, info)
+}
+
+func (a *App) handleTombstoneRoom(w http.ResponseWriter, r *http.Request) {
+	var req TombstoneRoomRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ActorLocalUserID == "" || req.SuccessorFederationRoomID == "" {
+		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, "actor_local_user_id and successor_federation_room_id are required", false)
+		return
+	}
+	if perr := a.engine.TombstoneRoom(r.Context(), r.PathValue("local_room_id"), req.ActorLocalUserID, req.RoomTombstonePayload); perr != nil {
+		writeProtocolError(w, perr)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *App) handleListTransfers(w http.ResponseWriter, r *http.Request) {
+	items, err := a.engine.ListTransfers(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, adapterv1.ErrorCodeInternalError, err.Error(), true)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
 func (a *App) handleListRooms(w http.ResponseWriter, r *http.Request) {
 	rooms, err := a.engine.ListRoomDetails(r.Context())
 	if err != nil {
@@ -130,14 +241,56 @@ func (a *App) handleOpenDM(w http.ResponseWriter, r *http.Request) {
 	}
 	room, perr := a.engine.OpenDirectMessage(r.Context(), req.InitiatorLocalUserID, req.TargetFederationID, req.TxnID)
 	if perr != nil {
-		status := perr.Status
-		if status == 0 {
-			status = http.StatusBadGateway
-		}
-		writeError(w, status, adapterv1.ErrorCode(perr.Code), perr.Message, perr.Retryable)
+		writeProtocolError(w, perr)
 		return
 	}
 	writeJSON(w, http.StatusCreated, room)
+}
+
+func (a *App) handleJoinRoom(w http.ResponseWriter, r *http.Request) {
+	var req JoinRoomRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ActorLocalUserID == "" || req.FederationRoomID == "" {
+		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, "actor_local_user_id and federation_room_id are required", false)
+		return
+	}
+	res, perr := a.engine.JoinRoom(r.Context(), req.ActorLocalUserID, req.FederationRoomID, req.OwnerDomain)
+	if perr != nil {
+		writeProtocolError(w, perr)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (a *App) handleKnockRoom(w http.ResponseWriter, r *http.Request) {
+	var req KnockRoomRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ActorLocalUserID == "" || req.FederationRoomID == "" {
+		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, "actor_local_user_id and federation_room_id are required", false)
+		return
+	}
+	res, perr := a.engine.SubmitKnock(r.Context(), req.ActorLocalUserID, req.FederationRoomID, req.OwnerDomain, req.Reason)
+	if perr != nil {
+		writeProtocolError(w, perr)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (a *App) handleDirectory(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	limit := protocol.DefaultDirectoryLimit
+	if raw := q.Get("limit"); raw != "" {
+		limit, _ = strconv.Atoi(raw)
+	}
+	if q.Get("peer") == "" || limit < 1 || limit > protocol.MaxDirectoryLimit {
+		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, fmt.Sprintf("peer is required and limit must be 1-%d", protocol.MaxDirectoryLimit), false)
+		return
+	}
+	page, perr := a.engine.PeerDirectory(r.Context(), q.Get("peer"), q.Get("after"), limit)
+	if perr != nil {
+		writeProtocolError(w, perr)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
 }
 
 func (a *App) handleLocalEphemeral(w http.ResponseWriter, r *http.Request) {
@@ -195,6 +348,44 @@ func (a *App) handleRemovePeer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "removed", "domain": domain})
+}
+
+func (a *App) handleRequestPeering(w http.ResponseWriter, r *http.Request) {
+	var req RequestPeeringRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Domain == "" {
+		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, "domain is required", false)
+		return
+	}
+	res, perr := a.engine.RequestPeering(r.Context(), config.Peer{Domain: req.Domain, Endpoint: req.Endpoint, AllowInsecureHTTP: req.AllowInsecureHTTP}, req.Message)
+	if perr != nil {
+		writeProtocolError(w, perr)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (a *App) handleListPeerRequests(w http.ResponseWriter, r *http.Request) {
+	items, err := a.engine.ListPeerRequests(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, adapterv1.ErrorCodeInternalError, err.Error(), true)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (a *App) handleDecidePeerRequest(decide func(context.Context, string) error, status string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		domain := r.PathValue("domain")
+		if err := decide(r.Context(), domain); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				writeError(w, http.StatusNotFound, adapterv1.ErrorCodeNotFound, "peering request not found", false)
+				return
+			}
+			writeError(w, http.StatusInternalServerError, adapterv1.ErrorCodeInternalError, err.Error(), true)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": status, "domain": domain})
+	}
 }
 
 func (a *App) handleListKeys(w http.ResponseWriter, _ *http.Request) {

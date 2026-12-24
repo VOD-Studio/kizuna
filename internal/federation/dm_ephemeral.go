@@ -358,12 +358,7 @@ func (e *Engine) SendLocalEphemeral(ctx context.Context, localRoomID, fedRoomID,
 			OriginTS: now.UnixMilli(),
 			Content:  mustJSON(protocol.PresenceContent{Online: active, TTLMS: ttlMS}),
 		}
-		for _, peer := range peers {
-			if !e.isPeerAllowed(peer) || e.isBlocked(ctx, store.BlockKindServer, peer) {
-				continue
-			}
-			_ = e.remote.SendEphemeral(ctx, peer, ev)
-		}
+		e.fanoutEphemeral(ctx, peers, ev)
 		return nil
 	}
 
@@ -413,12 +408,7 @@ func (e *Engine) SendLocalEphemeral(ctx context.Context, localRoomID, fedRoomID,
 		OriginTS: now.UnixMilli(),
 		Content:  mustJSON(protocol.TypingContent{Typing: active, TTLMS: ttlMS}),
 	}
-	for _, peer := range targets {
-		if !e.isPeerAllowed(peer) || e.isBlocked(ctx, store.BlockKindServer, peer) {
-			continue
-		}
-		_ = e.remote.SendEphemeral(ctx, peer, ev)
-	}
+	e.fanoutEphemeral(ctx, targets, ev)
 	return nil
 }
 
@@ -429,7 +419,14 @@ func (e *Engine) Ephemeral(ctx context.Context, origin string, ev protocol.Ephem
 		return protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "invalid ephemeral sender %q", ev.Sender)
 	}
 	// 房间瞬态事件（typing/draft）可由发送方服务器发往持有方，或由房间持有方转发给其他参与服务器。
-	fromRoomOwner := ev.Room != "" && fedid.Domain(ev.Room) == origin
+	fromRoomOwner := false
+	if ev.Room != "" && senderDom != origin {
+		_ = e.store.View(ctx, func(tx store.Tx) error {
+			room, err := tx.GetRoom(ctx, ev.Room)
+			fromRoomOwner = err == nil && room.OwnerDomain == origin
+			return nil
+		})
+	}
 	if senderDom != origin && !fromRoomOwner {
 		return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "ephemeral sender must belong to origin %s", origin)
 	}
@@ -495,11 +492,7 @@ func (e *Engine) Ephemeral(ctx context.Context, origin string, ev protocol.Ephem
 			Active:             c.Typing,
 			TTLMS:              c.TTLMS,
 		})
-		for _, peer := range forward {
-			if e.isPeerAllowed(peer) && !e.isBlocked(ctx, store.BlockKindServer, peer) {
-				_ = e.remote.SendEphemeral(ctx, peer, ev)
-			}
-		}
+		e.fanoutEphemeral(ctx, forward, ev)
 		return nil
 
 	case adapterv1.EventEphemeralPresence:

@@ -45,6 +45,22 @@ type Config struct {
 	Limits Limits `yaml:"limits"`
 	// RateLimit 描述入站 S2S 分组限流与持有方单用户提交频率（ADR-0011）。
 	RateLimit RateLimit `yaml:"rate_limit"`
+	// Peering 描述是否以及如何受理其他服务器的对接申请（ADR-0014）。
+	Peering Peering `yaml:"peering"`
+}
+
+// Peering 描述对接申请端点。
+type Peering struct {
+	// AcceptRequests 开启对接申请端点，默认 false；关闭时仍可由本站向对端申请。
+	AcceptRequests bool `yaml:"accept_requests"`
+	// MaxPending 是待审列表的容量上限，默认 100；达到后新申请返回 503。
+	MaxPending int `yaml:"max_pending"`
+	// Rate 是全部来源合计每秒允许的申请数，默认 0.1（约每分钟 6 次）。
+	Rate float64 `yaml:"rate"`
+	// Burst 是申请令牌桶容量，默认 10。
+	Burst int `yaml:"burst"`
+	// InsecureDomains 是允许以明文 HTTP 与内网地址验证的申请域名，仅限联调期（ADR-0006）。
+	InsecureDomains []string `yaml:"insecure_domains"`
 }
 
 // Server 描述本服务器的联邦身份。
@@ -127,6 +143,8 @@ type Tuning struct {
 	DraftMaxFPS float64 `yaml:"draft_max_fps"`
 	// DraftMaxBytes 是流式草稿累计全文上限（字节），默认 16384（16 KiB）；超出后停发草稿，最终消息仍正常发送。
 	DraftMaxBytes int `yaml:"draft_max_bytes"`
+	// KnockTTL 是持有方保留待审入群申请的时长，默认 168h（7 天）；到期后通知申请方。
+	KnockTTL time.Duration `yaml:"knock_ttl"`
 }
 
 // Media 描述边车媒体代理配置。
@@ -269,6 +287,9 @@ func (c *Config) applyDefaults() {
 		}
 		c.Tuning.ProfileRefreshTTL = ttl
 	}
+	if c.Tuning.KnockTTL == 0 {
+		c.Tuning.KnockTTL = 7 * 24 * time.Hour
+	}
 	if c.Tuning.DraftMaxFPS == 0 {
 		c.Tuning.DraftMaxFPS = 4
 	}
@@ -282,6 +303,15 @@ func (c *Config) applyDefaults() {
 	setDefaultRate(&c.RateLimit.Media, 500, 1000)
 	setDefaultRate(&c.RateLimit.Profile, 500, 1000)
 	setDefaultRate(&c.RateLimit.UserSubmit, 500, 1000)
+	if c.Peering.MaxPending == 0 {
+		c.Peering.MaxPending = 100
+	}
+	if c.Peering.Rate == 0 {
+		c.Peering.Rate = 0.1
+	}
+	if c.Peering.Burst == 0 {
+		c.Peering.Burst = 10
+	}
 	c.Media.ProxyBaseURL = strings.TrimRight(c.Media.ProxyBaseURL, "/")
 	c.Media.PublicURL = strings.TrimRight(c.Media.PublicURL, "/")
 	c.Server.PublicURL = strings.TrimRight(c.Server.PublicURL, "/")
@@ -360,6 +390,17 @@ func (c *Config) Validate() error {
 	}
 	if c.Tuning.ProfileRefreshTTL <= 0 {
 		add("tuning.profile_refresh_ttl 必须为正")
+	}
+	if c.Tuning.KnockTTL <= 0 {
+		add("tuning.knock_ttl 必须为正")
+	}
+	if c.Peering.MaxPending < 0 || c.Peering.Rate < 0 || c.Peering.Burst < 0 {
+		add("peering.max_pending、peering.rate 与 peering.burst 必须为正")
+	}
+	for _, d := range c.Peering.InsecureDomains {
+		if !fedid.ValidDomain(d) {
+			add("peering.insecure_domains 中的 %q 不是合法域名", d)
+		}
 	}
 	if c.Tuning.DraftMaxFPS <= 0 {
 		add("tuning.draft_max_fps 必须为正")

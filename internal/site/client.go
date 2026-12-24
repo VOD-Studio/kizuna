@@ -249,6 +249,18 @@ func (c *Client) EnableFederation(ctx context.Context, localRoomID string, req a
 	return out, c.do(ctx, http.MethodPut, roomPath(localRoomID, "/federation"), req, &out)
 }
 
+// ContinueRoom 以镜像房间为蓝本建立由本站持有的续建房间，按 federation_room_id 幂等。
+func (c *Client) ContinueRoom(ctx context.Context, localRoomID string, req adapterv1.ContinueRoomRequest) (adapterv1.Room, error) {
+	var out adapterv1.Room
+	return out, c.do(ctx, http.MethodPost, roomPath(localRoomID, "/continuation"), req, &out, http.StatusOK, http.StatusCreated)
+}
+
+// SetRoomSuccessor 归档房间并指向续建房间。
+func (c *Client) SetRoomSuccessor(ctx context.Context, localRoomID string, req adapterv1.SetRoomSuccessorRequest) (adapterv1.Room, error) {
+	var out adapterv1.Room
+	return out, c.do(ctx, http.MethodPut, roomPath(localRoomID, "/successor"), req, &out)
+}
+
 // EditMessage 代写编辑联邦消息。
 func (c *Client) EditMessage(ctx context.Context, localRoomID, federationID string, req adapterv1.EditMessageRequest) (adapterv1.MessageRecord, error) {
 	var out adapterv1.MessageRecord
@@ -298,6 +310,16 @@ func (c *Client) DisableFederation(ctx context.Context, localRoomID, actorLocalU
 func (c *Client) OpenDirectMessage(ctx context.Context, req adapterv1.OpenDirectMessageRequest) (adapterv1.Room, error) {
 	var out adapterv1.Room
 	return out, c.do(ctx, http.MethodPost, "/direct-messages", req, &out, http.StatusOK, http.StatusCreated)
+}
+
+// PushKnock 把待审入群申请推送给持有方站点。
+func (c *Client) PushKnock(ctx context.Context, localRoomID string, req adapterv1.KnockRequest) error {
+	return c.do(ctx, http.MethodPost, roomPath(localRoomID, "/knocks"), req, nil, http.StatusNoContent)
+}
+
+// PushKnockResult 通知申请方站点入群申请被拒绝或过期。
+func (c *Client) PushKnockResult(ctx context.Context, req adapterv1.KnockResultRequest) error {
+	return c.do(ctx, http.MethodPost, "/knock-results", req, nil, http.StatusNoContent)
 }
 
 // OpenMedia 按本地媒体 ID 从站点流式拉取原始媒体（支持 GET / HEAD 与可选 Range 请求头）。

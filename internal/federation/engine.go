@@ -45,18 +45,28 @@ type Site interface {
 	GetRoom(ctx context.Context, localRoomID string) (adapterv1.Room, error)
 	ListRoomMembers(ctx context.Context, localRoomID string) (adapterv1.RoomMemberListResponse, error)
 	EnableFederation(ctx context.Context, localRoomID string, req adapterv1.EnableFederationRequest) (adapterv1.Room, error)
+	ContinueRoom(ctx context.Context, localRoomID string, req adapterv1.ContinueRoomRequest) (adapterv1.Room, error)
+	SetRoomSuccessor(ctx context.Context, localRoomID string, req adapterv1.SetRoomSuccessorRequest) (adapterv1.Room, error)
 	DisableFederation(ctx context.Context, localRoomID, actorLocalUserID string) (adapterv1.Room, error)
 	OpenDirectMessage(ctx context.Context, req adapterv1.OpenDirectMessageRequest) (adapterv1.Room, error)
+	PushKnock(ctx context.Context, localRoomID string, req adapterv1.KnockRequest) error
+	PushKnockResult(ctx context.Context, req adapterv1.KnockResultRequest) error
 }
 
 // Remote 是引擎依赖的服务器间客户端（由 s2s.Client 实现）；返回的错误应为 *protocol.Error。
 type Remote interface {
 	Submit(ctx context.Context, owner, room string, ev protocol.Event) (protocol.Event, error)
+	SubmitBatch(ctx context.Context, owner string, events []protocol.Event) (protocol.SubmitBatchResponse, error)
 	Deliver(ctx context.Context, peer string, events []protocol.Event) (protocol.DeliverResponse, error)
 	Backfill(ctx context.Context, owner, room string, after int64, limit int) (protocol.BackfillResponse, error)
 	Profile(ctx context.Context, user string) (protocol.Profile, error)
 	SendEphemeral(ctx context.Context, peer string, ev protocol.EphemeralEvent) error
 	DMOpen(ctx context.Context, peer string, req protocol.DMOpenRequest) (protocol.DMOpenResponse, error)
+	Knock(ctx context.Context, owner, room string, req protocol.KnockRequest) (protocol.KnockResponse, error)
+	Transfer(ctx context.Context, peer, room string, req protocol.TransferRequest) (protocol.TransferResponse, error)
+	KnockResult(ctx context.Context, peer string, req protocol.KnockResult) error
+	Directory(ctx context.Context, peer, after string, limit int) (protocol.DirectoryResponse, error)
+	PeeringRequest(ctx context.Context, peer string, req protocol.PeeringRequest) (protocol.PeeringResponse, error)
 }
 
 // Options 配置联邦引擎。
@@ -71,7 +81,9 @@ type Options struct {
 	Store   store.Store
 	Site    Site
 	Remote  Remote
-	Log     *slog.Logger
+	// PeerCapabilities 返回对端 well-known 声明的能力；为 nil 时视为对端未声明任何可选能力。
+	PeerCapabilities func(ctx context.Context, domain string) ([]string, error)
+	Log              *slog.Logger
 	// Now 返回当前时间，测试可注入。
 	Now func() time.Time
 	// OutboxWait 是发件箱长轮询等待时间。
@@ -90,6 +102,10 @@ type Options struct {
 	// UserSubmitRate 与 UserSubmitBurst 是持有方单用户提交令牌桶参数（0 表示不限流，ADR-0011）。
 	UserSubmitRate  float64
 	UserSubmitBurst int
+	// KnockTTL 是持有方保留待审入群申请的时长，默认 7 天（ADR-0015）。
+	KnockTTL time.Duration
+	// MaxPeerRequests 是待审对接申请的数量上限，默认 100（ADR-0014）。
+	MaxPeerRequests int
 }
 
 // Engine 是联邦引擎。
@@ -103,6 +119,7 @@ type Engine struct {
 	store             store.Store
 	site              Site
 	remote            Remote
+	peerCaps          func(ctx context.Context, domain string) ([]string, error)
 	log               *slog.Logger
 	now               func() time.Time
 	wait              time.Duration
@@ -113,6 +130,11 @@ type Engine struct {
 	limits            config.Limits
 	userSubmitLimiter *s2s.TokenBucketLimiter
 
+	knockTTL        time.Duration
+	maxPeerRequests int
+
+	knockWake    chan struct{}
+	transferWake chan struct{}
 	applyWake    chan struct{}
 	refreshWake  chan struct{}
 	deliverWake  map[string]chan struct{}
@@ -151,15 +173,27 @@ func New(o Options) *Engine {
 	if draftMaxBytes <= 0 {
 		draftMaxBytes = 16 << 10
 	}
+	knockTTL := o.KnockTTL
+	if knockTTL <= 0 {
+		knockTTL = 7 * 24 * time.Hour
+	}
+	maxPeerRequests := o.MaxPeerRequests
+	if maxPeerRequests <= 0 {
+		maxPeerRequests = 100
+	}
 	nowFn := func() time.Time { return o.Now().UTC() }
 	e := &Engine{
 		domain: o.Domain, peers: slices.Clone(o.Peers), peerSet: o.PeerSet, media: o.Media, metrics: o.Metrics,
-		store: o.Store, site: o.Site, remote: o.Remote,
+		store: o.Store, site: o.Site, remote: o.Remote, peerCaps: o.PeerCapabilities,
 		log: o.Log, now: nowFn, wait: o.OutboxWait, base: o.RetryBase, max: o.RetryMax,
 		profileRefreshTTL: profileTTL,
 		drafts:            newDraftManager(draftFPS, draftMaxBytes),
 		limits:            o.Limits,
 		userSubmitLimiter: s2s.NewTokenBucketLimiter(o.UserSubmitRate, o.UserSubmitBurst, nowFn),
+		knockTTL:          knockTTL,
+		maxPeerRequests:   maxPeerRequests,
+		knockWake:         make(chan struct{}, 1),
+		transferWake:      make(chan struct{}, 1),
 		applyWake:         make(chan struct{}, 1), refreshWake: make(chan struct{}, 1),
 		deliverWake: map[string]chan struct{}{}, submitWake: map[string]chan struct{}{},
 		backfillWake: map[string]chan struct{}{}, peerCancel: map[string]context.CancelFunc{},
@@ -199,6 +233,8 @@ func (e *Engine) Run(ctx context.Context) error {
 	start("outbox", e.runOutbox)
 	start("apply", func(ctx context.Context) { e.loop(ctx, e.applyWake, e.applyStep) })
 	start("profiles", func(ctx context.Context) { e.loop(ctx, e.refreshWake, e.refreshProfilesStep) })
+	start("knocks", func(ctx context.Context) { e.loop(ctx, e.knockWake, e.knockStep) })
+	start("transfers", func(ctx context.Context) { e.loop(ctx, e.transferWake, e.transferStep) })
 	start("capabilities", e.runCapabilityRefresh)
 	start("maintenance", e.runMaintenance)
 	for _, p := range initialPeers {
@@ -239,8 +275,9 @@ func (e *Engine) ensurePeerWorkers(_ context.Context, peer string) { //nolint:co
 	}
 	pctx, cancel := context.WithCancel(parent) //nolint:gosec // cancel 保存在 e.peerCancel，由 stopPeerWorkers 或 Run 退出统一调用。
 	e.peerCancel[peer] = cancel
+	pipe := newPipeline()
 	dw, sw, bw := e.deliverWake[peer], e.submitWake[peer], e.backfillWake[peer]
-	e.peerWG.Go(func() { e.loop(pctx, dw, func(c context.Context) bool { return e.deliverStep(c, peer) }) })
+	e.peerWG.Go(func() { e.loop(pctx, dw, func(c context.Context) bool { return e.deliverStep(c, peer, pipe) }) })
 	e.peerWG.Go(func() { e.loop(pctx, sw, func(c context.Context) bool { return e.submitStep(c, peer) }) })
 	e.peerWG.Go(func() { e.loop(pctx, bw, func(c context.Context) bool { return e.backfillStep(c, peer) }) })
 }
@@ -414,17 +451,26 @@ func (e *Engine) runCapabilityRefresh(ctx context.Context) {
 	}
 }
 
-// Capabilities 返回本服务器对外声明的能力：本版本已实现且站点也支持的能力。
+// Capabilities 返回本服务器对外声明的能力：边车自身的传输能力，以及本版本已实现且站点也支持的能力。
 func (e *Engine) Capabilities() []string {
 	e.capsMu.RLock()
 	defer e.capsMu.RUnlock()
-	out := []string{}
+	out := slices.Clone(protocol.SidecarCapabilities)
 	for _, c := range protocol.Implemented {
 		if slices.Contains(e.siteCaps, c) {
 			out = append(out, c)
 		}
 	}
 	return out
+}
+
+// peerCapable 判断对端是否声明了某能力；能力未知（well-known 不可达）时按不支持处理。
+func (e *Engine) peerCapable(ctx context.Context, peer, capability string) bool {
+	if e.peerCaps == nil {
+		return false
+	}
+	caps, err := e.peerCaps(ctx, peer)
+	return err == nil && slices.Contains(caps, capability)
 }
 
 func (e *Engine) capable(capability string) bool {
@@ -446,14 +492,10 @@ func (e *Engine) runMaintenance(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			now := e.now()
-			if err := e.store.Update(ctx, func(tx store.Tx) error {
-				_, err := tx.PurgeNonces(ctx, now)
-				return err
-			}); err != nil {
-				e.log.Warn("nonce purge failed", "error", err)
-			}
 			e.closeExpiredPollsStep(ctx)
+			e.purgeKnocks(ctx)
+			e.purgeTransfers(ctx)
+			e.purgePeerRequests(ctx)
 		}
 	}
 }

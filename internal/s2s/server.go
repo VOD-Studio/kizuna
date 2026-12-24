@@ -12,7 +12,7 @@ import (
 	"github.com/VOD-Studio/kizuna/internal/protocol"
 )
 
-// 请求体上限：投递批次可能携带邀请事件的成员快照，单独放宽。
+// 请求体上限：批量提交与投递批次可能携带邀请事件的成员快照，单独放宽。
 const (
 	maxSubmitBody  = 1 << 20
 	maxDeliverBody = 8 << 20
@@ -21,12 +21,21 @@ const (
 // Handler 是服务器间协议的业务处理接口，由联邦引擎实现。origin 是已通过验签的来源服务器域名。
 type Handler interface {
 	Submit(ctx context.Context, origin, room string, ev protocol.Event) (protocol.Event, *protocol.Error)
+	SubmitBatch(ctx context.Context, origin string, events []protocol.Event) protocol.SubmitBatchResponse
 	Deliver(ctx context.Context, origin string, events []protocol.Event) protocol.DeliverResponse
 	Backfill(ctx context.Context, origin, room string, after int64, limit int) (protocol.BackfillResponse, *protocol.Error)
 	Profile(ctx context.Context, origin, user string) (protocol.Profile, *protocol.Error)
 	ServeMedia(w http.ResponseWriter, r *http.Request, origin, mediaID string)
 	Ephemeral(ctx context.Context, origin string, ev protocol.EphemeralEvent) *protocol.Error
 	DMOpen(ctx context.Context, origin string, req protocol.DMOpenRequest) (protocol.DMOpenResponse, *protocol.Error)
+	Knock(ctx context.Context, origin, room string, req protocol.KnockRequest) (protocol.KnockResponse, *protocol.Error)
+	KnockResult(ctx context.Context, origin string, req protocol.KnockResult) *protocol.Error
+	Transfer(ctx context.Context, origin, room string, req protocol.TransferRequest) (protocol.TransferResponse, *protocol.Error)
+	Directory(ctx context.Context, after string, limit int) (protocol.DirectoryResponse, *protocol.Error)
+	// PeeringCapacity 在抓取申请方公钥之前检查是否还能受理对接申请。
+	PeeringCapacity(ctx context.Context) *protocol.Error
+	// PeeringRequest 受理已验证域名所有权的对接申请；domain 尚不在白名单内。
+	PeeringRequest(ctx context.Context, domain, endpoint, message string) (protocol.PeeringResponse, *protocol.Error)
 }
 
 // Server 挂载服务器间协议的全部端点。
@@ -35,6 +44,7 @@ type Server struct {
 	handler   Handler
 	wellKnown func() protocol.WellKnown
 	limiter   *GroupLimiter
+	peering   *PeeringGate
 	log       *slog.Logger
 }
 
@@ -53,12 +63,18 @@ func (s *Server) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+protocol.WellKnownPath, s.handleWellKnown)
 	mux.HandleFunc("POST "+protocol.PathPrefix+"/rooms/{room}/submit", s.signed(GroupSubmit, maxSubmitBody, s.handleSubmit))
+	mux.HandleFunc("POST "+protocol.PathPrefix+"/submit/batch", s.signed(GroupSubmit, maxDeliverBody, s.handleSubmitBatch))
 	mux.HandleFunc("POST "+protocol.PathPrefix+"/events/deliver", s.signed(GroupDeliver, maxDeliverBody, s.handleDeliver))
 	mux.HandleFunc("GET "+protocol.PathPrefix+"/rooms/{room}/backfill", s.signed(GroupBackfill, 0, s.handleBackfill))
 	mux.HandleFunc("GET "+protocol.PathPrefix+"/users/{user}/profile", s.signed(GroupProfile, 0, s.handleProfile))
 	mux.HandleFunc("GET "+protocol.PathPrefix+"/media/{media_id}", s.signed(GroupMedia, 0, s.handleMedia))
 	mux.HandleFunc("POST "+protocol.PathPrefix+"/ephemeral", s.signed(GroupEphemeral, 64<<10, s.handleEphemeral))
 	mux.HandleFunc("POST "+protocol.PathPrefix+"/dm/open", s.signed(GroupSubmit, 64<<10, s.handleDMOpen))
+	mux.HandleFunc("POST "+protocol.PathPrefix+"/rooms/{room}/knock", s.signed(GroupSubmit, 64<<10, s.handleKnock))
+	mux.HandleFunc("POST "+protocol.PathPrefix+"/rooms/{room}/transfer", s.signed(GroupSubmit, 256<<10, s.handleTransfer))
+	mux.HandleFunc("GET "+protocol.PathPrefix+"/directory", s.signed(GroupProfile, 0, s.handleDirectory))
+	mux.HandleFunc("POST "+protocol.PathPrefix+"/peering/request", s.handlePeeringRequest)
+	mux.HandleFunc("POST "+protocol.PathPrefix+"/knocks/result", s.signed(GroupSubmit, 64<<10, s.handleKnockResult))
 	mux.HandleFunc(protocol.PathPrefix+"/", func(w http.ResponseWriter, _ *http.Request) {
 		protocol.WriteError(w, protocol.Errorf(http.StatusNotFound, protocol.CodeInvalidRequest, false, "endpoint not supported by this server version"))
 	})
@@ -124,6 +140,15 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request, origin str
 		return
 	}
 	protocol.WriteJSON(w, http.StatusOK, protocol.SubmitResponse{Event: out})
+}
+
+func (s *Server) handleSubmitBatch(w http.ResponseWriter, r *http.Request, origin string, body []byte) {
+	var req protocol.SubmitBatchRequest
+	if err := json.Unmarshal(body, &req); err != nil || len(req.Events) == 0 || len(req.Events) > protocol.MaxSubmitBatch {
+		protocol.WriteError(w, protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "events must contain 1-%d items", protocol.MaxSubmitBatch))
+		return
+	}
+	protocol.WriteJSON(w, http.StatusOK, s.handler.SubmitBatch(r.Context(), origin, req.Events))
 }
 
 func (s *Server) handleDeliver(w http.ResponseWriter, r *http.Request, origin string, body []byte) {
@@ -200,6 +225,65 @@ func (s *Server) handleDMOpen(w http.ResponseWriter, r *http.Request, origin str
 		return
 	}
 	resp, perr := s.handler.DMOpen(r.Context(), origin, req)
+	if perr != nil {
+		protocol.WriteError(w, perr)
+		return
+	}
+	protocol.WriteJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleKnock(w http.ResponseWriter, r *http.Request, origin string, body []byte) {
+	var req protocol.KnockRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		protocol.WriteError(w, protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "invalid knock request: %v", err))
+		return
+	}
+	resp, perr := s.handler.Knock(r.Context(), origin, r.PathValue("room"), req)
+	if perr != nil {
+		protocol.WriteError(w, perr)
+		return
+	}
+	protocol.WriteJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request, origin string, body []byte) {
+	var req protocol.TransferRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		protocol.WriteError(w, protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "invalid transfer request: %v", err))
+		return
+	}
+	resp, perr := s.handler.Transfer(r.Context(), origin, r.PathValue("room"), req)
+	if perr != nil {
+		protocol.WriteError(w, perr)
+		return
+	}
+	protocol.WriteJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleKnockResult(w http.ResponseWriter, r *http.Request, origin string, body []byte) {
+	var req protocol.KnockResult
+	if err := json.Unmarshal(body, &req); err != nil {
+		protocol.WriteError(w, protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "invalid knock result: %v", err))
+		return
+	}
+	if perr := s.handler.KnockResult(r.Context(), origin, req); perr != nil {
+		protocol.WriteError(w, perr)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleDirectory(w http.ResponseWriter, r *http.Request, _ string, _ []byte) {
+	q := r.URL.Query()
+	limit := protocol.DefaultDirectoryLimit
+	if raw := q.Get("limit"); raw != "" {
+		var err error
+		if limit, err = strconv.Atoi(raw); err != nil || limit < 1 || limit > protocol.MaxDirectoryLimit {
+			protocol.WriteError(w, protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "limit must be 1-%d", protocol.MaxDirectoryLimit))
+			return
+		}
+	}
+	resp, perr := s.handler.Directory(r.Context(), q.Get("after"), limit)
 	if perr != nil {
 		protocol.WriteError(w, perr)
 		return

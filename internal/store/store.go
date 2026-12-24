@@ -41,7 +41,7 @@ const (
 
 // Room 是一个联邦房间在本服务器上的状态。
 type Room struct {
-	// ID 是联邦房间 ID（<ulid>@<owner_domain>）。
+	// ID 是联邦房间 ID（<ulid>@<创建者域名>）；归属移交后域名与 OwnerDomain 不同。
 	ID string
 	// Role 是本服务器的角色。
 	Role Role
@@ -65,6 +65,15 @@ type Room struct {
 	BotAdmission bool
 	// AccessSeq 是已生效的准入策略快照最高序号，用于防旧事件回滚。
 	AccessSeq int64
+	// Pins 是当前置顶消息的联邦 ID，按展示顺序排列。
+	Pins []string
+	// PinsSeq 是已生效的置顶快照最高序号，用于防旧事件回滚。
+	PinsSeq int64
+	// Predecessor 是本房间所续建的原房间 ID；空表示不是续建房间。
+	Predecessor string
+	// Successor 是取代本房间的续建房间 ID。房间仍为 active 时，对镜像方是已分配但尚未完成的续建，
+	// 对持有方是参与服务器报告的续建。
+	Successor string
 	// State 是生命周期状态。
 	State RoomState
 	// LastSeq 对持有方是最后分配的序号，对镜像方是已连续存储的最高序号。
@@ -118,7 +127,8 @@ type Member struct {
 	UpdatedSeq int64
 }
 
-// RoomServer 是持有方为每个参与服务器维护的可见窗口与投递游标。
+// RoomServer 是持有方为每个参与服务器维护的可见窗口与投递游标；
+// 归属移出后旧持有方保留已关闭的窗口，用于投递完移交前的事件。
 type RoomServer struct {
 	RoomID string
 	Server string
@@ -254,12 +264,115 @@ type UserDelivery struct {
 	CreatedAt     time.Time
 }
 
+// PeerRequestStatus 是对接申请的状态。
+type PeerRequestStatus string
+
+const (
+	// PeerRequestPending 表示等待运维处理。
+	PeerRequestPending PeerRequestStatus = "pending"
+	// PeerRequestRejected 表示已被拒绝，同一域名的后续申请直接返回 403。
+	PeerRequestRejected PeerRequestStatus = "rejected"
+)
+
+// PeerRequest 是一份已验证域名所有权的对接申请（ADR-0014）。
+type PeerRequest struct {
+	Domain    string
+	Endpoint  string
+	Message   string
+	Status    PeerRequestStatus
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
 // DynamicPeer 表示通过内网管理接口动态维护的白名单对端。
 type DynamicPeer struct {
 	Domain            string
 	Endpoint          string
 	AllowInsecureHTTP bool
 	CreatedAt         time.Time
+}
+
+// KnockDirection 区分入群申请中本站的角色。
+type KnockDirection string
+
+const (
+	// KnockIn 表示本站是持有方，申请来自对端用户。
+	KnockIn KnockDirection = "in"
+	// KnockOut 表示本站是申请方，申请由本站用户提交。
+	KnockOut KnockDirection = "out"
+)
+
+// Knock 是一份入群申请（ADR-0015）。
+type Knock struct {
+	Direction KnockDirection
+	ID        string
+	RoomID    string
+	// Peer 是申请的另一方服务器：KnockIn 时为申请方，KnockOut 时为持有方。
+	Peer        string
+	UserID      string
+	DisplayName string
+	IsBot       bool
+	Reason      string
+	// Status 取 protocol.Knock* 常量。
+	Status string
+	// ResultReason 是拒绝说明。
+	ResultReason string
+	CreatedAt    time.Time
+	ExpiresAt    time.Time
+	UpdatedAt    time.Time
+	// Notify 表示当前状态尚未通知到应知方；成功或永久失败后清除。
+	Notify        bool
+	Attempts      int
+	NextAttemptAt time.Time
+}
+
+// TransferDirection 区分归属移交中本站的角色。
+type TransferDirection string
+
+const (
+	// TransferOut 表示本站是（或曾是）移出方。
+	TransferOut TransferDirection = "out"
+	// TransferIn 表示本站是接任方。
+	TransferIn TransferDirection = "in"
+)
+
+// TransferState 是归属移交在本站的进度。
+type TransferState string
+
+const (
+	// TransferPreparing 表示移出方正在等待接任方就绪。
+	TransferPreparing TransferState = "preparing"
+	// TransferCommitted 表示移出方已定序移交事件，本站成为镜像方。
+	TransferCommitted TransferState = "committed"
+	// TransferImporting 表示接任方正在补齐日志并确认互通。
+	TransferImporting TransferState = "importing"
+	// TransferReady 表示接任方已就绪，等待移交事件。
+	TransferReady TransferState = "ready"
+	// TransferFailed 表示移交已终止，原因见 Code 与 Detail。
+	TransferFailed TransferState = "failed"
+)
+
+// Transfer 是一次归属移交在本站的状态（ADR-0016）；每个房间每个方向最多一条。
+type Transfer struct {
+	RoomID    string
+	Direction TransferDirection
+	// Peer 是另一端服务器：移出时为新持有方，接任时为原持有方。
+	Peer string
+	// Target 是接任群主的用户；Actor 是发起移交的管理员，仅移出方记录。
+	Target string
+	Actor  string
+	// Servers 是移交涉及的参与服务器（不含移出方）。
+	Servers []string
+	State   TransferState
+	// Cursor 是接任方已补齐的历史最高序号。
+	Cursor int64
+	// Code 与 Detail 是最近一次失败的错误码与进度说明。
+	Code          string
+	Detail        string
+	Attempts      int
+	NextAttemptAt time.Time
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
 }
 
 // Store 是边车存储的入口。Update 与 View 不可嵌套调用。
@@ -276,6 +389,8 @@ type Store interface {
 
 // Tx 聚合事务内可用的全部仓储。
 type Tx interface {
+	// Savepoint 在事务内的保存点中执行 fn：fn 返回错误时只撤销 fn 的写入并原样返回该错误，外层事务可继续。
+	Savepoint(ctx context.Context, fn func() error) error
 	KVRepo
 	RoomRepo
 	EventRepo
@@ -285,6 +400,9 @@ type Tx interface {
 	SecurityRepo
 	PollRepo
 	GovernanceRepo
+	KnockRepo
+	PeerRequestRepo
+	TransferRepo
 }
 
 // KVRepo 保存零散的单值状态（如发件箱游标）与发件箱去重表。
@@ -303,6 +421,8 @@ type RoomRepo interface {
 	InsertRoom(ctx context.Context, r Room) error
 	UpdateRoom(ctx context.Context, r Room) error
 	ListRooms(ctx context.Context) ([]Room, error)
+	// ListDirectoryRooms 返回本站持有、活跃且列入目录的群房间，按房间 ID 升序，从 after 之后开始。
+	ListDirectoryRooms(ctx context.Context, after string, limit int) ([]Room, error)
 	// ListRoomsToApply 返回存在未应用事件且退避已到期的房间。
 	ListRoomsToApply(ctx context.Context, now time.Time) ([]Room, error)
 	// ListRoomsToBackfill 返回由 owner 持有、需要补发且退避已到期的镜像房间。
@@ -318,6 +438,8 @@ type EventRepo interface {
 	GetEventByTxn(ctx context.Context, roomID, sender, txnID string) (Event, error)
 	// ListEvents 返回 (afterSeq, toSeq] 区间内按序号升序的事件，最多 limit 条。
 	ListEvents(ctx context.Context, roomID string, afterSeq, toSeq int64, limit int) ([]Event, error)
+	// CountEvents 统计序号不大于 toSeq 的有效事件与无效占位数量，用于确认日志完整。
+	CountEvents(ctx context.Context, roomID string, toSeq int64) (valid, invalid int64, err error)
 	// MaxStoredSeq 返回房间内已存储的最高序号（可能不连续）。
 	MaxStoredSeq(ctx context.Context, roomID string) (int64, error)
 }
@@ -327,6 +449,8 @@ type MemberRepo interface {
 	UpsertMember(ctx context.Context, m Member) error
 	GetMember(ctx context.Context, roomID, userID string) (Member, error)
 	ListMembers(ctx context.Context, roomID string, activeOnly bool) ([]Member, error)
+	// CountActiveMembers 返回房间内所有参与站点的活跃成员总数。
+	CountActiveMembers(ctx context.Context, roomID string) (int64, error)
 	// UserSharesRoomWith 判断 userID 是否与 domain 所属服务器至少同在一个联邦房间。
 	UserSharesRoomWith(ctx context.Context, userID, domain string) (bool, error)
 	// UsersShareRoom 判断 userA 与 userB 是否至少同在一个活跃联邦房间内。
@@ -342,13 +466,17 @@ type DeliveryRepo interface {
 	UpsertRoomServer(ctx context.Context, rs RoomServer) error
 	GetRoomServer(ctx context.Context, roomID, server string) (RoomServer, error)
 	ListRoomServers(ctx context.Context, roomID string) ([]RoomServer, error)
-	// ListDueDeliveries 返回需要向 server 投递且退避已到期的房间。
+	// ListDueDeliveries 返回需要向 server 投递且退避已到期的房间，包含已移出但尚未投递完的房间。
 	ListDueDeliveries(ctx context.Context, server string, now time.Time) ([]Delivery, error)
 	EnqueueSubmit(ctx context.Context, item SubmitItem) error
-	// NextSubmit 返回 owner 队列中最早的到期条目；队首未到期时返回 ErrNotFound，保证同一持有方的提交顺序。
-	NextSubmit(ctx context.Context, owner string, now time.Time) (SubmitItem, error)
+	// ListDueSubmits 按入队顺序返回可提交给 owner 的条目；某房间的队首仍在退避时跳过该房间全部条目，保证房间内顺序。
+	ListDueSubmits(ctx context.Context, owner string, now time.Time, limit int) ([]SubmitItem, error)
+	// ListSubmitHeads 返回 owner 队列中每个房间最早的条目，不论是否到期。
+	ListSubmitHeads(ctx context.Context, owner string) ([]SubmitItem, error)
 	UpdateSubmit(ctx context.Context, item SubmitItem) error
 	DeleteSubmit(ctx context.Context, id int64) error
+	// ReassignSubmits 把房间内全部待提交事件改投给 owner 并清除退避，返回改投数量。
+	ReassignSubmits(ctx context.Context, roomID, owner string) (int, error)
 	CountSubmits(ctx context.Context) (int, error)
 	AddDeadLetter(ctx context.Context, dl DeadLetter) error
 	ListDeadLetters(ctx context.Context, limit int) ([]DeadLetter, error)
@@ -381,11 +509,8 @@ type MappingRepo interface {
 	CountMappings(ctx context.Context) (rooms, users, messages int, err error)
 }
 
-// SecurityRepo 管理防重放 nonce 与对端公钥缓存。
+// SecurityRepo 管理对端公钥缓存。
 type SecurityRepo interface {
-	// InsertNonce 记录 (domain, nonce)；已存在时返回 false，表示重放。
-	InsertNonce(ctx context.Context, domain, nonce string, expiresAt time.Time) (bool, error)
-	PurgeNonces(ctx context.Context, now time.Time) (int64, error)
 	ReplacePeerKeys(ctx context.Context, domain string, keys []PeerKey) error
 	ListPeerKeys(ctx context.Context, domain string) ([]PeerKey, error)
 }
@@ -409,4 +534,43 @@ type GovernanceRepo interface {
 	UpsertDynamicPeer(ctx context.Context, p DynamicPeer) error
 	DeleteDynamicPeer(ctx context.Context, domain string) error
 	ListDynamicPeers(ctx context.Context) ([]DynamicPeer, error)
+}
+
+// KnockRepo 管理入群申请。
+type KnockRepo interface {
+	// UpsertKnock 按 (方向, 申请 ID) 写入或更新申请；同一用户在同一房间已有另一份待审申请时返回 ErrConflict。
+	UpsertKnock(ctx context.Context, k Knock) error
+	GetKnock(ctx context.Context, dir KnockDirection, id string) (Knock, error)
+	GetPendingKnock(ctx context.Context, dir KnockDirection, roomID, userID string) (Knock, error)
+	// ListRoomPendingKnocks 返回房间内全部待审申请。
+	ListRoomPendingKnocks(ctx context.Context, dir KnockDirection, roomID string) ([]Knock, error)
+	// ListExpiredKnocks 返回 before 之前到期的待审申请。
+	ListExpiredKnocks(ctx context.Context, dir KnockDirection, before time.Time, limit int) ([]Knock, error)
+	// ListKnocksToNotify 返回有通知待发送且退避已到期的申请。
+	ListKnocksToNotify(ctx context.Context, now time.Time, limit int) ([]Knock, error)
+	// DeleteSettledKnocks 删除 before 之前已有终态且无待发送通知的申请，返回删除数量。
+	DeleteSettledKnocks(ctx context.Context, before time.Time) (int, error)
+}
+
+// PeerRequestRepo 管理对接申请。
+type PeerRequestRepo interface {
+	UpsertPeerRequest(ctx context.Context, r PeerRequest) error
+	GetPeerRequest(ctx context.Context, domain string) (PeerRequest, error)
+	ListPeerRequests(ctx context.Context) ([]PeerRequest, error)
+	CountPeerRequests(ctx context.Context, status PeerRequestStatus) (int, error)
+	DeletePeerRequest(ctx context.Context, domain string) error
+	// DeleteStalePeerRequests 删除 before 之后再无更新的待审申请；已拒绝的申请长期保留。
+	DeleteStalePeerRequests(ctx context.Context, before time.Time) error
+}
+
+// TransferRepo 管理归属移交。
+type TransferRepo interface {
+	UpsertTransfer(ctx context.Context, tr Transfer) error
+	GetTransfer(ctx context.Context, roomID string, dir TransferDirection) (Transfer, error)
+	ListTransfers(ctx context.Context) ([]Transfer, error)
+	// ListDueTransfers 返回仍在准备且退避已到期的移交。
+	ListDueTransfers(ctx context.Context, now time.Time) ([]Transfer, error)
+	DeleteTransfer(ctx context.Context, roomID string, dir TransferDirection) error
+	// DeleteStaleInboundTransfers 删除 before 之后再无移出方查询的接任准备。
+	DeleteStaleInboundTransfers(ctx context.Context, before time.Time) error
 }

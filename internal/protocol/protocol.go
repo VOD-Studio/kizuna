@@ -23,6 +23,7 @@ const (
 // 投递与补发的数量上限。
 const (
 	MaxDeliverBatch      = 100
+	MaxSubmitBatch       = 100
 	DefaultBackfillLimit = 100
 	MaxBackfillLimit     = 500
 )
@@ -122,13 +123,22 @@ type TextContent struct {
 	ReplyTo string `json:"reply_to,omitempty"`
 }
 
-// RoomInfo 是邀请事件携带的房间元信息。
+// RoomInfo 是加入点事件（邀请或公开加入）携带的房间状态快照，由持有方生成。
 type RoomInfo struct {
-	Name          string                      `json:"name"`
-	Kind          string                      `json:"kind"`
-	Topic         string                      `json:"topic,omitempty"`
-	AvatarMediaID string                      `json:"avatar_media_id,omitempty"`
-	Access        *adapterv1.RoomAccessPolicy `json:"access,omitempty"`
+	// Name 是群名。必填。
+	Name string `json:"name"`
+	// Kind 是房间类别（group 或 direct）。必填。
+	Kind string `json:"kind"`
+	// Topic 是群简介；可选，省略表示为空。
+	Topic string `json:"topic,omitempty"`
+	// AvatarMediaID 是群头像的联邦媒体 ID；可选，省略表示没有头像。
+	AvatarMediaID string `json:"avatar_media_id,omitempty"`
+	// Access 是当前准入策略；可选，省略时按仅限邀请处理。
+	Access *adapterv1.RoomAccessPolicy `json:"access,omitempty"`
+	// Pins 是当前置顶列表；可选，省略表示没有置顶。
+	Pins *adapterv1.RoomPins `json:"pins,omitempty"`
+	// Predecessor 是该房间所续建的原房间 ID；可选，仅续建房间携带，只用于展示关联（ADR-0016）。
+	Predecessor string `json:"predecessor,omitempty"`
 }
 
 // MemberEntry 是成员快照中的一项。
@@ -149,9 +159,67 @@ type InviteContent struct {
 
 // MemberContent 是 kizuna.member.join 与 kizuna.member.leave 的内容。
 type MemberContent struct {
+	// Target 是加入或离开的用户联邦地址，v1 中必须等于事件的 sender。必填，由发起方生成。
 	Target string `json:"target"`
-	Role   string `json:"role,omitempty"`
-	IsBot  bool   `json:"is_bot,omitempty"`
+	// Role 是加入后的角色；可选，由持有方写入，镜像方提交的值会被忽略。
+	Role string `json:"role,omitempty"`
+	// IsBot 标记该用户是否为机器人；可选，由持有方核验后写入。
+	IsBot bool `json:"is_bot,omitempty"`
+	// Room 是房间状态快照；仅当本次加入为来源服务器开启新的可见窗口时由持有方写入，否则省略。
+	Room *RoomInfo `json:"room,omitempty"`
+	// Members 是应用本次加入后的全量有效成员快照；与 Room 同时出现，否则省略。
+	Members []MemberEntry `json:"members,omitempty"`
+}
+
+// TransferContent 是 kizuna.room.transfer 的内容（ADR-0016），由旧持有方在切换事务内生成。
+type TransferContent struct {
+	// NewOwner 是新持有方域名，等于 Target 的域名。必填。
+	NewOwner string `json:"new_owner"`
+	// Target 是接任群主的用户；角色随本事件变为 owner。必填。
+	Target string `json:"target"`
+	// FinalSeq 是旧持有方定序的最后一个序号，等于本事件的 seq（≥ 1）。必填。
+	FinalSeq int64 `json:"final_seq"`
+	// Room 是切换时的房间状态快照。必填。
+	Room RoomInfo `json:"room"`
+	// Members 是切换时的全量有效成员快照。必填。
+	Members []TransferMember `json:"members"`
+	// Servers 是除新持有方外、可见窗口仍开放的全部服务器，包含仍有成员的旧持有方。必填，可为空数组。
+	Servers []TransferServer `json:"servers"`
+}
+
+// TransferMember 是移交快照中的一个成员；比 MemberEntry 多出新持有方校验所需的禁言状态。
+type TransferMember struct {
+	MemberEntry
+	// Muted 表示该成员正被禁言；可选，省略为未禁言。
+	Muted bool `json:"muted,omitempty"`
+	// MutedUntil 是禁言截止时间（RFC 3339 UTC）；可选，省略且 Muted 为 true 时表示永久禁言。
+	MutedUntil *time.Time `json:"muted_until,omitempty"`
+}
+
+// TransferServer 是移交快照中一个开放的可见窗口。
+type TransferServer struct {
+	// Server 是参与服务器域名。必填。
+	Server string `json:"server"`
+	// SinceSeq 是其可见窗口的起始序号（≥ 1），新持有方据此裁剪补发。必填。
+	SinceSeq int64 `json:"since_seq"`
+}
+
+// TombstoneContent 是 kizuna.room.tombstone 的内容（ADR-0016），由持有方管理员发起。
+type TombstoneContent struct {
+	// Successor 是续建房间 ID。必填。
+	Successor string `json:"successor"`
+	// SuccessorOwner 是续建房间的持有方域名。必填。
+	SuccessorOwner string `json:"successor_owner"`
+	// Reason 是给用户看的归档说明；可选，最多 1024 字节。
+	Reason string `json:"reason,omitempty"`
+}
+
+// UnfederateContent 是 kizuna.room.unfederate 的内容。
+type UnfederateContent struct {
+	// FederationRoomID 是退出联邦的房间 ID。必填。
+	FederationRoomID string `json:"federation_room_id"`
+	// Successor 是续建房间 ID；可选，仅镜像方因续建而退出时携带，供旧持有方管理员发出墓碑事件时参考。
+	Successor string `json:"successor,omitempty"`
 }
 
 // WellKnownLimits 公开本服务器的内容上限、媒体接收策略与单用户提交频率（ADR-0011、ADR-0012）。
@@ -195,6 +263,40 @@ type WellKnownKey struct {
 // SubmitResponse 是 submit 端点的响应。
 type SubmitResponse struct {
 	Event Event `json:"event"`
+}
+
+// SubmitBatchRequest 是 submit/batch 端点的请求体（能力 core.batch_submit，ADR-0017）。
+type SubmitBatchRequest struct {
+	// Events 是 1–100 个待定序事件，可属于不同房间；同一房间的事件按发送方的先后顺序排列。必填，由镜像方生成。
+	Events []Event `json:"events"`
+}
+
+// SubmitBatchResponse 是 submit/batch 端点的响应。
+type SubmitBatchResponse struct {
+	// Results 与请求的 events 等长且同序。必填，由持有方生成。
+	Results []SubmitResult `json:"results"`
+}
+
+// SubmitResult 是批量提交中单个事件的结果：event 与 error 恰有一个非空。
+type SubmitResult struct {
+	// ID 是请求中对应事件的 id。必填。
+	ID string `json:"id"`
+	// Event 是定序后的事件信封（含 seq）；成功时必填。
+	Event *Event `json:"event,omitempty"`
+	// Error 是该事件被拒绝的原因；失败时必填。
+	Error *SubmitError `json:"error,omitempty"`
+}
+
+// SubmitError 是批量提交中单个事件的错误，字段含义与标准错误体一致。
+type SubmitError struct {
+	// Code 是机器可读错误码。必填。
+	Code string `json:"code"`
+	// Message 是排障说明。必填。
+	Message string `json:"message"`
+	// Retryable 为 true 时须按退避重试，且同一房间排在其后的事件都未处理；为 false 时重试无益。必填。
+	Retryable bool `json:"retryable"`
+	// RetryAfter 是建议的最小重试等待（单位：秒，> 0）；可选，仅限流时出现。
+	RetryAfter int64 `json:"retry_after,omitempty"`
 }
 
 // DeliverRequest 是 deliver 端点的请求体。
@@ -293,6 +395,139 @@ type DMOpenResponse struct {
 	Allowed bool `json:"allowed"`
 }
 
+// 入群申请的状态（ADR-0015）。
+const (
+	KnockPending  = "pending"
+	KnockApproved = "approved"
+	KnockRejected = "rejected"
+	KnockExpired  = "expired"
+)
+
+// 入群申请的字段长度上限（UTF-8 字节数）。
+const (
+	MaxKnockNameBytes   = 256
+	MaxKnockReasonBytes = 1024
+)
+
+// KnockRequest 是入群申请端点（POST /_kizuna/v1/rooms/{room}/knock）的请求体。
+type KnockRequest struct {
+	// User 是申请人的联邦地址；必填，须属于请求方域名。
+	User string `json:"user"`
+	// DisplayName 是申请人昵称；可选，最多 256 字节，仅供审批时展示。
+	DisplayName string `json:"display_name,omitempty"`
+	// IsBot 表示申请人是否为机器人；可选，由申请方边车按站点资料填写。
+	IsBot bool `json:"is_bot,omitempty"`
+	// Reason 是申请理由；可选，最多 1024 字节。
+	Reason string `json:"reason,omitempty"`
+}
+
+// KnockResponse 是入群申请端点的响应。
+type KnockResponse struct {
+	// KnockID 是申请的联邦 ID（<ulid>@<持有方域名>）；必填，由持有方生成。
+	KnockID string `json:"knock_id"`
+	// Status 恒为 pending；必填。
+	Status string `json:"status"`
+	// CreatedAt 是申请提交时间；必填，重复申请返回首次提交的时间。
+	CreatedAt time.Time `json:"created_at"`
+	// ExpiresAt 是申请过期时间；必填，由持有方按配置计算。
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// KnockResult 是申请结果通知端点（POST /_kizuna/v1/knocks/result）的请求体，由持有方发给申请方。
+type KnockResult struct {
+	// KnockID 是申请的联邦 ID；必填。
+	KnockID string `json:"knock_id"`
+	// Room 是申请加入的联邦房间 ID；必填。
+	Room string `json:"room"`
+	// User 是申请人的联邦地址；必填，须属于接收方域名。
+	User string `json:"user"`
+	// Status 是申请终态（rejected 或 expired）；必填。
+	Status string `json:"status"`
+	// Reason 是持有方给出的说明；可选，最多 1024 字节。
+	Reason string `json:"reason,omitempty"`
+}
+
+// 房间目录单页条数的缺省值与上限。
+const (
+	DefaultDirectoryLimit = 100
+	MaxDirectoryLimit     = 500
+)
+
+// 归属移交准备阶段的状态。
+const (
+	// TransferPreparing 表示接任方仍在补齐日志或确认与其余参与服务器互通。
+	TransferPreparing = "preparing"
+	// TransferReady 表示接任方已就绪，持有方可以定序移交事件。
+	TransferReady = "ready"
+)
+
+// TransferRequest 是 POST /_kizuna/v1/rooms/{room}/transfer 的请求体（ADR-0016）。
+type TransferRequest struct {
+	// Target 是接任群主的用户，须为接收方服务器在该房间的活跃成员。必填。
+	Target string `json:"target"`
+	// Servers 是除请求方外、可见窗口开放的全部参与服务器，包含接收方。必填。
+	Servers []string `json:"servers"`
+}
+
+// TransferResponse 是 TransferRequest 的响应体。
+type TransferResponse struct {
+	// Status 取 TransferPreparing 或 TransferReady。必填。
+	Status string `json:"status"`
+	// Detail 是给管理员看的进度说明；可选。
+	Detail string `json:"detail,omitempty"`
+}
+
+// DirectoryRoom 是房间目录中的一个房间（ADR-0015）。
+type DirectoryRoom struct {
+	// RoomID 是联邦房间 ID；必填，归属于响应方。
+	RoomID string `json:"room_id"`
+	// Name 是群名；必填。
+	Name string `json:"name"`
+	// Topic 是群简介；可选。
+	Topic string `json:"topic,omitempty"`
+	// AvatarMediaID 是群头像的联邦媒体 ID（<local_media_id>@<domain>）；可选。
+	AvatarMediaID string `json:"avatar_media_id,omitempty"`
+	// MemberCount 是当前活跃成员数，含所有参与站点；必填。
+	MemberCount int64 `json:"member_count"`
+	// JoinRule 是入群规则（invite、knock 或 public）；必填。
+	JoinRule string `json:"join_rule"`
+	// BotAdmission 表示是否允许机器人成员加入；必填。
+	BotAdmission bool `json:"bot_admission"`
+}
+
+// DirectoryResponse 是房间目录端点（GET /_kizuna/v1/directory）的响应。
+type DirectoryResponse struct {
+	// Rooms 按 room_id 升序排列；必填，没有可列出的房间时为空数组。
+	Rooms []DirectoryRoom `json:"rooms"`
+	// HasMore 表示还有后续页，以最后一项的 room_id 作为下一次的 after；必填。
+	HasMore bool `json:"has_more"`
+}
+
+// 对接申请的处理状态（ADR-0014）。
+const (
+	// PeeringPending 表示申请已进入待审列表。
+	PeeringPending = "pending"
+	// PeeringAccepted 表示申请方已在白名单中，可以直接使用业务端点。
+	PeeringAccepted = "accepted"
+)
+
+// MaxPeeringMessageBytes 是对接申请留言的长度上限（UTF-8 字节数）。
+const MaxPeeringMessageBytes = 1024
+
+// PeeringRequest 是对接申请端点（POST /_kizuna/v1/peering/request）的请求体。
+type PeeringRequest struct {
+	// Server 是申请方的联邦域名；必填，须与签名 keyid 的域名一致。
+	Server string `json:"server"`
+	// Message 是给对方运维的留言；可选，最多 1024 字节。
+	Message string `json:"message,omitempty"`
+}
+
+// PeeringResponse 是对接申请端点的响应。
+type PeeringResponse struct {
+	// Status 是申请状态（pending 或 accepted）；必填。
+	Status string `json:"status"`
+}
+
 // Class 是事件类型的处理类别。
 type Class int
 
@@ -327,12 +562,15 @@ var knownTypes = map[string]TypeInfo{
 	adapterv1.EventRoomInviteRevoke: {adapterv1.CapabilityCoreGovernance, ClassMembership},
 	adapterv1.EventRoomUpdate:       {adapterv1.CapabilityCoreRoomProfile, ClassRoomState},
 	adapterv1.EventRoomAccess:       {adapterv1.CapabilityCoreRoomAccess, ClassRoomState},
+	adapterv1.EventRoomPins:         {adapterv1.CapabilityExtPin, ClassRoomState},
 	adapterv1.EventMemberJoin:       {adapterv1.CapabilityCoreText, ClassMembership},
 	adapterv1.EventMemberLeave:      {adapterv1.CapabilityCoreText, ClassMembership},
 	adapterv1.EventMemberKick:       {adapterv1.CapabilityCoreGovernance, ClassMembership},
 	adapterv1.EventMemberMute:       {adapterv1.CapabilityCoreGovernance, ClassMembership},
 	adapterv1.EventMemberRole:       {adapterv1.CapabilityCoreGovernance, ClassMembership},
 	adapterv1.EventRoomUnfederated:  {adapterv1.CapabilityCoreGovernance, ClassControl},
+	adapterv1.EventRoomTransfer:     {CapabilityTransferFollow, ClassControl},
+	adapterv1.EventRoomTombstone:    {adapterv1.CapabilityCoreRoomContinuation, ClassControl},
 	adapterv1.EventDMOpen:           {adapterv1.CapabilityCoreDM, ClassControl},
 	adapterv1.EventReadAdvance:      {adapterv1.CapabilityCoreRead, ClassControl},
 	adapterv1.EventUserProfile:      {adapterv1.CapabilityCoreText, ClassUser},
@@ -351,9 +589,22 @@ func Lookup(eventType string) (TypeInfo, bool) {
 	return info, ok
 }
 
+// CapabilityBatchSubmit 表示服务器支持 POST /_kizuna/v1/submit/batch（ADR-0017）。
+// 它只描述边车之间的传输方式，与站点无关：边车始终声明，站点无需也不应在适配接口能力中声明。
+const CapabilityBatchSubmit = "core.batch_submit"
+
+// CapabilityTransferFollow 表示服务器能识别 kizuna.room.transfer 并改向新持有方提交（ADR-0016）。
+// 它与站点无关；存在未声明它的参与服务器时，持有方不得移交房间。
+const CapabilityTransferFollow = "core.transfer_follow"
+
+// SidecarCapabilities 是只取决于边车版本、不与站点能力求交集的能力。
+var SidecarCapabilities = []string{CapabilityBatchSubmit, CapabilityTransferFollow}
+
 // Implemented 是本版本边车已实现的全部标准能力；对外声明的能力是它与站点能力的交集。
 var Implemented = []string{
 	adapterv1.CapabilityCoreText,
+	adapterv1.CapabilityCoreRoomTransfer,
+	adapterv1.CapabilityCoreRoomContinuation,
 	adapterv1.CapabilityCoreMedia,
 	adapterv1.CapabilityCoreMediaFile,
 	adapterv1.CapabilityCoreMediaVoice,
@@ -375,4 +626,6 @@ var Implemented = []string{
 	adapterv1.CapabilityExtPoll,
 	adapterv1.CapabilityExtForward,
 	adapterv1.CapabilityExtThread,
+	adapterv1.CapabilityExtPin,
+	adapterv1.CapabilityExtDirectory,
 }

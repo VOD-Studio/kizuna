@@ -44,10 +44,12 @@ type Stats struct {
 	PendingSubmits int `json:"pending_submits"`
 	// UnappliedEvents 是已落库但尚未写入本地站点的事件数。
 	UnappliedEvents int64 `json:"unapplied_events"`
-	// UndeliveredEvents 是持有方尚未被各参与服务器确认的事件数之和。
+	// UndeliveredEvents 是本站定序、尚未被各参与服务器确认的事件数之和。
 	UndeliveredEvents int64 `json:"undelivered_events"`
 	// DeadLetters 是当前死信表中的事件总数。
 	DeadLetters int `json:"dead_letters"`
+	// PendingPeerRequests 是等待运维处理的对接申请数。
+	PendingPeerRequests int `json:"pending_peer_requests"`
 }
 
 // Stats 汇总运行状态。
@@ -61,23 +63,27 @@ func (e *Engine) Stats(ctx context.Context) (Stats, error) {
 		for _, r := range rooms {
 			if r.Role == store.RoleOwner {
 				s.OwnedRooms++
-				servers, err := tx.ListRoomServers(ctx, r.ID)
-				if err != nil {
-					return err
-				}
-				for _, rs := range servers {
-					end := r.LastSeq
-					if rs.UntilSeq > 0 {
-						end = min(end, rs.UntilSeq)
-					}
-					s.UndeliveredEvents += max(0, end-rs.DeliveredSeq)
-				}
 			} else {
 				s.MirrorRooms++
+			}
+			// 已移出的房间在移交前的事件投递完之前仍计入。
+			servers, err := tx.ListRoomServers(ctx, r.ID)
+			if err != nil {
+				return err
+			}
+			for _, rs := range servers {
+				end := r.LastSeq
+				if rs.UntilSeq > 0 {
+					end = min(end, rs.UntilSeq)
+				}
+				s.UndeliveredEvents += max(0, end-rs.DeliveredSeq)
 			}
 			s.UnappliedEvents += r.LastSeq - r.AppliedSeq
 		}
 		if s.PendingSubmits, err = tx.CountSubmits(ctx); err != nil {
+			return err
+		}
+		if s.PendingPeerRequests, err = tx.CountPeerRequests(ctx, store.PeerRequestPending); err != nil {
 			return err
 		}
 		s.DeadLetters, err = tx.CountDeadLetters(ctx)

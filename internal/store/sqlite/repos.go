@@ -3,8 +3,10 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/VOD-Studio/kizuna/internal/store"
@@ -40,20 +42,25 @@ func (t *txn) MarkOutboxSeen(ctx context.Context, eventID string, now time.Time)
 
 const roomColumns = `room_id, role, owner_domain, kind, name, topic, avatar_media_id, profile_seq,
 	join_rule, listed, bot_admission, access_seq, state, last_seq, base_seq, applied_seq,
-	apply_attempts, apply_next_at, apply_error, backfill_needed, backfill_attempts, backfill_next_at, created_at, updated_at`
+	apply_attempts, apply_next_at, apply_error, backfill_needed, backfill_attempts, backfill_next_at, created_at, updated_at,
+	pins, pins_seq, predecessor, successor`
 
 func scanRoom(row interface{ Scan(...any) error }) (store.Room, error) {
 	var (
 		r                                        store.Room
-		role, state                              string
+		role, state, pins                        string
 		listed, botAdmission, backfillNeeded     int
 		applyNext, backfillNext, created, update int64
 	)
 	err := row.Scan(&r.ID, &role, &r.OwnerDomain, &r.Kind, &r.Name, &r.Topic, &r.AvatarMediaID, &r.ProfileSeq,
 		&r.JoinRule, &listed, &botAdmission, &r.AccessSeq, &state, &r.LastSeq, &r.BaseSeq, &r.AppliedSeq,
-		&r.ApplyAttempts, &applyNext, &r.ApplyError, &backfillNeeded, &r.BackfillAttempts, &backfillNext, &created, &update)
+		&r.ApplyAttempts, &applyNext, &r.ApplyError, &backfillNeeded, &r.BackfillAttempts, &backfillNext, &created, &update,
+		&pins, &r.PinsSeq, &r.Predecessor, &r.Successor)
 	if err != nil {
 		return store.Room{}, notFound(err)
+	}
+	if err := json.Unmarshal([]byte(pins), &r.Pins); err != nil {
+		return store.Room{}, fmt.Errorf("decode pins of room %s: %w", r.ID, err)
 	}
 	if r.JoinRule == "" {
 		r.JoinRule = "invite"
@@ -79,11 +86,11 @@ func (t *txn) InsertRoom(ctx context.Context, r store.Room) error {
 	if joinRule == "" {
 		joinRule = "invite"
 	}
-	_, err := t.tx.ExecContext(ctx, `INSERT INTO rooms (`+roomColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err := t.tx.ExecContext(ctx, `INSERT INTO rooms (`+roomColumns+`) VALUES (?`+strings.Repeat(", ?", 27)+`)`,
 		r.ID, string(r.Role), r.OwnerDomain, r.Kind, r.Name, r.Topic, r.AvatarMediaID, r.ProfileSeq,
 		joinRule, boolInt(r.Listed), boolInt(r.BotAdmission), r.AccessSeq, string(r.State), r.LastSeq, r.BaseSeq, r.AppliedSeq,
 		r.ApplyAttempts, millis(r.ApplyNextAt), r.ApplyError, boolInt(r.BackfillNeeded), r.BackfillAttempts, millis(r.BackfillNextAt),
-		millis(r.CreatedAt), millis(r.UpdatedAt))
+		millis(r.CreatedAt), millis(r.UpdatedAt), jsonList(r.Pins), r.PinsSeq, r.Predecessor, r.Successor)
 	if isUniqueViolation(err) {
 		return fmt.Errorf("%w: room %s exists", store.ErrConflict, r.ID)
 	}
@@ -98,12 +105,13 @@ func (t *txn) UpdateRoom(ctx context.Context, r store.Room) error {
 	res, err := t.tx.ExecContext(ctx, `UPDATE rooms SET role = ?, owner_domain = ?, kind = ?, name = ?,
 		topic = ?, avatar_media_id = ?, profile_seq = ?, join_rule = ?, listed = ?, bot_admission = ?, access_seq = ?,
 		state = ?, last_seq = ?, base_seq = ?, applied_seq = ?, apply_attempts = ?, apply_next_at = ?, apply_error = ?,
-		backfill_needed = ?, backfill_attempts = ?, backfill_next_at = ?, updated_at = ? WHERE room_id = ?`,
+		backfill_needed = ?, backfill_attempts = ?, backfill_next_at = ?, updated_at = ?,
+		pins = ?, pins_seq = ?, predecessor = ?, successor = ? WHERE room_id = ?`,
 		string(r.Role), r.OwnerDomain, r.Kind, r.Name,
 		r.Topic, r.AvatarMediaID, r.ProfileSeq, joinRule, boolInt(r.Listed), boolInt(r.BotAdmission), r.AccessSeq,
 		string(r.State), r.LastSeq, r.BaseSeq, r.AppliedSeq,
 		r.ApplyAttempts, millis(r.ApplyNextAt), r.ApplyError, boolInt(r.BackfillNeeded), r.BackfillAttempts,
-		millis(r.BackfillNextAt), millis(r.UpdatedAt), r.ID)
+		millis(r.BackfillNextAt), millis(r.UpdatedAt), jsonList(r.Pins), r.PinsSeq, r.Predecessor, r.Successor, r.ID)
 	if err != nil {
 		return err
 	}
@@ -111,6 +119,12 @@ func (t *txn) UpdateRoom(ctx context.Context, r store.Room) error {
 		return store.ErrNotFound
 	}
 	return nil
+}
+
+// jsonList 把字符串列表编码为 JSON 数组；nil 编码为 []。
+func jsonList(items []string) string {
+	raw, _ := json.Marshal(append([]string{}, items...))
+	return string(raw)
 }
 
 func (t *txn) queryRooms(ctx context.Context, query string, args ...any) ([]store.Room, error) {
@@ -132,6 +146,17 @@ func (t *txn) queryRooms(ctx context.Context, query string, args ...any) ([]stor
 
 func (t *txn) ListRooms(ctx context.Context) ([]store.Room, error) {
 	return t.queryRooms(ctx, `SELECT `+roomColumns+` FROM rooms ORDER BY room_id`)
+}
+
+func (t *txn) ListDirectoryRooms(ctx context.Context, after string, limit int) ([]store.Room, error) {
+	return t.queryRooms(ctx, `SELECT `+roomColumns+` FROM rooms
+		WHERE role = 'owner' AND state = 'active' AND kind = 'group' AND listed = 1 AND room_id > ? ORDER BY room_id LIMIT ?`, after, limit)
+}
+
+func (t *txn) CountActiveMembers(ctx context.Context, roomID string) (int64, error) {
+	var n int64
+	err := t.tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM members WHERE room_id = ? AND active = 1`, roomID).Scan(&n)
+	return n, err
 }
 
 func (t *txn) ListRoomsToApply(ctx context.Context, now time.Time) ([]store.Room, error) {
@@ -349,7 +374,7 @@ func (t *txn) ListDueDeliveries(ctx context.Context, server string, now time.Tim
 	rows, err := t.tx.QueryContext(ctx, `SELECT `+roomServerColumns+`,
 			CASE WHEN rs.until_seq > 0 AND rs.until_seq < r.last_seq THEN rs.until_seq ELSE r.last_seq END AS end_seq
 		FROM room_servers rs JOIN rooms r ON r.room_id = rs.room_id
-		WHERE rs.server = ? AND r.role = 'owner' AND rs.next_attempt_at <= ?
+		WHERE rs.server = ? AND (r.role = 'owner' OR rs.until_seq > 0) AND rs.next_attempt_at <= ?
 			AND rs.delivered_seq < (CASE WHEN rs.until_seq > 0 AND rs.until_seq < r.last_seq THEN rs.until_seq ELSE r.last_seq END)
 		ORDER BY rs.room_id`, server, millis(now))
 	if err != nil {
@@ -379,23 +404,39 @@ func (t *txn) EnqueueSubmit(ctx context.Context, item store.SubmitItem) error {
 	return err
 }
 
-func (t *txn) NextSubmit(ctx context.Context, owner string, now time.Time) (store.SubmitItem, error) {
-	var (
-		it            store.SubmitItem
-		next, created int64
-	)
-	err := t.tx.QueryRowContext(ctx, `SELECT id, room_id, owner, event_id, body, attempts, next_attempt_at, last_error, created_at
-		FROM submit_queue WHERE owner = ? ORDER BY id LIMIT 1`, owner).
-		Scan(&it.ID, &it.RoomID, &it.Owner, &it.EventID, &it.Body, &it.Attempts, &next, &it.LastError, &created)
+const submitColumns = `q.id, q.room_id, q.owner, q.event_id, q.body, q.attempts, q.next_attempt_at, q.last_error, q.created_at`
+
+func (t *txn) ListDueSubmits(ctx context.Context, owner string, now time.Time, limit int) ([]store.SubmitItem, error) {
+	return t.querySubmits(ctx, `SELECT `+submitColumns+` FROM submit_queue q
+		WHERE q.owner = ? AND NOT EXISTS (
+			SELECT 1 FROM submit_queue h WHERE h.owner = q.owner AND h.room_id = q.room_id AND h.id <= q.id AND h.next_attempt_at > ?)
+		ORDER BY q.id LIMIT ?`, owner, millis(now), limit)
+}
+
+func (t *txn) ListSubmitHeads(ctx context.Context, owner string) ([]store.SubmitItem, error) {
+	return t.querySubmits(ctx, `SELECT `+submitColumns+` FROM submit_queue q
+		WHERE q.id IN (SELECT MIN(id) FROM submit_queue WHERE owner = ? GROUP BY room_id) ORDER BY q.id`, owner)
+}
+
+func (t *txn) querySubmits(ctx context.Context, query string, args ...any) ([]store.SubmitItem, error) {
+	rows, err := t.tx.QueryContext(ctx, query, args...)
 	if err != nil {
-		return store.SubmitItem{}, notFound(err)
+		return nil, err
 	}
-	it.NextAttemptAt = fromMillis(next)
-	it.CreatedAt = fromMillis(created)
-	if next > millis(now) {
-		return store.SubmitItem{}, store.ErrNotFound
+	defer rows.Close()
+	var out []store.SubmitItem
+	for rows.Next() {
+		var (
+			it            store.SubmitItem
+			next, created int64
+		)
+		if err := rows.Scan(&it.ID, &it.RoomID, &it.Owner, &it.EventID, &it.Body, &it.Attempts, &next, &it.LastError, &created); err != nil {
+			return nil, err
+		}
+		it.NextAttemptAt, it.CreatedAt = fromMillis(next), fromMillis(created)
+		out = append(out, it)
 	}
-	return it, nil
+	return out, rows.Err()
 }
 
 func (t *txn) UpdateSubmit(ctx context.Context, item store.SubmitItem) error {
@@ -581,23 +622,6 @@ func (t *txn) CountMappings(ctx context.Context) (rooms, users, messages int, er
 }
 
 // --- SecurityRepo ---
-
-func (t *txn) InsertNonce(ctx context.Context, domain, nonce string, expiresAt time.Time) (bool, error) {
-	res, err := t.tx.ExecContext(ctx, `INSERT OR IGNORE INTO nonces (domain, nonce, expires_at) VALUES (?, ?, ?)`, domain, nonce, millis(expiresAt))
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	return n == 1, err
-}
-
-func (t *txn) PurgeNonces(ctx context.Context, now time.Time) (int64, error) {
-	res, err := t.tx.ExecContext(ctx, `DELETE FROM nonces WHERE expires_at < ?`, millis(now))
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
-}
 
 func (t *txn) ReplacePeerKeys(ctx context.Context, domain string, keys []store.PeerKey) error {
 	if _, err := t.tx.ExecContext(ctx, `DELETE FROM peer_keys WHERE domain = ?`, domain); err != nil {

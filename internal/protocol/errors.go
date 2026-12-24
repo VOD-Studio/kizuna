@@ -27,7 +27,9 @@ const (
 	CodeRoomNotFound        = "ROOM_NOT_FOUND"
 	CodeUserNotFound        = "USER_NOT_FOUND"
 	CodeMediaNotFound       = "MEDIA_NOT_FOUND"
+	CodeKnockNotFound       = "KNOCK_NOT_FOUND"
 	CodeRoomArchived        = "ROOM_ARCHIVED"
+	CodeRoomMoved           = "ROOM_MOVED"
 	CodePayloadTooLarge     = "PAYLOAD_TOO_LARGE"
 	CodeContentTooLarge     = "CONTENT_TOO_LARGE"
 	CodeRateLimited         = "RATE_LIMITED"
@@ -49,6 +51,8 @@ type Error struct {
 	Retryable bool
 	// RetryAfter 是对端通过 Retry-After 响应头建议的最小等待时长（可选，非零时优先于更短的指数退避）。
 	RetryAfter time.Duration
+	// Owner 是房间当前持有方的域名，仅 CodeRoomMoved 携带（ADR-0016）。
+	Owner string
 }
 
 func (e *Error) Error() string {
@@ -70,13 +74,14 @@ type errorBody struct {
 		Code      string `json:"code"`
 		Message   string `json:"message"`
 		Retryable bool   `json:"retryable"`
+		Owner     string `json:"owner,omitempty"`
 	} `json:"error"`
 }
 
 // WriteError 输出标准错误体。
 func WriteError(w http.ResponseWriter, e *Error) {
 	var body errorBody
-	body.Error.Code, body.Error.Message, body.Error.Retryable = e.Code, e.Message, e.Retryable
+	body.Error.Code, body.Error.Message, body.Error.Retryable, body.Error.Owner = e.Code, e.Message, e.Retryable, e.Owner
 	if e.Code == CodeRateLimited || e.RetryAfter > 0 {
 		secs := 30
 		if e.RetryAfter > 0 {
@@ -111,7 +116,7 @@ func ParseRetryAfter(raw string, now time.Time) time.Duration {
 func DecodeError(status int, raw []byte) *Error {
 	var body errorBody
 	if err := json.Unmarshal(raw, &body); err == nil && body.Error.Code != "" {
-		return &Error{Status: status, Code: body.Error.Code, Message: body.Error.Message, Retryable: body.Error.Retryable}
+		return &Error{Status: status, Code: body.Error.Code, Message: body.Error.Message, Retryable: body.Error.Retryable, Owner: body.Error.Owner}
 	}
 	retryable := status >= 500 || status == http.StatusTooManyRequests || status == http.StatusRequestTimeout
 	return &Error{Status: status, Code: CodeNetwork, Message: fmt.Sprintf("non-protocol response with status %d", status), Retryable: retryable}

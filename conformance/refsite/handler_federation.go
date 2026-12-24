@@ -39,7 +39,7 @@ func (s *Site) handleEnableRoomFederation(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	changed := !rs.room.Federated || rs.room.FederationRoomID != req.FederationRoomID || rs.room.Role != req.Role
+	changed := !rs.room.Federated || rs.room.FederationRoomID != req.FederationRoomID || rs.room.Role != req.Role || rs.room.OwnerDomain != req.OwnerDomain
 	rs.room.Federated = true
 	rs.room.FederationRoomID = req.FederationRoomID
 	rs.room.Role = req.Role
@@ -49,6 +49,8 @@ func (s *Site) handleEnableRoomFederation(w http.ResponseWriter, r *http.Request
 
 	if req.Role == adapterv1.FederationRoleMirror {
 		s.registerMirrorIndexLocked(req.FederationRoomID, roomID)
+	} else {
+		s.unregisterMirrorIndexLocked(req.FederationRoomID)
 	}
 
 	if changed {

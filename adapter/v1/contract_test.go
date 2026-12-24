@@ -186,6 +186,14 @@ func TestGoTypesMatchOpenAPISchemas(t *testing.T) {
 			string(adapterv1.JoinRuleKnock),
 			string(adapterv1.JoinRulePublic),
 		},
+		"KnockDecision": {
+			string(adapterv1.KnockDecisionApprove),
+			string(adapterv1.KnockDecisionReject),
+		},
+		"KnockResultStatus": {
+			string(adapterv1.KnockResultRejected),
+			string(adapterv1.KnockResultExpired),
+		},
 		"FederationRole": {
 			string(adapterv1.FederationRoleNone),
 			string(adapterv1.FederationRoleOwner),
@@ -249,6 +257,7 @@ func TestGoTypesMatchOpenAPISchemas(t *testing.T) {
 		"UpsertMirrorRoomRequest":    reflect.TypeFor[adapterv1.UpsertMirrorRoomRequest](),
 		"MirrorRoom":                 reflect.TypeFor[adapterv1.MirrorRoom](),
 		"RoomAccessPolicy":           reflect.TypeFor[adapterv1.RoomAccessPolicy](),
+		"RoomPins":                   reflect.TypeFor[adapterv1.RoomPins](),
 		"RoomProfileState":           reflect.TypeFor[adapterv1.RoomProfileState](),
 		"UpdateRoomStateRequest":     reflect.TypeFor[adapterv1.UpdateRoomStateRequest](),
 		"RoomUpdatePayload":          reflect.TypeFor[adapterv1.RoomUpdatePayload](),
@@ -305,6 +314,13 @@ func TestGoTypesMatchOpenAPISchemas(t *testing.T) {
 		"UserDeletedPayload":         reflect.TypeFor[adapterv1.UserDeletedPayload](),
 		"GovernanceMemberPayload":    reflect.TypeFor[adapterv1.GovernanceMemberPayload](),
 		"RoomInviteRevokePayload":    reflect.TypeFor[adapterv1.RoomInviteRevokePayload](),
+		"KnockRequest":               reflect.TypeFor[adapterv1.KnockRequest](),
+		"KnockResultRequest":         reflect.TypeFor[adapterv1.KnockResultRequest](),
+		"RoomKnockDecisionPayload":   reflect.TypeFor[adapterv1.RoomKnockDecisionPayload](),
+		"ContinueRoomRequest":        reflect.TypeFor[adapterv1.ContinueRoomRequest](),
+		"SetRoomSuccessorRequest":    reflect.TypeFor[adapterv1.SetRoomSuccessorRequest](),
+		"RoomTransferPayload":        reflect.TypeFor[adapterv1.RoomTransferPayload](),
+		"RoomTombstonePayload":       reflect.TypeFor[adapterv1.RoomTombstonePayload](),
 		"DMOpenPayload":              reflect.TypeFor[adapterv1.DMOpenPayload](),
 		"EphemeralOutboxPayload":     reflect.TypeFor[adapterv1.EphemeralOutboxPayload](),
 	}

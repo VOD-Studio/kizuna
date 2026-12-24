@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
+	"time"
 
 	adapterv1 "github.com/VOD-Studio/kizuna/adapter/v1"
 	"github.com/VOD-Studio/kizuna/internal/fedid"
@@ -147,6 +149,16 @@ func (e *Engine) prepareOutboundRoomSnapshot(eventType string, raw json.RawMessa
 		}
 		return mustJSON(p), fallback, nil
 
+	case adapterv1.EventRoomPins:
+		var p adapterv1.RoomPins
+		if err := json.Unmarshal(raw, &p); err != nil || p.MessageIDs == nil {
+			return nil, "", permanent(string(adapterv1.ErrorCodeInvalidRequest), "room.pins requires message_ids")
+		}
+		if strings.TrimSpace(fallback) == "" {
+			fallback = actor + " 更新了置顶消息"
+		}
+		return mustJSON(p), fallback, nil
+
 	default:
 		return nil, "", permanent(string(adapterv1.ErrorCodeInvalidRequest), "unsupported room snapshot type %q", eventType)
 	}
@@ -200,8 +212,80 @@ func (e *Engine) validateRoomSnapshotOwner(ctx context.Context, tx store.Tx, roo
 			return protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "invalid join_rule %q", p.JoinRule)
 		}
 		ev.Content = mustJSON(p)
+
+	case adapterv1.EventRoomPins:
+		return validatePins(ctx, tx, room, ev)
 	}
 	return nil
+}
+
+// validatePins 由持有方校验置顶快照：数量、去重，以及新增置顶的消息属于本房间且未被撤回。
+func validatePins(ctx context.Context, tx store.Tx, room store.Room, ev *protocol.Event) error {
+	invalid := func(format string, args ...any) error {
+		return protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, format, args...)
+	}
+	var p adapterv1.RoomPins
+	if err := json.Unmarshal(ev.Content, &p); err != nil || p.MessageIDs == nil {
+		return invalid("room.pins requires message_ids")
+	}
+	if len(p.MessageIDs) > adapterv1.MaxPinnedMessages {
+		return invalid("room.pins holds %d messages, at most %d allowed", len(p.MessageIDs), adapterv1.MaxPinnedMessages)
+	}
+	seen := make(map[string]bool, len(p.MessageIDs))
+	added := map[string]bool{}
+	for _, id := range p.MessageIDs {
+		if seen[id] {
+			return invalid("room.pins lists %s twice", id)
+		}
+		seen[id] = true
+		if slices.Contains(room.Pins, id) {
+			continue // 已在置顶列表中的消息必然通过过校验，撤回时会被自动移出。
+		}
+		target, err := tx.GetEventByID(ctx, id)
+		if errors.Is(err, store.ErrNotFound) || (err == nil && (target.RoomID != room.ID || !pinnable(target.Type))) {
+			return protocol.Errorf(http.StatusNotFound, protocol.CodeInvalidRequest, false, "pinned message %s not found in room", id)
+		}
+		if err != nil {
+			return err
+		}
+		added[id] = true
+	}
+	redacted, err := anyRedacted(ctx, tx, room.ID, room.LastSeq, added)
+	if err != nil {
+		return err
+	}
+	if redacted != "" {
+		return protocol.Errorf(http.StatusConflict, protocol.CodeInvalidRequest, false, "pinned message %s is redacted", redacted)
+	}
+	ev.Content = mustJSON(p)
+	return nil
+}
+
+// pinnable 判断某类型的事件是否为可置顶的消息；未知扩展类型以回退文本展示为消息，同样可置顶。
+func pinnable(eventType string) bool {
+	info, known := protocol.Lookup(eventType)
+	return !known || info.Class == protocol.ClassMessage
+}
+
+// unpinRedacted 在 ev 撤回了置顶消息时生成移除该消息的置顶快照，由持有方紧随撤回事件定序。
+func (e *Engine) unpinRedacted(room store.Room, ev protocol.Event, now time.Time) (protocol.Event, bool) {
+	if ev.Type != adapterv1.EventMessageRedact || len(room.Pins) == 0 {
+		return protocol.Event{}, false
+	}
+	c, ok := decodeContent[adapterv1.MessageRedactPayload](ev)
+	i := slices.Index(room.Pins, c.TargetFederationID)
+	if !ok || i < 0 {
+		return protocol.Event{}, false
+	}
+	return protocol.Event{
+		ID:           fedid.NewEventID(e.domain, now),
+		Type:         adapterv1.EventRoomPins,
+		Room:         room.ID,
+		Sender:       ev.Sender,
+		OriginTS:     now.UnixMilli(),
+		Content:      mustJSON(adapterv1.RoomPins{MessageIDs: slices.Delete(slices.Clone(room.Pins), i, i+1)}),
+		FallbackText: "置顶消息已撤回，已从置顶列表移除",
+	}, true
 }
 
 // applyRoomSnapshotStateEffect 将房间状态全量快照单调写入存储（持有方与镜像方共用）；
@@ -236,34 +320,21 @@ func applyRoomSnapshotStateEffect(room *store.Room, ev protocol.Event) {
 			room.BotAdmission = p.BotAdmission
 			room.AccessSeq = ev.Seq
 		}
+	case adapterv1.EventRoomPins:
+		p, ok := decodeContent[adapterv1.RoomPins](ev)
+		if ok && ev.Seq > room.PinsSeq {
+			room.Pins, room.PinsSeq = p.MessageIDs, ev.Seq
+		}
 	}
 }
 
 // applyRoomSnapshotToSite 将定序后的房间状态快照同步到本地站点；
-// 当站点未协商对应能力时，kizuna.room.update 降级为纯文本回退消息展示。
+// 当站点未协商对应能力时，kizuna.room.update 与 kizuna.room.pins 降级为纯文本回退消息展示。
 func (e *Engine) applyRoomSnapshotToSite(ctx context.Context, room store.Room, local string, ev protocol.Event) error {
 	switch ev.Type {
 	case adapterv1.EventRoomUpdate:
 		if !e.capable(adapterv1.CapabilityCoreRoomProfile) {
-			if ev.Origin() == e.domain {
-				return nil
-			}
-			if err := e.ensureShadow(ctx, ev.Sender); err != nil {
-				return err
-			}
-			rec, err := e.site.WriteMessage(ctx, local, adapterv1.WriteMessageRequest{
-				FederationID:       ev.ID,
-				Seq:                ev.Seq,
-				SenderFederationID: ev.Sender,
-				EventType:          adapterv1.EventMessageText,
-				Content:            mustJSON(adapterv1.TextMessageContent{Body: ev.FallbackText}),
-				FallbackText:       ev.FallbackText,
-				OriginTS:           ev.OriginTS,
-			})
-			if err := e.classifyWriteError(ctx, err, ev.Sender, true); err != nil {
-				return err
-			}
-			return e.recordMessage(ctx, ev, rec)
+			return e.applyFallback(ctx, local, ev)
 		}
 		var p adapterv1.RoomUpdatePayload
 		if err := json.Unmarshal(ev.Content, &p); err != nil || strings.TrimSpace(p.Name) == "" {
@@ -316,6 +387,48 @@ func (e *Engine) applyRoomSnapshotToSite(ctx context.Context, room store.Room, l
 			return nil
 		}
 		return e.classifyWriteError(ctx, err, ev.Sender, ev.Origin() != e.domain)
+
+	case adapterv1.EventRoomPins:
+		if !e.capable(adapterv1.CapabilityExtPin) {
+			return e.applyFallback(ctx, local, ev)
+		}
+		p, ok := decodeContent[adapterv1.RoomPins](ev)
+		if !ok || p.MessageIDs == nil {
+			return permanent("INVALID_EVENT", "invalid room.pins content")
+		}
+		if ev.Seq < room.PinsSeq {
+			return nil
+		}
+		_, err := e.site.UpdateRoomState(ctx, local, adapterv1.UpdateRoomStateRequest{
+			EventFederationID: ev.ID, Seq: ev.Seq, ActorFederationID: ev.Sender, Pins: &p,
+		})
+		if site.IsStatus(err, http.StatusConflict) {
+			return nil
+		}
+		return e.classifyWriteError(ctx, err, ev.Sender, fedid.Domain(ev.Sender) != e.domain)
 	}
 	return nil
+}
+
+// applyFallback 把站点不支持的事件以 fallback_text 写成一条纯文本消息；本站用户自己发起的事件无需提示。
+func (e *Engine) applyFallback(ctx context.Context, local string, ev protocol.Event) error {
+	if fedid.Domain(ev.Sender) == e.domain {
+		return nil
+	}
+	if err := e.ensureShadow(ctx, ev.Sender); err != nil {
+		return err
+	}
+	rec, err := e.site.WriteMessage(ctx, local, adapterv1.WriteMessageRequest{
+		FederationID:       ev.ID,
+		Seq:                ev.Seq,
+		SenderFederationID: ev.Sender,
+		EventType:          adapterv1.EventMessageText,
+		Content:            mustJSON(adapterv1.TextMessageContent{Body: ev.FallbackText}),
+		FallbackText:       ev.FallbackText,
+		OriginTS:           ev.OriginTS,
+	})
+	if err := e.classifyWriteError(ctx, err, ev.Sender, true); err != nil {
+		return err
+	}
+	return e.recordMessage(ctx, ev, rec)
 }

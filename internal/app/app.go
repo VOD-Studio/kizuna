@@ -105,7 +105,7 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts ...Opti
 	})
 	engine := federation.New(federation.Options{
 		Domain: cfg.Server.Domain, Peers: peers.Domains(), PeerSet: peers, Media: mediaProxy, Metrics: metrics,
-		Store: db, Site: siteClient, Remote: remote, Log: log,
+		Store: db, Site: siteClient, Remote: remote, PeerCapabilities: keyCache.Capabilities, Log: log,
 		Now: o.now, OutboxWait: cfg.Tuning.OutboxWait, RetryBase: cfg.Tuning.RetryBase, RetryMax: cfg.Tuning.RetryMax,
 		ProfileRefreshTTL: cfg.Tuning.ProfileRefreshTTL,
 		DraftMaxFPS:       cfg.Tuning.DraftMaxFPS,
@@ -113,16 +113,25 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts ...Opti
 		Limits:            cfg.Limits,
 		UserSubmitRate:    cfg.RateLimit.UserSubmit.Rate,
 		UserSubmitBurst:   cfg.RateLimit.UserSubmit.Burst,
+		KnockTTL:          cfg.Tuning.KnockTTL,
+		MaxPeerRequests:   cfg.Peering.MaxPending,
 	})
 
 	a := &App{cfg: cfg, log: log, now: o.now, db: db, keys: km, peers: peers, media: mediaProxy, metrics: metrics, engine: engine}
-	verifier := s2s.NewVerifier(publicOrigin, peers, keyCache, db, o.now)
+	verifier := s2s.NewVerifier(publicOrigin, peers, keyCache, o.now)
 	verifier.SetBlockedHook(func(domain string) {
 		metrics.ObserveBlocked("server")
 		log.Warn("dropped S2S request from blocked server", "peer", domain)
 	})
 	s2sServer := s2s.NewServer(verifier, engine, a.wellKnown, log)
 	s2sServer.SetRateLimiter(s2s.NewGroupLimiter(cfg.RateLimit, o.now, metrics.ObserveRateLimited))
+	if cfg.Peering.AcceptRequests {
+		s2sServer.SetPeeringGate(&s2s.PeeringGate{
+			Discovery: s2s.NewDiscovery(cfg.Peering.InsecureDomains, min(cfg.Tuning.RequestTimeout, 10*time.Second)),
+			Limiter:   s2s.NewTokenBucketLimiter(cfg.Peering.Rate, cfg.Peering.Burst, o.now),
+			OnLimited: metrics.ObserveRateLimited,
+		})
+	}
 	a.public = s2sServer.Routes()
 	a.local = a.localRoutes()
 	return a, nil
@@ -164,6 +173,9 @@ func (a *App) Run(ctx context.Context, publicLn, localLn net.Listener) error {
 	defer a.media.Close()
 	if insecure := a.cfg.InsecurePeers(); len(insecure) > 0 {
 		a.log.Warn("plain HTTP is allowed for some peers; use only during integration (ADR-0006)", "peers", insecure)
+	}
+	if insecure := a.cfg.Peering.InsecureDomains; a.cfg.Peering.AcceptRequests && len(insecure) > 0 {
+		a.log.Warn("peering requests of some domains are verified over plain HTTP; use only during integration (ADR-0006)", "domains", insecure)
 	}
 	var (
 		err error

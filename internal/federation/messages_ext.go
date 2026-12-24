@@ -546,11 +546,13 @@ func (e *Engine) flushPendingDraft(parent context.Context, key draftStreamKey) {
 	e.fanoutEphemeral(ctx, targets, ev)
 }
 
+// fanoutEphemeral 把一个瞬态事件并发发往全部目标服务器，等待全部完成后返回。
+// 并发有上限；等待全部完成让同一草稿的后续修订不会越过前一修订。单个慢对端不推迟其他对端收到该事件。
 func (e *Engine) fanoutEphemeral(ctx context.Context, targets []string, ev protocol.EphemeralEvent) {
-	for _, peer := range targets {
+	forEachLimit(targets, ephemeralConcurrency, func(peer string) {
 		if !e.isPeerAllowed(peer) || e.isBlocked(ctx, store.BlockKindServer, peer) {
-			continue
+			return
 		}
 		_ = e.remote.SendEphemeral(ctx, peer, ev)
-	}
+	})
 }
