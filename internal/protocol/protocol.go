@@ -137,6 +137,8 @@ type RoomInfo struct {
 	Access *adapterv1.RoomAccessPolicy `json:"access,omitempty"`
 	// Pins 是当前置顶列表；可选，省略表示没有置顶。
 	Pins *adapterv1.RoomPins `json:"pins,omitempty"`
+	// Predecessor 是该房间所续建的原房间 ID；可选，仅续建房间携带，只用于展示关联（ADR-0016）。
+	Predecessor string `json:"predecessor,omitempty"`
 }
 
 // MemberEntry 是成员快照中的一项。
@@ -167,6 +169,57 @@ type MemberContent struct {
 	Room *RoomInfo `json:"room,omitempty"`
 	// Members 是应用本次加入后的全量有效成员快照；与 Room 同时出现，否则省略。
 	Members []MemberEntry `json:"members,omitempty"`
+}
+
+// TransferContent 是 kizuna.room.transfer 的内容（ADR-0016），由旧持有方在切换事务内生成。
+type TransferContent struct {
+	// NewOwner 是新持有方域名，等于 Target 的域名。必填。
+	NewOwner string `json:"new_owner"`
+	// Target 是接任群主的用户；角色随本事件变为 owner。必填。
+	Target string `json:"target"`
+	// FinalSeq 是旧持有方定序的最后一个序号，等于本事件的 seq（≥ 1）。必填。
+	FinalSeq int64 `json:"final_seq"`
+	// Room 是切换时的房间状态快照。必填。
+	Room RoomInfo `json:"room"`
+	// Members 是切换时的全量有效成员快照。必填。
+	Members []TransferMember `json:"members"`
+	// Servers 是除新持有方外、可见窗口仍开放的全部服务器，包含仍有成员的旧持有方。必填，可为空数组。
+	Servers []TransferServer `json:"servers"`
+}
+
+// TransferMember 是移交快照中的一个成员；比 MemberEntry 多出新持有方校验所需的禁言状态。
+type TransferMember struct {
+	MemberEntry
+	// Muted 表示该成员正被禁言；可选，省略为未禁言。
+	Muted bool `json:"muted,omitempty"`
+	// MutedUntil 是禁言截止时间（RFC 3339 UTC）；可选，省略且 Muted 为 true 时表示永久禁言。
+	MutedUntil *time.Time `json:"muted_until,omitempty"`
+}
+
+// TransferServer 是移交快照中一个开放的可见窗口。
+type TransferServer struct {
+	// Server 是参与服务器域名。必填。
+	Server string `json:"server"`
+	// SinceSeq 是其可见窗口的起始序号（≥ 1），新持有方据此裁剪补发。必填。
+	SinceSeq int64 `json:"since_seq"`
+}
+
+// TombstoneContent 是 kizuna.room.tombstone 的内容（ADR-0016），由持有方管理员发起。
+type TombstoneContent struct {
+	// Successor 是续建房间 ID。必填。
+	Successor string `json:"successor"`
+	// SuccessorOwner 是续建房间的持有方域名。必填。
+	SuccessorOwner string `json:"successor_owner"`
+	// Reason 是给用户看的归档说明；可选，最多 1024 字节。
+	Reason string `json:"reason,omitempty"`
+}
+
+// UnfederateContent 是 kizuna.room.unfederate 的内容。
+type UnfederateContent struct {
+	// FederationRoomID 是退出联邦的房间 ID。必填。
+	FederationRoomID string `json:"federation_room_id"`
+	// Successor 是续建房间 ID；可选，仅镜像方因续建而退出时携带，供旧持有方管理员发出墓碑事件时参考。
+	Successor string `json:"successor,omitempty"`
 }
 
 // WellKnownLimits 公开本服务器的内容上限、媒体接收策略与单用户提交频率（ADR-0011、ADR-0012）。
@@ -400,6 +453,30 @@ const (
 	MaxDirectoryLimit     = 500
 )
 
+// 归属移交准备阶段的状态。
+const (
+	// TransferPreparing 表示接任方仍在补齐日志或确认与其余参与服务器互通。
+	TransferPreparing = "preparing"
+	// TransferReady 表示接任方已就绪，持有方可以定序移交事件。
+	TransferReady = "ready"
+)
+
+// TransferRequest 是 POST /_kizuna/v1/rooms/{room}/transfer 的请求体（ADR-0016）。
+type TransferRequest struct {
+	// Target 是接任群主的用户，须为接收方服务器在该房间的活跃成员。必填。
+	Target string `json:"target"`
+	// Servers 是除请求方外、可见窗口开放的全部参与服务器，包含接收方。必填。
+	Servers []string `json:"servers"`
+}
+
+// TransferResponse 是 TransferRequest 的响应体。
+type TransferResponse struct {
+	// Status 取 TransferPreparing 或 TransferReady。必填。
+	Status string `json:"status"`
+	// Detail 是给管理员看的进度说明；可选。
+	Detail string `json:"detail,omitempty"`
+}
+
 // DirectoryRoom 是房间目录中的一个房间（ADR-0015）。
 type DirectoryRoom struct {
 	// RoomID 是联邦房间 ID；必填，归属于响应方。
@@ -492,6 +569,8 @@ var knownTypes = map[string]TypeInfo{
 	adapterv1.EventMemberMute:       {adapterv1.CapabilityCoreGovernance, ClassMembership},
 	adapterv1.EventMemberRole:       {adapterv1.CapabilityCoreGovernance, ClassMembership},
 	adapterv1.EventRoomUnfederated:  {adapterv1.CapabilityCoreGovernance, ClassControl},
+	adapterv1.EventRoomTransfer:     {CapabilityTransferFollow, ClassControl},
+	adapterv1.EventRoomTombstone:    {adapterv1.CapabilityCoreRoomContinuation, ClassControl},
 	adapterv1.EventDMOpen:           {adapterv1.CapabilityCoreDM, ClassControl},
 	adapterv1.EventReadAdvance:      {adapterv1.CapabilityCoreRead, ClassControl},
 	adapterv1.EventUserProfile:      {adapterv1.CapabilityCoreText, ClassUser},
@@ -513,6 +592,10 @@ func Lookup(eventType string) (TypeInfo, bool) {
 // CapabilityBatchSubmit 表示服务器支持 POST /_kizuna/v1/submit/batch（ADR-0017）。
 // 它只描述边车之间的传输方式，与站点无关：边车始终声明，站点无需也不应在适配接口能力中声明。
 const CapabilityBatchSubmit = "core.batch_submit"
+
+// CapabilityTransferFollow 表示服务器能识别 kizuna.room.transfer 并改向新持有方提交（ADR-0016）。
+// 它与站点无关；存在未声明它的参与服务器时，持有方不得移交房间。
+const CapabilityTransferFollow = "core.transfer_follow"
 
 // SidecarCapabilities 是只取决于边车版本、不与站点能力求交集的能力。
 var SidecarCapabilities = []string{CapabilityBatchSubmit}

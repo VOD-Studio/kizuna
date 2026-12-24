@@ -199,6 +199,8 @@ type UpsertMirrorRoomRequest struct {
 	AvatarMediaID string `json:"avatar_media_id,omitempty"`
 	// Access 是房间的当前准入策略快照；可选，由边车提供。
 	Access *RoomAccessPolicy `json:"access,omitempty"`
+	// PredecessorFederationRoomID 是该房间所续建的原房间 ID；可选，仅续建房间提供，站点据此展示与原房间的关联，不得据此授予权限。
+	PredecessorFederationRoomID string `json:"predecessor_federation_room_id,omitempty"`
 }
 
 // MirrorRoom 表示站点持久化的本地镜像房间映射。
@@ -591,6 +593,10 @@ type Room struct {
 	OwnerDomain string `json:"owner_domain,omitempty"`
 	// ReadOnly 指示退出联邦后的镜像房间是否处于只读归档状态；必填，由站点维护。
 	ReadOnly bool `json:"read_only"`
+	// PredecessorFederationRoomID 是本房间所续建的原房间 ID；可选，仅续建房间返回，供界面展示关联。
+	PredecessorFederationRoomID string `json:"predecessor_federation_room_id,omitempty"`
+	// SuccessorFederationRoomID 是取代本房间的续建房间 ID；可选，仅已归档且有续建房间时返回，供界面引导用户前往。
+	SuccessorFederationRoomID string `json:"successor_federation_room_id,omitempty"`
 }
 
 // RoomListResponse 是分页查询已绑定联邦房间映射的响应体（供边车重建持有方与镜像方映射）。
@@ -613,6 +619,26 @@ type EnableFederationRequest struct {
 	Role FederationRole `json:"role"`
 	// OwnerDomain 是持有方服务器域名；必填，由边车提供。
 	OwnerDomain string `json:"owner_domain"`
+}
+
+// ContinueRoomRequest 是 POST /rooms/{room_id}/continuation 的请求体：由本站续建持有方已失联的镜像房间（ADR-0016）。
+type ContinueRoomRequest struct {
+	// ActorLocalUserID 是发起续建的本地用户 ID；必填，不得为影子用户，须为原房间的活跃成员，在新房间中成为群主。
+	ActorLocalUserID string `json:"actor_local_user_id"`
+	// FederationRoomID 是新房间的联邦房间 ID（<ulid>@<本站域名>）；必填，由边车生成，站点按其幂等。
+	FederationRoomID string `json:"federation_room_id"`
+	// OwnerDomain 是新房间的持有方域名，即本站域名；必填，由边车提供。
+	OwnerDomain string `json:"owner_domain"`
+}
+
+// SetRoomSuccessorRequest 是 PUT /rooms/{room_id}/successor 的请求体：把房间归档并指向续建房间（ADR-0016）。
+type SetRoomSuccessorRequest struct {
+	// SuccessorFederationRoomID 是续建房间的联邦房间 ID；必填，站点必须持久化。
+	SuccessorFederationRoomID string `json:"successor_federation_room_id"`
+	// SuccessorOwnerDomain 是续建房间的持有方域名；必填，用于提示用户房间现由哪个站点持有。
+	SuccessorOwnerDomain string `json:"successor_owner_domain"`
+	// Reason 是归档说明；可选，由发起操作的管理员填写。
+	Reason string `json:"reason,omitempty"`
 }
 
 // InviteRemoteUserRequest 是邀请远端用户加入联邦房间的请求体。
@@ -682,6 +708,22 @@ type RoomFederatedPayload struct {
 type RoomUnfederatedPayload struct {
 	// FederationRoomID 是退出联邦的房间所绑定的联邦房间 ID；必填。
 	FederationRoomID string `json:"federation_room_id"`
+}
+
+// RoomTransferPayload 是 kizuna.room.transfer 发件箱事件的 payload，由持有方站点的群主或管理员发起归属移交时写入。
+type RoomTransferPayload struct {
+	// TargetFederationID 是接任群主的远端用户联邦地址；必填，须为房间的活跃成员，其所在服务器成为新持有方。
+	TargetFederationID string `json:"target_federation_id"`
+}
+
+// RoomTombstonePayload 是 kizuna.room.tombstone 发件箱事件的 payload，由持有方站点的群主或管理员归档房间时写入。
+type RoomTombstonePayload struct {
+	// SuccessorFederationRoomID 是续建房间的联邦房间 ID；必填。
+	SuccessorFederationRoomID string `json:"successor_federation_room_id"`
+	// SuccessorOwnerDomain 是续建房间的当前持有方域名；可选，省略时取续建房间 ID 的域名。
+	SuccessorOwnerDomain string `json:"successor_owner_domain,omitempty"`
+	// Reason 是给各参与站点用户看的归档说明；可选，最多 1024 字节。
+	Reason string `json:"reason,omitempty"`
 }
 
 // RoomInvitePayload 是 kizuna.room.invite 发件箱事件的 payload，由站点受理邀请时写入。

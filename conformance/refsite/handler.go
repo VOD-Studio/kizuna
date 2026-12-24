@@ -52,6 +52,8 @@ func (s *Site) Handler() http.Handler {
 
 	mux.HandleFunc("PUT /rooms/{room_id}/federation", s.requireAuth(s.handleEnableRoomFederation))
 	mux.HandleFunc("DELETE /rooms/{room_id}/federation", s.requireAuth(s.handleDisableRoomFederation))
+	mux.HandleFunc("POST /rooms/{room_id}/continuation", s.requireAuth(s.handleContinueRoom))
+	mux.HandleFunc("PUT /rooms/{room_id}/successor", s.requireAuth(s.handleSetRoomSuccessor))
 	mux.HandleFunc("POST /rooms/{room_id}/invitations", s.requireAuth(s.handleInviteRemoteUser))
 	mux.HandleFunc("POST /rooms/{room_id}/knocks", s.requireAuth(s.handlePushKnock))
 	mux.HandleFunc("POST /knock-results", s.requireAuth(s.handlePushKnockResult))

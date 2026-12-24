@@ -167,6 +167,8 @@ func AllCapabilities() []string {
 		adapterv1.CapabilityExtThread,
 		adapterv1.CapabilityExtPin,
 		adapterv1.CapabilityExtDirectory,
+		adapterv1.CapabilityCoreRoomTransfer,
+		adapterv1.CapabilityCoreRoomContinuation,
 	}
 }
 
@@ -453,6 +455,15 @@ func (s *Site) registerMirrorIndexLocked(fedRoomID, localRoomID string) {
 		s.mirrorOrder = append(s.mirrorOrder, fedRoomID)
 	}
 	s.mirrorByFedID[fedRoomID] = localRoomID
+}
+
+// unregisterMirrorIndexLocked 在房间不再是镜像（归属移交到本站）时移出镜像索引。
+func (s *Site) unregisterMirrorIndexLocked(fedRoomID string) {
+	if _, ok := s.mirrorByFedID[fedRoomID]; !ok {
+		return
+	}
+	delete(s.mirrorByFedID, fedRoomID)
+	s.mirrorOrder = slices.DeleteFunc(s.mirrorOrder, func(id string) bool { return id == fedRoomID })
 }
 
 // requireLocalActorLocked 校验操作者存在且并非影子用户，否则返回对应 HTTP 状态与错误码。

@@ -317,6 +317,10 @@ func TestGoTypesMatchOpenAPISchemas(t *testing.T) {
 		"KnockRequest":               reflect.TypeFor[adapterv1.KnockRequest](),
 		"KnockResultRequest":         reflect.TypeFor[adapterv1.KnockResultRequest](),
 		"RoomKnockDecisionPayload":   reflect.TypeFor[adapterv1.RoomKnockDecisionPayload](),
+		"ContinueRoomRequest":        reflect.TypeFor[adapterv1.ContinueRoomRequest](),
+		"SetRoomSuccessorRequest":    reflect.TypeFor[adapterv1.SetRoomSuccessorRequest](),
+		"RoomTransferPayload":        reflect.TypeFor[adapterv1.RoomTransferPayload](),
+		"RoomTombstonePayload":       reflect.TypeFor[adapterv1.RoomTombstonePayload](),
 		"DMOpenPayload":              reflect.TypeFor[adapterv1.DMOpenPayload](),
 		"EphemeralOutboxPayload":     reflect.TypeFor[adapterv1.EphemeralOutboxPayload](),
 	}

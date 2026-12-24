@@ -18,6 +18,7 @@
 - [ADR-0013：置顶快照、转发标记与话题线程](adr/0013-pins-forward-and-threads.md)
 - [ADR-0014：对接申请与审批](adr/0014-peering-requests.md)
 - [ADR-0015：房间状态快照、准入策略、公开加入、入群申请与房间目录](adr/0015-room-access-knock-and-directory.md)
+- [ADR-0016：归属移交、续建房间与墓碑](adr/0016-ownership-transfer-and-continuation.md)
 - [ADR-0017：性能基准与单实例高吞吐优化](adr/0017-performance-baseline-and-throughput.md)
 
 ## 协议与契约

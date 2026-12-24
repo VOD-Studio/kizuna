@@ -280,6 +280,18 @@ func (c *Client) EnableRoomFederation(ctx context.Context, roomID string, req ad
 	return doJSON[adapterv1.Room](ctx, c, http.MethodPut, path, req, http.StatusOK)
 }
 
+// ContinueRoom 为持有方失联的镜像房间建立续建房间（按 federation_room_id 幂等，允许返回 200 或 201）。
+func (c *Client) ContinueRoom(ctx context.Context, roomID string, req adapterv1.ContinueRoomRequest) (adapterv1.Room, RawResponse, error) {
+	path := "/rooms/" + url.PathEscape(roomID) + "/continuation"
+	return doJSON[adapterv1.Room](ctx, c, http.MethodPost, path, req, http.StatusOK, http.StatusCreated)
+}
+
+// SetRoomSuccessor 归档房间并指向续建房间。
+func (c *Client) SetRoomSuccessor(ctx context.Context, roomID string, req adapterv1.SetRoomSuccessorRequest) (adapterv1.Room, RawResponse, error) {
+	path := "/rooms/" + url.PathEscape(roomID) + "/successor"
+	return doJSON[adapterv1.Room](ctx, c, http.MethodPut, path, req, http.StatusOK)
+}
+
 // InviteRemoteUser 向联邦房间发起远端用户邀请（按 txn_id 幂等，允许返回 200 或 201）。
 func (c *Client) InviteRemoteUser(ctx context.Context, roomID string, req adapterv1.InviteRemoteUserRequest) (adapterv1.InvitationRecord, RawResponse, error) {
 	path := "/rooms/" + url.PathEscape(roomID) + "/invitations"

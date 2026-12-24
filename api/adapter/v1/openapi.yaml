@@ -720,7 +720,7 @@ paths:
       operationId: enableRoomFederation
       tags: [federation]
       summary: 开启或更新房间联邦配置
-      description: 为房间绑定 `federation_room_id` 并设置归属角色；影子用户不得作为操作者调用（返回 `403 SHADOW_USER_FORBIDDEN`）。首次开启或状态变更须在同事务写入发件箱。
+      description: 为房间绑定 `federation_room_id` 并设置归属角色；影子用户不得作为操作者调用（返回 `403 SHADOW_USER_FORBIDDEN`）。首次开启或状态变更须在同事务写入发件箱。声明 `core.room.transfer` 的站点必须允许已联邦的房间在 `federation_room_id` 不变时改变 `role` 与 `owner_domain`（归属移交，ADR-0016），保留全部消息与成员；房间 ID 的域名是创建者，不随移交改变，不得用它推断持有方。
       parameters:
         - $ref: "#/components/parameters/RoomID"
       requestBody:
@@ -768,6 +768,78 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /rooms/{room_id}/continuation:
+    post:
+      operationId: continueRoom
+      tags: [federation]
+      summary: 为持有方失联的镜像房间建立续建房间
+      description: |
+        能力 `core.room.continuation`（ADR-0016）。站点以路径中的镜像房间为蓝本新建一个由本站持有的群房间：
+        - 复制群名、群简介、群头像与准入策略；复制原房间的活跃**本地**成员，操作者为群主，其余为普通成员。影子用户不复制，由边车随后逐一邀请并经成员接口写入。
+        - 不复制历史消息与置顶；`predecessor_federation_room_id` 记为原房间的联邦房间 ID。
+        - 按 `federation_room_id` 幂等；首次建立时在同事务写入 `kizuna.room.federated` 发件箱事件（`role: owner`）。
+
+        原房间保持不变，边车随后调用 `PUT /rooms/{room_id}/successor` 将其归档。
+      parameters:
+        - $ref: "#/components/parameters/RoomID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ContinueRoomRequest"
+      responses:
+        "200":
+          description: 已幂等存在的续建房间
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Room"
+        "201":
+          description: 新建立的续建房间
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Room"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /rooms/{room_id}/successor:
+    put:
+      operationId: setRoomSuccessor
+      tags: [federation]
+      summary: 归档房间并指向续建房间
+      description: |
+        能力 `core.room.continuation`（ADR-0016）。站点把房间转为只读归档（`federated: false`、`read_only: true`），保留历史消息，记录 `successor_federation_room_id` 并引导用户前往。
+        幂等；不得产生任何发件箱事件。之后对该房间的代写一律返回 `409`。未声明该能力的站点由边车改用 `DELETE /rooms/{room_id}/federation` 归档。
+      parameters:
+        - $ref: "#/components/parameters/RoomID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetRoomSuccessorRequest"
+      responses:
+        "200":
+          description: 归档后的房间状态
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Room"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -1166,6 +1238,8 @@ components:
             - `kizuna.room.invite`：`RoomInvitePayload`；`kizuna.room.invite.revoke`：`RoomInviteRevokePayload`
             - `kizuna.room.update`：`RoomUpdatePayload`；`kizuna.room.access`：`RoomAccessPayload`；`kizuna.room.pins`：`RoomPins`
             - `kizuna.room.knock.decision`：`RoomKnockDecisionPayload`，仅由持有方站点写入
+            - `kizuna.room.transfer`：`RoomTransferPayload`；`kizuna.room.tombstone`：`RoomTombstonePayload`。仅由持有方站点写入
+            - `kizuna.room.continue`：空对象 `{}`，仅由镜像方站点写入，为 `local_room_id` 指向的镜像房间发起续建
             - `kizuna.member.join`、`kizuna.member.leave`：`MemberChangePayload`。镜像站点可在已有的镜像房间内为本站用户写入 `kizuna.member.join`（操作者即加入者），仅当房间 `join_rule` 为 `public` 时被持有方接受；尚无镜像房间时改用边车本地接口 `POST /local/v1/rooms/join`
             - `kizuna.member.kick`、`kizuna.member.mute`、`kizuna.member.role`：`GovernanceMemberPayload`
             - `kizuna.dm.open`：`DMOpenPayload`；`kizuna.read.advance`：`ReadAdvancePayload`；`kizuna.ephemeral.*`：`EphemeralOutboxPayload`
@@ -1411,6 +1485,9 @@ components:
           description: 群头像的联邦媒体 ID（`<id>@<origin_domain>`）。
         access:
           $ref: "#/components/schemas/RoomAccessPolicy"
+        predecessor_federation_room_id:
+          type: string
+          description: 该房间所续建的原房间 ID，仅续建房间提供；站点据此展示与原房间的关联，不得据此授予权限。
 
     MirrorRoom:
       type: object
@@ -2046,6 +2123,12 @@ components:
         read_only:
           type: boolean
           description: 退出联邦后镜像房间转为只读归档时为 `true`。
+        predecessor_federation_room_id:
+          type: string
+          description: 本房间所续建的原房间 ID，仅续建房间返回。
+        successor_federation_room_id:
+          type: string
+          description: 取代本房间的续建房间 ID，仅已归档且有续建房间时返回。
 
     RoomListResponse:
       type: object
@@ -2079,6 +2162,36 @@ components:
         owner_domain:
           type: string
           description: 持有方服务器域名。
+
+    ContinueRoomRequest:
+      type: object
+      description: 续建持有方已失联的镜像房间的请求（ADR-0016）。
+      required: [actor_local_user_id, federation_room_id, owner_domain]
+      properties:
+        actor_local_user_id:
+          type: string
+          description: 发起续建的本地用户 ID；不得为影子用户，须为原房间的活跃成员，在新房间中成为群主。
+        federation_room_id:
+          type: string
+          description: 新房间的联邦房间 ID（`<ulid>@<本站域名>`），由边车生成，站点按其幂等。
+        owner_domain:
+          type: string
+          description: 新房间的持有方域名，即本站域名。
+
+    SetRoomSuccessorRequest:
+      type: object
+      description: 归档房间并指向续建房间的请求（ADR-0016）。
+      required: [successor_federation_room_id, successor_owner_domain]
+      properties:
+        successor_federation_room_id:
+          type: string
+          description: 续建房间的联邦房间 ID，站点必须持久化。
+        successor_owner_domain:
+          type: string
+          description: 续建房间的持有方域名，用于提示用户房间现由哪个站点持有。
+        reason:
+          type: string
+          description: 归档说明，由发起操作的管理员填写。
 
     InviteRemoteUserRequest:
       type: object
@@ -2185,6 +2298,30 @@ components:
         federation_room_id:
           type: string
           description: 退出联邦的房间所绑定的联邦房间 ID。
+
+    RoomTransferPayload:
+      type: object
+      description: "`kizuna.room.transfer` 发件箱事件的 payload，由持有方站点的群主或管理员发起归属移交时写入。"
+      required: [target_federation_id]
+      properties:
+        target_federation_id:
+          type: string
+          description: 接任群主的远端用户联邦地址，须为房间的活跃成员；其所在服务器成为新持有方。
+
+    RoomTombstonePayload:
+      type: object
+      description: "`kizuna.room.tombstone` 发件箱事件的 payload，由持有方站点的群主或管理员归档房间时写入。"
+      required: [successor_federation_room_id]
+      properties:
+        successor_federation_room_id:
+          type: string
+          description: 续建房间的联邦房间 ID。
+        successor_owner_domain:
+          type: string
+          description: 续建房间的当前持有方域名；省略时取续建房间 ID 的域名。
+        reason:
+          type: string
+          description: 给各参与站点用户看的归档说明，最多 1024 字节。
 
     RoomInvitePayload:
       type: object

@@ -27,17 +27,21 @@ const (
 	CapabilityCoreGovernance  = "core.governance"
 	CapabilityCoreRoomProfile = "core.room.profile"
 	CapabilityCoreRoomAccess  = "core.room.access"
-	CapabilityCoreBot         = "core.bot"
-	CapabilityCoreMention     = "core.mention"
-	CapabilityCoreDraft       = "core.draft"
-	CapabilityExtReaction     = "ext.reaction"
-	CapabilityExtSticker      = "ext.sticker"
-	CapabilityExtPat          = "ext.pat"
-	CapabilityExtPoll         = "ext.poll"
-	CapabilityExtForward      = "ext.forward"
-	CapabilityExtThread       = "ext.thread"
-	CapabilityExtPin          = "ext.pin"
-	CapabilityExtDirectory    = "ext.directory"
+	// CapabilityCoreRoomTransfer 表示站点支持已联邦房间在 owner 与 mirror 之间切换，可以作为归属移交的任一端。
+	CapabilityCoreRoomTransfer = "core.room.transfer"
+	// CapabilityCoreRoomContinuation 表示站点支持建立续建房间，并能把原房间归档后引导到续建房间。
+	CapabilityCoreRoomContinuation = "core.room.continuation"
+	CapabilityCoreBot              = "core.bot"
+	CapabilityCoreMention          = "core.mention"
+	CapabilityCoreDraft            = "core.draft"
+	CapabilityExtReaction          = "ext.reaction"
+	CapabilityExtSticker           = "ext.sticker"
+	CapabilityExtPat               = "ext.pat"
+	CapabilityExtPoll              = "ext.poll"
+	CapabilityExtForward           = "ext.forward"
+	CapabilityExtThread            = "ext.thread"
+	CapabilityExtPin               = "ext.pin"
+	CapabilityExtDirectory         = "ext.directory"
 )
 
 // v1 命名空间事件类型常量。
@@ -56,6 +60,13 @@ const (
 	EventRoomPins         = "kizuna.room.pins"
 	// EventRoomKnockDecision 仅在持有方站点发件箱内通知本机边车入群申请的审批结果，不经 S2S 协议外发。
 	EventRoomKnockDecision = "kizuna.room.knock.decision"
+	// EventRoomTransfer 在站点发件箱中表示管理员发起归属移交（payload 为 RoomTransferPayload）；
+	// 在 S2S 协议中是旧持有方定序的最后一个事件，内容由边车生成，不经适配接口原样传递。
+	EventRoomTransfer = "kizuna.room.transfer"
+	// EventRoomContinue 仅在站点发件箱内通知本机边车为失联持有方的房间发起续建，不经 S2S 协议外发。
+	EventRoomContinue = "kizuna.room.continue"
+	// EventRoomTombstone 在站点发件箱中表示持有方管理员把房间归档并指向续建房间（payload 为 RoomTombstonePayload）。
+	EventRoomTombstone     = "kizuna.room.tombstone"
 	EventMemberJoin        = "kizuna.member.join"
 	EventMemberLeave       = "kizuna.member.leave"
 	EventMemberKick        = "kizuna.member.kick"
