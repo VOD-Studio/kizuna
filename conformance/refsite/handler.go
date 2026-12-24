@@ -53,6 +53,8 @@ func (s *Site) Handler() http.Handler {
 	mux.HandleFunc("PUT /rooms/{room_id}/federation", s.requireAuth(s.handleEnableRoomFederation))
 	mux.HandleFunc("DELETE /rooms/{room_id}/federation", s.requireAuth(s.handleDisableRoomFederation))
 	mux.HandleFunc("POST /rooms/{room_id}/invitations", s.requireAuth(s.handleInviteRemoteUser))
+	mux.HandleFunc("POST /rooms/{room_id}/knocks", s.requireAuth(s.handlePushKnock))
+	mux.HandleFunc("POST /knock-results", s.requireAuth(s.handlePushKnockResult))
 	mux.HandleFunc("POST /direct-messages", s.requireAuth(s.handleOpenDirectMessage))
 	mux.HandleFunc("GET /media/{media_id}", s.requireAuth(s.handleGetLocalMedia))
 

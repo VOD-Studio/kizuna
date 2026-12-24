@@ -477,6 +477,32 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /rooms/{room_id}/knocks:
+    post:
+      operationId: pushRoomKnock
+      tags: [write-on-behalf]
+      summary: 推送待审入群申请
+      description: |
+        对端用户向本站持有的 `join_rule: knock` 房间提交入群申请后由边车调用，站点展示给群主与管理员审批。能力 `core.room.access`；允许把房间设为 `knock` 的站点必须实现，否则申请只能等到过期。
+        站点按 `knock_id` 幂等去重，不得创建影子用户或成员，不得回流发件箱。审批时写入 `kizuna.room.knock.decision` 发件箱事件：批准后申请人以普通成员加入（经 `PUT /rooms/{room_id}/members/{federation_user_id}` 代写），拒绝则通知申请方站点。
+      parameters:
+        - $ref: "#/components/parameters/RoomID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/KnockRequest"
+      responses:
+        "204":
+          description: 站点已记录该申请（重复推送返回相同结果）
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /rooms/{room_id}/state:
     put:
       operationId: updateRoomState
@@ -783,6 +809,28 @@ paths:
         "409":
           $ref: "#/components/responses/Conflict"
 
+  /knock-results:
+    post:
+      operationId: pushKnockResult
+      tags: [write-on-behalf]
+      summary: 通知申请方站点入群申请未获批准
+      description: 本站用户经边车本地接口 `POST /local/v1/rooms/knock` 提交的申请被拒绝或过期后由边车调用；获批时不调用本接口，而是照常创建镜像房间并代写成员。站点按 `knock_id` 幂等处理，不得回流发件箱。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/KnockResultRequest"
+      responses:
+        "204":
+          description: 站点已记录申请结果
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /direct-messages:
     post:
       operationId: openDirectMessage
@@ -999,6 +1047,16 @@ components:
       description: 瞬态通道事件种类。
       enum: [typing, presence, draft]
 
+    KnockDecision:
+      type: string
+      description: 持有方站点对入群申请的审批结果。
+      enum: [approve, reject]
+
+    KnockResultStatus:
+      type: string
+      description: 未获批准的入群申请的终态：被管理员拒绝，或到期无人审批。
+      enum: [rejected, expired]
+
     MediaKind:
       type: string
       description: 媒体条目展示与交互类型；缺省时按 `mime_type` 推断。
@@ -1101,12 +1159,18 @@ components:
           additionalProperties: true
           description: |
             事件类型对应的结构化负载对象：
-            - `kizuna.message.text`：`TextMessageContent`
-            - `kizuna.room.federated`：`RoomFederatedPayload`
-            - `kizuna.room.unfederate`：`RoomUnfederatedPayload`
-            - `kizuna.room.invite`：`RoomInvitePayload`
+            - `kizuna.message.text`：`TextMessageContent`；`kizuna.message.media`：`MediaMessageContent`；`kizuna.ext.sticker`：`StickerContent`
+            - `kizuna.message.edit`：`MessageEditPayload`；`kizuna.message.redact`：`MessageRedactPayload`；`kizuna.ext.reaction.set`：`ReactionSetPayload`
+            - `kizuna.ext.pat`：`PatContent`；`kizuna.ext.poll.create` / `vote` / `close`：`PollCreateContent` / `PollVoteContent` / `PollCloseContent`
+            - `kizuna.room.federated`：`RoomFederatedPayload`；`kizuna.room.unfederate`：`RoomUnfederatedPayload`
+            - `kizuna.room.invite`：`RoomInvitePayload`；`kizuna.room.invite.revoke`：`RoomInviteRevokePayload`
+            - `kizuna.room.update`：`RoomUpdatePayload`；`kizuna.room.access`：`RoomAccessPayload`；`kizuna.room.pins`：`RoomPins`
+            - `kizuna.room.knock.decision`：`RoomKnockDecisionPayload`，仅由持有方站点写入
             - `kizuna.member.join`、`kizuna.member.leave`：`MemberChangePayload`。镜像站点可在已有的镜像房间内为本站用户写入 `kizuna.member.join`（操作者即加入者），仅当房间 `join_rule` 为 `public` 时被持有方接受；尚无镜像房间时改用边车本地接口 `POST /local/v1/rooms/join`
-            - 其他消息类事件：与服务器间协议中同类型事件的 `content` 相同
+            - `kizuna.member.kick`、`kizuna.member.mute`、`kizuna.member.role`：`GovernanceMemberPayload`
+            - `kizuna.dm.open`：`DMOpenPayload`；`kizuna.read.advance`：`ReadAdvancePayload`；`kizuna.ephemeral.*`：`EphemeralOutboxPayload`
+            - `kizuna.user.profile`：`UserProfilePayload`；`kizuna.user.deleted`：`UserDeletedPayload`
+            - 自定义扩展 `x.<reverse-domain>.*`：任意 JSON 对象，原样透传给对端
           anyOf:
             - $ref: "#/components/schemas/TextMessageContent"
             - $ref: "#/components/schemas/RoomFederatedPayload"
@@ -2552,6 +2616,69 @@ components:
         reason:
           type: string
           description: 撤销原因说明。
+
+    KnockRequest:
+      type: object
+      description: 边车推送给持有方站点的待审入群申请（ADR-0015）。
+      required: [knock_id, applicant_federation_id, is_bot, created_at, expires_at]
+      properties:
+        knock_id:
+          type: string
+          description: 申请的联邦 ID（`<ulid>@<持有方域名>`），由持有方边车生成；站点按其去重，审批时原样带回。
+        applicant_federation_id:
+          type: string
+          description: 申请人的联邦地址；申请人尚不是成员，站点不得因此创建影子用户。
+        display_name:
+          type: string
+          description: 申请人昵称，由申请方站点提供，仅供审批界面展示。
+        is_bot:
+          type: boolean
+          description: 申请人是否为机器人。
+        reason:
+          type: string
+          description: 申请理由，最多 1024 字节。
+        created_at:
+          type: string
+          format: date-time
+          description: 申请提交时间（RFC 3339 UTC）。
+        expires_at:
+          type: string
+          format: date-time
+          description: 申请过期时间（RFC 3339 UTC）；到期后审批不再生效，站点应自行移除该申请。
+
+    RoomKnockDecisionPayload:
+      type: object
+      description: "`kizuna.room.knock.decision` 发件箱事件的 payload，由持有方站点的群主或管理员审批时写入，只在站点与本机边车之间流转。"
+      required: [knock_id, decision]
+      properties:
+        knock_id:
+          type: string
+          description: 被审批的申请 ID。
+        decision:
+          $ref: "#/components/schemas/KnockDecision"
+        reason:
+          type: string
+          description: 审批说明，仅拒绝时转告申请方站点，最多 1024 字节。
+
+    KnockResultRequest:
+      type: object
+      description: 入群申请未获批准时发送给申请方站点的通知（ADR-0015）。
+      required: [knock_id, federation_room_id, applicant_local_user_id, status]
+      properties:
+        knock_id:
+          type: string
+          description: 申请的联邦 ID，与本地接口 `POST /local/v1/rooms/knock` 返回的 `knock_id` 一致。
+        federation_room_id:
+          type: string
+          description: 申请加入的联邦房间 ID。
+        applicant_local_user_id:
+          type: string
+          description: 申请人的本地用户 ID。
+        status:
+          $ref: "#/components/schemas/KnockResultStatus"
+        reason:
+          type: string
+          description: 持有方给出的说明。
 
     DMOpenPayload:
       type: object

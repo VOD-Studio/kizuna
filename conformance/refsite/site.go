@@ -104,6 +104,8 @@ type Site struct {
 	invitationsByTxn map[inviteKey]adapterv1.InvitationRecord
 	dmByTxn          map[string]string    // txn_id -> local_room_id
 	media            map[string]mediaBlob // local_media_id -> blob
+	knocks           map[string]Knock     // knock_id -> 待审入群申请
+	knockResults     map[string]adapterv1.KnockResultRequest
 }
 
 type localUserState struct {
@@ -199,6 +201,8 @@ func New(opts Options) *Site {
 		invitationsByTxn: make(map[inviteKey]adapterv1.InvitationRecord),
 		dmByTxn:          make(map[string]string),
 		media:            make(map[string]mediaBlob),
+		knocks:           make(map[string]Knock),
+		knockResults:     make(map[string]adapterv1.KnockResultRequest),
 	}
 
 	// 预置一个可登录的普通本地用户与一个本地群房间，便于开箱即跑一致性套件。

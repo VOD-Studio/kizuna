@@ -186,6 +186,14 @@ func TestGoTypesMatchOpenAPISchemas(t *testing.T) {
 			string(adapterv1.JoinRuleKnock),
 			string(adapterv1.JoinRulePublic),
 		},
+		"KnockDecision": {
+			string(adapterv1.KnockDecisionApprove),
+			string(adapterv1.KnockDecisionReject),
+		},
+		"KnockResultStatus": {
+			string(adapterv1.KnockResultRejected),
+			string(adapterv1.KnockResultExpired),
+		},
 		"FederationRole": {
 			string(adapterv1.FederationRoleNone),
 			string(adapterv1.FederationRoleOwner),
@@ -306,6 +314,9 @@ func TestGoTypesMatchOpenAPISchemas(t *testing.T) {
 		"UserDeletedPayload":         reflect.TypeFor[adapterv1.UserDeletedPayload](),
 		"GovernanceMemberPayload":    reflect.TypeFor[adapterv1.GovernanceMemberPayload](),
 		"RoomInviteRevokePayload":    reflect.TypeFor[adapterv1.RoomInviteRevokePayload](),
+		"KnockRequest":               reflect.TypeFor[adapterv1.KnockRequest](),
+		"KnockResultRequest":         reflect.TypeFor[adapterv1.KnockResultRequest](),
+		"RoomKnockDecisionPayload":   reflect.TypeFor[adapterv1.RoomKnockDecisionPayload](),
 		"DMOpenPayload":              reflect.TypeFor[adapterv1.DMOpenPayload](),
 		"EphemeralOutboxPayload":     reflect.TypeFor[adapterv1.EphemeralOutboxPayload](),
 	}

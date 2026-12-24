@@ -957,6 +957,48 @@ type RoomInviteRevokePayload struct {
 	Reason string `json:"reason,omitempty"`
 }
 
+// KnockRequest 是 POST /rooms/{room_id}/knocks 的请求体：边车把一份待审入群申请推送给持有方站点（ADR-0015）。
+type KnockRequest struct {
+	// KnockID 是申请的联邦 ID（<ulid>@<持有方域名>）；必填，由持有方边车生成，站点按其幂等去重并在审批时原样带回。
+	KnockID string `json:"knock_id"`
+	// ApplicantFederationID 是申请人的联邦地址；必填。申请人尚不是成员，站点不得因此创建影子用户。
+	ApplicantFederationID string `json:"applicant_federation_id"`
+	// DisplayName 是申请人昵称；可选，由申请方站点提供，仅供审批界面展示。
+	DisplayName string `json:"display_name,omitempty"`
+	// IsBot 表示申请人是否为机器人；必填。
+	IsBot bool `json:"is_bot"`
+	// Reason 是申请理由；可选，由申请人填写，最多 1024 字节。
+	Reason string `json:"reason,omitempty"`
+	// CreatedAt 是申请提交时间（RFC 3339 UTC）；必填。
+	CreatedAt time.Time `json:"created_at"`
+	// ExpiresAt 是申请过期时间（RFC 3339 UTC）；必填，到期后审批不再生效，站点应自行移除该申请。
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// RoomKnockDecisionPayload 是 kizuna.room.knock.decision 发件箱事件的 payload，由持有方站点的群主或管理员审批时写入。
+type RoomKnockDecisionPayload struct {
+	// KnockID 是被审批的申请 ID；必填，取自 KnockRequest.KnockID。
+	KnockID string `json:"knock_id"`
+	// Decision 是审批结果（approve 或 reject）；必填。
+	Decision KnockDecision `json:"decision"`
+	// Reason 是审批说明；可选，仅拒绝时转告申请方站点，最多 1024 字节。
+	Reason string `json:"reason,omitempty"`
+}
+
+// KnockResultRequest 是 POST /knock-results 的请求体：边车通知申请方站点申请未获批准。
+type KnockResultRequest struct {
+	// KnockID 是申请的联邦 ID；必填，与本地接口 POST /local/v1/rooms/knock 返回的 knock_id 一致，站点按其幂等去重。
+	KnockID string `json:"knock_id"`
+	// FederationRoomID 是申请加入的联邦房间 ID；必填。
+	FederationRoomID string `json:"federation_room_id"`
+	// ApplicantLocalUserID 是申请人的本地用户 ID；必填。
+	ApplicantLocalUserID string `json:"applicant_local_user_id"`
+	// Status 是申请终态（rejected 或 expired）；必填。
+	Status KnockResultStatus `json:"status"`
+	// Reason 是持有方给出的说明；可选。
+	Reason string `json:"reason,omitempty"`
+}
+
 // DMOpenPayload 是 kizuna.dm.open 发件箱事件的 payload。
 type DMOpenPayload struct {
 	// TargetFederationID 是对端用户的联邦地址；必填，由发起方提供。

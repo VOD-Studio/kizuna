@@ -46,13 +46,15 @@ const (
 	EventMessageEdit   = "kizuna.message.edit"
 	EventMessageRedact = "kizuna.message.redact"
 	// EventRoomFederated 仅在站点发件箱内通知本机边车开启联邦，不经 S2S 协议外发。
-	EventRoomFederated     = "kizuna.room.federated"
-	EventRoomUnfederated   = "kizuna.room.unfederate"
-	EventRoomInvite        = "kizuna.room.invite"
-	EventRoomInviteRevoke  = "kizuna.room.invite.revoke"
-	EventRoomUpdate        = "kizuna.room.update"
-	EventRoomAccess        = "kizuna.room.access"
-	EventRoomPins          = "kizuna.room.pins"
+	EventRoomFederated    = "kizuna.room.federated"
+	EventRoomUnfederated  = "kizuna.room.unfederate"
+	EventRoomInvite       = "kizuna.room.invite"
+	EventRoomInviteRevoke = "kizuna.room.invite.revoke"
+	EventRoomUpdate       = "kizuna.room.update"
+	EventRoomAccess       = "kizuna.room.access"
+	EventRoomPins         = "kizuna.room.pins"
+	// EventRoomKnockDecision 仅在持有方站点发件箱内通知本机边车入群申请的审批结果，不经 S2S 协议外发。
+	EventRoomKnockDecision = "kizuna.room.knock.decision"
 	EventMemberJoin        = "kizuna.member.join"
 	EventMemberLeave       = "kizuna.member.leave"
 	EventMemberKick        = "kizuna.member.kick"
@@ -91,6 +93,22 @@ const (
 	JoinRuleInvite JoinRule = "invite"
 	JoinRuleKnock  JoinRule = "knock"
 	JoinRulePublic JoinRule = "public"
+)
+
+// KnockDecision 表示持有方站点对入群申请的审批结果。
+type KnockDecision string
+
+const (
+	KnockDecisionApprove KnockDecision = "approve"
+	KnockDecisionReject  KnockDecision = "reject"
+)
+
+// KnockResultStatus 表示未获批准的入群申请的终态；获批的申请以普通加入成员的形式体现，不另行通知。
+type KnockResultStatus string
+
+const (
+	KnockResultRejected KnockResultStatus = "rejected"
+	KnockResultExpired  KnockResultStatus = "expired"
 )
 
 // FederationRole 表示站点对某个房间的联邦归属角色。

@@ -342,6 +342,58 @@ type DMOpenResponse struct {
 	Allowed bool `json:"allowed"`
 }
 
+// 入群申请的状态（ADR-0015）。
+const (
+	KnockPending  = "pending"
+	KnockApproved = "approved"
+	KnockRejected = "rejected"
+	KnockExpired  = "expired"
+)
+
+// 入群申请的字段长度上限（UTF-8 字节数）。
+const (
+	MaxKnockNameBytes   = 256
+	MaxKnockReasonBytes = 1024
+)
+
+// KnockRequest 是入群申请端点（POST /_kizuna/v1/rooms/{room}/knock）的请求体。
+type KnockRequest struct {
+	// User 是申请人的联邦地址；必填，须属于请求方域名。
+	User string `json:"user"`
+	// DisplayName 是申请人昵称；可选，最多 256 字节，仅供审批时展示。
+	DisplayName string `json:"display_name,omitempty"`
+	// IsBot 表示申请人是否为机器人；可选，由申请方边车按站点资料填写。
+	IsBot bool `json:"is_bot,omitempty"`
+	// Reason 是申请理由；可选，最多 1024 字节。
+	Reason string `json:"reason,omitempty"`
+}
+
+// KnockResponse 是入群申请端点的响应。
+type KnockResponse struct {
+	// KnockID 是申请的联邦 ID（<ulid>@<持有方域名>）；必填，由持有方生成。
+	KnockID string `json:"knock_id"`
+	// Status 恒为 pending；必填。
+	Status string `json:"status"`
+	// CreatedAt 是申请提交时间；必填，重复申请返回首次提交的时间。
+	CreatedAt time.Time `json:"created_at"`
+	// ExpiresAt 是申请过期时间；必填，由持有方按配置计算。
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// KnockResult 是申请结果通知端点（POST /_kizuna/v1/knocks/result）的请求体，由持有方发给申请方。
+type KnockResult struct {
+	// KnockID 是申请的联邦 ID；必填。
+	KnockID string `json:"knock_id"`
+	// Room 是申请加入的联邦房间 ID；必填。
+	Room string `json:"room"`
+	// User 是申请人的联邦地址；必填，须属于接收方域名。
+	User string `json:"user"`
+	// Status 是申请终态（rejected 或 expired）；必填。
+	Status string `json:"status"`
+	// Reason 是持有方给出的说明；可选，最多 1024 字节。
+	Reason string `json:"reason,omitempty"`
+}
+
 // Class 是事件类型的处理类别。
 type Class int
 

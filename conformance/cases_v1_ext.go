@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -41,6 +42,20 @@ func v1ExtCases() []Case {
 			Description:  "代写本站用户直接加入对端公开房间（操作者即目标用户），解析为本地成员且不回流发件箱",
 			Capabilities: []string{adapterv1.CapabilityCoreText, adapterv1.CapabilityCoreRoomAccess},
 			Run:          caseRoomStateLocalUserPublicJoin,
+		},
+		{
+			ID:           "knocks.push_idempotent_without_side_effects",
+			Group:        "knocks",
+			Description:  "POST /rooms/{room_id}/knocks 幂等受理待审入群申请，不创建影子用户或成员且不回流发件箱",
+			Capabilities: []string{adapterv1.CapabilityCoreText, adapterv1.CapabilityCoreRoomAccess},
+			Run:          caseKnocksPush,
+		},
+		{
+			ID:           "knocks.result_notification",
+			Group:        "knocks",
+			Description:  "POST /knock-results 幂等受理入群申请被拒绝或过期的通知且不回流发件箱",
+			Capabilities: []string{adapterv1.CapabilityCoreText, adapterv1.CapabilityCoreRoomAccess},
+			Run:          caseKnocksResult,
 		},
 		{
 			ID:           "bots.shadow_user_is_bot_roundtrip",
@@ -535,6 +550,82 @@ func caseThreadsWriteAndList(ctx context.Context, env *Env) error {
 		return fmt.Errorf("ListRoomMessages lost thread_root_federation_id: %+v, err=%w", list.Items, err)
 	}
 	return assertNoOutboxEvents(ctx, env, outboxBefore, "thread reply")
+}
+
+func caseKnocksPush(ctx context.Context, env *Env) error {
+	if env.Config.RoomID == "" {
+		return Skip("未配置本地房间（--room-id）")
+	}
+	outboxBefore, err := drainOutboxTail(ctx, env.Client)
+	if err != nil {
+		return err
+	}
+	shadowsBefore, err := countShadowUsers(ctx, env)
+	if err != nil {
+		return err
+	}
+	applicant := "applicant-" + env.RunID + "@site-b.example"
+	now := time.Now().UTC().Truncate(time.Second)
+	req := adapterv1.KnockRequest{
+		KnockID:               fmt.Sprintf("01J9Z8KNK%s00@site-a.example", strings.ToUpper(env.RunID)),
+		ApplicantFederationID: applicant,
+		DisplayName:           "Remote Applicant",
+		Reason:                "conformance",
+		CreatedAt:             now,
+		ExpiresAt:             now.Add(time.Hour),
+	}
+	for range 2 {
+		resp, err := env.Client.PushRoomKnock(ctx, env.Config.RoomID, req)
+		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
+			return Skip("站点未实现 POST /rooms/{room_id}/knocks，不得允许群主把房间设为 knock")
+		}
+		if err != nil {
+			return err
+		}
+	}
+	shadowsAfter, err := countShadowUsers(ctx, env)
+	if err != nil {
+		return err
+	}
+	if shadowsAfter != shadowsBefore {
+		return fmt.Errorf("a pending knock created %d shadow user(s)", shadowsAfter-shadowsBefore)
+	}
+	members, _, err := env.Client.ListRoomMembers(ctx, env.Config.RoomID)
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(members.Items, func(m adapterv1.RoomMember) bool { return m.FederationID == applicant }) {
+		return fmt.Errorf("a pending knock added %s to the room", applicant)
+	}
+	return assertNoOutboxEvents(ctx, env, outboxBefore, "knock push")
+}
+
+func caseKnocksResult(ctx context.Context, env *Env) error {
+	if env.Config.LocalUserID == "" {
+		return Skip("未配置本地用户（--local-user-id）")
+	}
+	outboxBefore, err := drainOutboxTail(ctx, env.Client)
+	if err != nil {
+		return err
+	}
+	for i, status := range []adapterv1.KnockResultStatus{adapterv1.KnockResultRejected, adapterv1.KnockResultExpired} {
+		req := adapterv1.KnockResultRequest{
+			KnockID:              fmt.Sprintf("01J9Z8KNR%d%s0@site-b.example", i, strings.ToUpper(env.RunID)),
+			FederationRoomID:     fmt.Sprintf("01J9Z8KNM%s00@site-b.example", strings.ToUpper(env.RunID)),
+			ApplicantLocalUserID: env.Config.LocalUserID,
+			Status:               status,
+		}
+		for range 2 {
+			resp, err := env.Client.PushKnockResult(ctx, req)
+			if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
+				return Skip("站点未实现 POST /knock-results，用户无法得知申请被拒绝或过期")
+			}
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return assertNoOutboxEvents(ctx, env, outboxBefore, "knock result notification")
 }
 
 func caseLimitsRejectMessage(ctx context.Context, env *Env) error {

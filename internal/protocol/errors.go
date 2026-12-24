@@ -27,6 +27,7 @@ const (
 	CodeRoomNotFound        = "ROOM_NOT_FOUND"
 	CodeUserNotFound        = "USER_NOT_FOUND"
 	CodeMediaNotFound       = "MEDIA_NOT_FOUND"
+	CodeKnockNotFound       = "KNOCK_NOT_FOUND"
 	CodeRoomArchived        = "ROOM_ARCHIVED"
 	CodePayloadTooLarge     = "PAYLOAD_TOO_LARGE"
 	CodeContentTooLarge     = "CONTENT_TOO_LARGE"
