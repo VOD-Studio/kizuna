@@ -47,6 +47,8 @@ type Site interface {
 	EnableFederation(ctx context.Context, localRoomID string, req adapterv1.EnableFederationRequest) (adapterv1.Room, error)
 	DisableFederation(ctx context.Context, localRoomID, actorLocalUserID string) (adapterv1.Room, error)
 	OpenDirectMessage(ctx context.Context, req adapterv1.OpenDirectMessageRequest) (adapterv1.Room, error)
+	PushKnock(ctx context.Context, localRoomID string, req adapterv1.KnockRequest) error
+	PushKnockResult(ctx context.Context, req adapterv1.KnockResultRequest) error
 }
 
 // Remote 是引擎依赖的服务器间客户端（由 s2s.Client 实现）；返回的错误应为 *protocol.Error。
@@ -58,6 +60,8 @@ type Remote interface {
 	Profile(ctx context.Context, user string) (protocol.Profile, error)
 	SendEphemeral(ctx context.Context, peer string, ev protocol.EphemeralEvent) error
 	DMOpen(ctx context.Context, peer string, req protocol.DMOpenRequest) (protocol.DMOpenResponse, error)
+	Knock(ctx context.Context, owner, room string, req protocol.KnockRequest) (protocol.KnockResponse, error)
+	KnockResult(ctx context.Context, peer string, req protocol.KnockResult) error
 }
 
 // Options 配置联邦引擎。
@@ -93,6 +97,8 @@ type Options struct {
 	// UserSubmitRate 与 UserSubmitBurst 是持有方单用户提交令牌桶参数（0 表示不限流，ADR-0011）。
 	UserSubmitRate  float64
 	UserSubmitBurst int
+	// KnockTTL 是持有方保留待审入群申请的时长，默认 7 天（ADR-0015）。
+	KnockTTL time.Duration
 }
 
 // Engine 是联邦引擎。
@@ -117,6 +123,9 @@ type Engine struct {
 	limits            config.Limits
 	userSubmitLimiter *s2s.TokenBucketLimiter
 
+	knockTTL time.Duration
+
+	knockWake    chan struct{}
 	applyWake    chan struct{}
 	refreshWake  chan struct{}
 	deliverWake  map[string]chan struct{}
@@ -155,6 +164,10 @@ func New(o Options) *Engine {
 	if draftMaxBytes <= 0 {
 		draftMaxBytes = 16 << 10
 	}
+	knockTTL := o.KnockTTL
+	if knockTTL <= 0 {
+		knockTTL = 7 * 24 * time.Hour
+	}
 	nowFn := func() time.Time { return o.Now().UTC() }
 	e := &Engine{
 		domain: o.Domain, peers: slices.Clone(o.Peers), peerSet: o.PeerSet, media: o.Media, metrics: o.Metrics,
@@ -164,6 +177,8 @@ func New(o Options) *Engine {
 		drafts:            newDraftManager(draftFPS, draftMaxBytes),
 		limits:            o.Limits,
 		userSubmitLimiter: s2s.NewTokenBucketLimiter(o.UserSubmitRate, o.UserSubmitBurst, nowFn),
+		knockTTL:          knockTTL,
+		knockWake:         make(chan struct{}, 1),
 		applyWake:         make(chan struct{}, 1), refreshWake: make(chan struct{}, 1),
 		deliverWake: map[string]chan struct{}{}, submitWake: map[string]chan struct{}{},
 		backfillWake: map[string]chan struct{}{}, peerCancel: map[string]context.CancelFunc{},
@@ -203,6 +218,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	start("outbox", e.runOutbox)
 	start("apply", func(ctx context.Context) { e.loop(ctx, e.applyWake, e.applyStep) })
 	start("profiles", func(ctx context.Context) { e.loop(ctx, e.refreshWake, e.refreshProfilesStep) })
+	start("knocks", func(ctx context.Context) { e.loop(ctx, e.knockWake, e.knockStep) })
 	start("capabilities", e.runCapabilityRefresh)
 	start("maintenance", e.runMaintenance)
 	for _, p := range initialPeers {
@@ -461,6 +477,7 @@ func (e *Engine) runMaintenance(ctx context.Context) {
 			return
 		case <-t.C:
 			e.closeExpiredPollsStep(ctx)
+			e.purgeKnocks(ctx)
 		}
 	}
 }

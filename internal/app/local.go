@@ -22,6 +22,7 @@ const (
 	PathUnfederate      = "/local/v1/rooms/{local_room_id}/unfederate"
 	PathRooms           = "/local/v1/rooms"
 	PathRoomJoin        = "/local/v1/rooms/join"
+	PathRoomKnock       = "/local/v1/rooms/knock"
 	PathDMOpen          = "/local/v1/direct-messages"
 	PathEphemeral       = "/local/v1/ephemeral"
 	PathMedia           = "/local/v1/media/{media_id}"
@@ -89,6 +90,7 @@ func (a *App) localRoutes() http.Handler {
 	mux.HandleFunc("POST "+PathUnfederate, a.auth(a.handleUnfederate))
 	mux.HandleFunc("GET "+PathRooms, a.auth(a.handleListRooms))
 	mux.HandleFunc("POST "+PathRoomJoin, a.auth(a.handleJoinRoom))
+	mux.HandleFunc("POST "+PathRoomKnock, a.auth(a.handleKnockRoom))
 	mux.HandleFunc("POST "+PathDMOpen, a.auth(a.handleOpenDM))
 	mux.HandleFunc("POST "+PathEphemeral, a.auth(a.handleLocalEphemeral))
 	mux.HandleFunc("GET "+PathPeers, a.auth(a.handleListPeers))

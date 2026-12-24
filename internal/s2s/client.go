@@ -145,6 +145,18 @@ func (c *Client) DMOpen(ctx context.Context, peer string, req protocol.DMOpenReq
 	return resp, err
 }
 
+// Knock 向持有方提交入群申请。
+func (c *Client) Knock(ctx context.Context, owner, room string, req protocol.KnockRequest) (protocol.KnockResponse, error) {
+	var resp protocol.KnockResponse
+	err := c.do(ctx, owner, http.MethodPost, "/rooms/"+url.PathEscape(room)+"/knock", nil, req, &resp)
+	return resp, err
+}
+
+// KnockResult 通知申请方服务器入群申请被拒绝或过期。
+func (c *Client) KnockResult(ctx context.Context, peer string, req protocol.KnockResult) error {
+	return c.do(ctx, peer, http.MethodPost, "/knocks/result", nil, req, nil)
+}
+
 // resignDelay 是收到 SIGNATURE_EXPIRED 后重签前的等待：created 精确到秒，须跨过对端启动的那一秒。
 const resignDelay = time.Second
 

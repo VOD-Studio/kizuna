@@ -266,6 +266,40 @@ type DynamicPeer struct {
 	CreatedAt         time.Time
 }
 
+// KnockDirection 区分入群申请中本站的角色。
+type KnockDirection string
+
+const (
+	// KnockIn 表示本站是持有方，申请来自对端用户。
+	KnockIn KnockDirection = "in"
+	// KnockOut 表示本站是申请方，申请由本站用户提交。
+	KnockOut KnockDirection = "out"
+)
+
+// Knock 是一份入群申请（ADR-0015）。
+type Knock struct {
+	Direction KnockDirection
+	ID        string
+	RoomID    string
+	// Peer 是申请的另一方服务器：KnockIn 时为申请方，KnockOut 时为持有方。
+	Peer        string
+	UserID      string
+	DisplayName string
+	IsBot       bool
+	Reason      string
+	// Status 取 protocol.Knock* 常量。
+	Status string
+	// ResultReason 是拒绝说明。
+	ResultReason string
+	CreatedAt    time.Time
+	ExpiresAt    time.Time
+	UpdatedAt    time.Time
+	// Notify 表示当前状态尚未通知到应知方；成功或永久失败后清除。
+	Notify        bool
+	Attempts      int
+	NextAttemptAt time.Time
+}
+
 // Store 是边车存储的入口。Update 与 View 不可嵌套调用。
 type Store interface {
 	// Update 在一个写事务中执行 fn；fn 返回错误时回滚。
@@ -291,6 +325,7 @@ type Tx interface {
 	SecurityRepo
 	PollRepo
 	GovernanceRepo
+	KnockRepo
 }
 
 // KVRepo 保存零散的单值状态（如发件箱游标）与发件箱去重表。
@@ -414,4 +449,18 @@ type GovernanceRepo interface {
 	UpsertDynamicPeer(ctx context.Context, p DynamicPeer) error
 	DeleteDynamicPeer(ctx context.Context, domain string) error
 	ListDynamicPeers(ctx context.Context) ([]DynamicPeer, error)
+}
+
+// KnockRepo 管理入群申请。
+type KnockRepo interface {
+	// UpsertKnock 按 (方向, 申请 ID) 写入或更新申请；同一用户在同一房间已有另一份待审申请时返回 ErrConflict。
+	UpsertKnock(ctx context.Context, k Knock) error
+	GetKnock(ctx context.Context, dir KnockDirection, id string) (Knock, error)
+	GetPendingKnock(ctx context.Context, dir KnockDirection, roomID, userID string) (Knock, error)
+	// ListExpiredKnocks 返回 before 之前到期的待审申请。
+	ListExpiredKnocks(ctx context.Context, dir KnockDirection, before time.Time, limit int) ([]Knock, error)
+	// ListKnocksToNotify 返回有通知待发送且退避已到期的申请。
+	ListKnocksToNotify(ctx context.Context, now time.Time, limit int) ([]Knock, error)
+	// DeleteSettledKnocks 删除 before 之前已有终态且无待发送通知的申请，返回删除数量。
+	DeleteSettledKnocks(ctx context.Context, before time.Time) (int, error)
 }

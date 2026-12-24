@@ -300,6 +300,16 @@ func (c *Client) OpenDirectMessage(ctx context.Context, req adapterv1.OpenDirect
 	return out, c.do(ctx, http.MethodPost, "/direct-messages", req, &out, http.StatusOK, http.StatusCreated)
 }
 
+// PushKnock 把待审入群申请推送给持有方站点。
+func (c *Client) PushKnock(ctx context.Context, localRoomID string, req adapterv1.KnockRequest) error {
+	return c.do(ctx, http.MethodPost, roomPath(localRoomID, "/knocks"), req, nil, http.StatusNoContent)
+}
+
+// PushKnockResult 通知申请方站点入群申请被拒绝或过期。
+func (c *Client) PushKnockResult(ctx context.Context, req adapterv1.KnockResultRequest) error {
+	return c.do(ctx, http.MethodPost, "/knock-results", req, nil, http.StatusNoContent)
+}
+
 // OpenMedia 按本地媒体 ID 从站点流式拉取原始媒体（支持 GET / HEAD 与可选 Range 请求头）。
 // 状态码为 200、206 或 416 时 err 为 nil，调用方必须关闭返回的 body（非 nil 时）。
 func (c *Client) OpenMedia(ctx context.Context, localMediaID, method, rangeHeader string) (int, http.Header, io.ReadCloser, error) {

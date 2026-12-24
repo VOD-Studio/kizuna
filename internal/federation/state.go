@@ -255,6 +255,9 @@ func (e *Engine) applyStateEffects(ctx context.Context, tx store.Tx, room *store
 		if err := upsertActiveMember(ctx, tx, room.ID, c.Target, role, c.TargetIsBot, ev.Seq); err != nil {
 			return err
 		}
+		if err := approvePendingKnocks(ctx, tx, room.ID, c.Target, now); err != nil {
+			return err
+		}
 		if room.Role == store.RoleOwner {
 			return e.openWindow(ctx, tx, room.ID, fedid.Domain(c.Target), ev.Seq)
 		}
@@ -270,6 +273,9 @@ func (e *Engine) applyStateEffects(ctx context.Context, tx store.Tx, room *store
 			return err
 		}
 		if err := upsertActiveMember(ctx, tx, room.ID, c.Target, c.Role, c.IsBot, ev.Seq); err != nil {
+			return err
+		}
+		if err := approvePendingKnocks(ctx, tx, room.ID, c.Target, now); err != nil {
 			return err
 		}
 		if room.Role == store.RoleOwner {

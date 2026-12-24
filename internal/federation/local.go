@@ -141,6 +141,8 @@ func (e *Engine) handleLocal(ctx context.Context, ev adapterv1.OutboxEvent) erro
 		return e.localMembership(ctx, ev)
 	case adapterv1.EventRoomUpdate, adapterv1.EventRoomAccess, adapterv1.EventRoomPins:
 		return e.localRoomSnapshot(ctx, ev)
+	case adapterv1.EventRoomKnockDecision:
+		return e.localKnockDecision(ctx, ev)
 	case adapterv1.EventMemberKick, adapterv1.EventMemberMute, adapterv1.EventMemberRole, adapterv1.EventRoomInviteRevoke:
 		return e.localGovernance(ctx, ev)
 	case adapterv1.EventDMOpen:

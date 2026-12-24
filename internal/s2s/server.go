@@ -28,6 +28,8 @@ type Handler interface {
 	ServeMedia(w http.ResponseWriter, r *http.Request, origin, mediaID string)
 	Ephemeral(ctx context.Context, origin string, ev protocol.EphemeralEvent) *protocol.Error
 	DMOpen(ctx context.Context, origin string, req protocol.DMOpenRequest) (protocol.DMOpenResponse, *protocol.Error)
+	Knock(ctx context.Context, origin, room string, req protocol.KnockRequest) (protocol.KnockResponse, *protocol.Error)
+	KnockResult(ctx context.Context, origin string, req protocol.KnockResult) *protocol.Error
 }
 
 // Server 挂载服务器间协议的全部端点。
@@ -61,6 +63,8 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET "+protocol.PathPrefix+"/media/{media_id}", s.signed(GroupMedia, 0, s.handleMedia))
 	mux.HandleFunc("POST "+protocol.PathPrefix+"/ephemeral", s.signed(GroupEphemeral, 64<<10, s.handleEphemeral))
 	mux.HandleFunc("POST "+protocol.PathPrefix+"/dm/open", s.signed(GroupSubmit, 64<<10, s.handleDMOpen))
+	mux.HandleFunc("POST "+protocol.PathPrefix+"/rooms/{room}/knock", s.signed(GroupSubmit, 64<<10, s.handleKnock))
+	mux.HandleFunc("POST "+protocol.PathPrefix+"/knocks/result", s.signed(GroupSubmit, 64<<10, s.handleKnockResult))
 	mux.HandleFunc(protocol.PathPrefix+"/", func(w http.ResponseWriter, _ *http.Request) {
 		protocol.WriteError(w, protocol.Errorf(http.StatusNotFound, protocol.CodeInvalidRequest, false, "endpoint not supported by this server version"))
 	})
@@ -216,4 +220,31 @@ func (s *Server) handleDMOpen(w http.ResponseWriter, r *http.Request, origin str
 		return
 	}
 	protocol.WriteJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleKnock(w http.ResponseWriter, r *http.Request, origin string, body []byte) {
+	var req protocol.KnockRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		protocol.WriteError(w, protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "invalid knock request: %v", err))
+		return
+	}
+	resp, perr := s.handler.Knock(r.Context(), origin, r.PathValue("room"), req)
+	if perr != nil {
+		protocol.WriteError(w, perr)
+		return
+	}
+	protocol.WriteJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleKnockResult(w http.ResponseWriter, r *http.Request, origin string, body []byte) {
+	var req protocol.KnockResult
+	if err := json.Unmarshal(body, &req); err != nil {
+		protocol.WriteError(w, protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "invalid knock result: %v", err))
+		return
+	}
+	if perr := s.handler.KnockResult(r.Context(), origin, req); perr != nil {
+		protocol.WriteError(w, perr)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

@@ -55,6 +55,8 @@
 | 能力 | 方法与路径 | 说明 |
 |---|---|---|
 | `core.room.profile` / `core.room.access` | `PUT /rooms/{room_id}/state` | 代写房间全量快照（群资料、准入策略），按 `seq` 单调防回滚且不回流发件箱 |
+| `core.room.access` | `POST /rooms/{room_id}/knocks` | 接收待审入群申请（`join_rule: knock`），按 `knock_id` 幂等返回 `204`，不建影子用户或成员；群主或管理员审批时写 `kizuna.room.knock.decision` 发件箱事件。允许设置 `knock` 的站点必须实现 |
+| `core.room.access` | `POST /knock-results` | 本站用户的申请被拒绝（`rejected`）或过期（`expired`）时接收通知，按 `knock_id` 幂等返回 `204`；获批则照常代写镜像房间与成员 |
 | `core.bot` | `PUT /shadow-users` / `GET /users/{local_user_id}` | 持久化并往返机器人标识 `is_bot`；群房间默认 `bot_admission: false` 时拒绝机器人加入 |
 | `core.mention` | `POST /rooms/{room_id}/messages` / `PATCH .../messages/{id}` | 接收经边车解析后的 `resolved_mentions`（含本地/影子用户 ID 与编辑新增被提及者）；`@全体` 由持有方按管理员角色校验 |
 | `core.draft` | `POST /rooms/{room_id}/ephemeral` | 接收 `kind: "draft"` 流式草稿帧（按 `txn_id` + `rev` 收敛、支持 `cancelled` 与 TTL 过期）；最终消息经 `WriteMessageRequest.txn_id` 取代草稿 |
@@ -78,6 +80,7 @@
 - `POST /local/v1/rooms/{local_room_id}/federate` — 为本地房间生成联邦房间 ID 并开启联邦（请求体 `{"actor_local_user_id": "..."}`）
 - `POST /local/v1/rooms/{local_room_id}/unfederate` — 退出联邦并归档
 - `POST /local/v1/rooms/join` — 本站用户直接加入对端 `join_rule: public` 的群房间（请求体 `{"actor_local_user_id", "federation_room_id", "owner_domain"?}`，返回 `federation_room_id`、`owner_domain`、`local_room_id`?、`join_seq`；边车自动建镜像房间并写回成员，站点不得另写发件箱；非公开房间返回 `403 PERMISSION_DENIED`）
+- `POST /local/v1/rooms/knock` — 本站用户向对端 `join_rule: knock` 的群房间提交入群申请（请求体同上，另含可选 `reason`，返回 `knock_id`、`federation_room_id`、`owner_domain`、`status`、`created_at`、`expires_at`；重复提交返回同一申请）
 - `POST /local/v1/direct-messages` — 发起跨站私聊（边车自动校验共同联邦房间与接收方 `allow_federated_dm`）
 - `POST /local/v1/ephemeral` — 低延迟发送正在输入 / 在线状态（瞬态通道，不重试不补发，遵守 `share_presence`）
 - `POST /local/v1/profiles/refresh` — 手动立即重拉指定（`{"federation_id": "..."}`）或全部未匿名影子用户资料与头像链接
@@ -87,7 +90,7 @@
 
 站点在本地业务事务中写入 `OutboxEvent`（必填 `cursor`、`event_id`、`event_type`、`actor_local_user_id`、`occurred_at`、`payload`、`fallback_text`）：
 
-- 房间生命周期：`kizuna.room.federated`、`kizuna.room.unfederate`、`kizuna.room.invite`、`kizuna.room.invite.revoke`、`kizuna.room.update`、`kizuna.room.access`、`kizuna.member.join`、`kizuna.member.leave`
+- 房间生命周期：`kizuna.room.federated`、`kizuna.room.unfederate`、`kizuna.room.invite`、`kizuna.room.invite.revoke`、`kizuna.room.update`、`kizuna.room.access`、`kizuna.room.pins`、`kizuna.room.knock.decision`（仅持有方，`{"knock_id", "decision": "approve"|"reject", "reason"?}`）、`kizuna.member.join`、`kizuna.member.leave`
 - 富消息与扩展：`kizuna.message.text`（可选 `reply_to`）、`kizuna.message.media`、`kizuna.message.edit`、`kizuna.message.redact`、`kizuna.ext.reaction.set`、`kizuna.ext.sticker`、`kizuna.ext.pat`、`kizuna.ext.poll.create` / `vote` / `close`、任意自定义 `x.<reverse-domain>.*`
 - 私聊与状态：`kizuna.dm.open`、`kizuna.read.advance`、`kizuna.ephemeral.typing`、`kizuna.ephemeral.presence`、`kizuna.ephemeral.draft`
 - 治理与身份：`kizuna.member.kick`、`kizuna.member.mute`、`kizuna.member.role`、`kizuna.user.profile`、`kizuna.user.deleted`
@@ -122,4 +125,4 @@ kizuna conformance \
   --format json
 ```
 
-可用分组：`auth`、`capabilities`、`shadow-users`、`mirror-rooms`、`write-idempotency`、`outbox`、`queries`、`compliance`、`membership`、`rebuild`、`rich-messages`、`dm`、`read-receipts`、`ephemeral`、`governance`、`room-state`、`bots`、`mentions`、`drafts`、`forward`、`threads`、`limits`、`media-ext`。
+可用分组：`auth`、`capabilities`、`shadow-users`、`mirror-rooms`、`write-idempotency`、`outbox`、`queries`、`compliance`、`membership`、`rebuild`、`rich-messages`、`dm`、`read-receipts`、`ephemeral`、`governance`、`room-state`、`knocks`、`bots`、`mentions`、`drafts`、`forward`、`threads`、`limits`、`media-ext`。

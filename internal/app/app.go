@@ -113,6 +113,7 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts ...Opti
 		Limits:            cfg.Limits,
 		UserSubmitRate:    cfg.RateLimit.UserSubmit.Rate,
 		UserSubmitBurst:   cfg.RateLimit.UserSubmit.Burst,
+		KnockTTL:          cfg.Tuning.KnockTTL,
 	})
 
 	a := &App{cfg: cfg, log: log, now: o.now, db: db, keys: km, peers: peers, media: mediaProxy, metrics: metrics, engine: engine}

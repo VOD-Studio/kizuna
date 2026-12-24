@@ -31,10 +31,11 @@ type JoinResult struct {
 // JoinRoom 让本站用户直接加入对端持有的公开房间（ADR-0015）。
 // owner 为空时取本机已知的持有方，未知房间取房间 ID 的域名。已是成员时直接返回，重复调用幂等。
 func (e *Engine) JoinRoom(ctx context.Context, actorLocalUserID, roomID, owner string) (JoinResult, *protocol.Error) {
-	actor, owner, perr := e.resolveApplicant(ctx, actorLocalUserID, roomID, owner)
+	_, owner, perr := e.resolveApplicant(ctx, actorLocalUserID, roomID, owner)
 	if perr != nil {
 		return JoinResult{}, perr
 	}
+	actor := fedid.User(actorLocalUserID, e.domain)
 	out := JoinResult{FederationRoomID: roomID, OwnerDomain: owner}
 	var known store.Room
 	if err := e.store.View(ctx, func(tx store.Tx) error {
@@ -101,16 +102,16 @@ func (e *Engine) JoinRoom(ctx context.Context, actorLocalUserID, roomID, owner s
 }
 
 // resolveApplicant 校验向对端房间提交加入或入群申请的本站用户，并确定持有方域名。
-func (e *Engine) resolveApplicant(ctx context.Context, actorLocalUserID, roomID, owner string) (string, string, *protocol.Error) {
+func (e *Engine) resolveApplicant(ctx context.Context, actorLocalUserID, roomID, owner string) (adapterv1.LocalUser, string, *protocol.Error) {
 	invalid := func(format string, args ...any) *protocol.Error {
 		return protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, format, args...)
 	}
 	if !fedid.ValidName(actorLocalUserID) {
-		return "", "", invalid("actor %q cannot be used as a federation name", actorLocalUserID)
+		return adapterv1.LocalUser{}, "", invalid("actor %q cannot be used as a federation name", actorLocalUserID)
 	}
 	_, domain, err := fedid.ParseULIDRef(roomID)
 	if err != nil {
-		return "", "", invalid("invalid federation room id %q", roomID)
+		return adapterv1.LocalUser{}, "", invalid("invalid federation room id %q", roomID)
 	}
 	if owner == "" {
 		owner = domain
@@ -122,21 +123,21 @@ func (e *Engine) resolveApplicant(ctx context.Context, actorLocalUserID, roomID,
 		})
 	}
 	if owner == e.domain {
-		return "", "", invalid("room %s is owned by this server, add the member on the site directly", roomID)
+		return adapterv1.LocalUser{}, "", invalid("room %s is owned by this server, add the member on the site directly", roomID)
 	}
 	if !e.isPeerAllowed(owner) || e.isBlocked(ctx, store.BlockKindServer, owner) {
-		return "", "", protocol.Errorf(http.StatusForbidden, protocol.CodePeerNotAllowed, false, "server %s is not an allowed peer", owner)
+		return adapterv1.LocalUser{}, "", protocol.Errorf(http.StatusForbidden, protocol.CodePeerNotAllowed, false, "server %s is not an allowed peer", owner)
 	}
 	u, err := e.site.GetLocalUser(ctx, actorLocalUserID)
 	switch {
 	case site.IsStatus(err, http.StatusNotFound):
-		return "", "", protocol.Errorf(http.StatusNotFound, protocol.CodeUserNotFound, false, "local user %s not found", actorLocalUserID)
+		return adapterv1.LocalUser{}, "", protocol.Errorf(http.StatusNotFound, protocol.CodeUserNotFound, false, "local user %s not found", actorLocalUserID)
 	case err != nil:
-		return "", "", protocol.Errorf(http.StatusServiceUnavailable, protocol.CodeServiceUnavailable, true, "site unavailable")
+		return adapterv1.LocalUser{}, "", protocol.Errorf(http.StatusServiceUnavailable, protocol.CodeServiceUnavailable, true, "site unavailable")
 	case u.IsShadow:
-		return "", "", protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "shadow users cannot act locally")
+		return adapterv1.LocalUser{}, "", protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "shadow users cannot act locally")
 	}
-	return fedid.User(actorLocalUserID, e.domain), owner, nil
+	return u, owner, nil
 }
 
 // applyJoinSnapshot 在镜像方的加入点把房间状态与成员快照写入站点；其他事件不做任何事。

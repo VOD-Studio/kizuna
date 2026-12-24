@@ -32,6 +32,13 @@ type JoinRoomRequest struct {
 	OwnerDomain string `json:"owner_domain,omitempty"`
 }
 
+// KnockRoomRequest 是本站用户向对端房间提交入群申请的请求体。
+type KnockRoomRequest struct {
+	JoinRoomRequest
+	// Reason 是申请理由；可选，最多 1024 字节。
+	Reason string `json:"reason,omitempty"`
+}
+
 // LocalEphemeralRequest 是站点低延迟推送瞬态事件（正在输入/在线状态/流式草稿）的请求体。
 type LocalEphemeralRequest struct {
 	LocalRoomID      string                  `json:"local_room_id,omitempty"`
@@ -153,6 +160,20 @@ func (a *App) handleJoinRoom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, perr := a.engine.JoinRoom(r.Context(), req.ActorLocalUserID, req.FederationRoomID, req.OwnerDomain)
+	if perr != nil {
+		writeProtocolError(w, perr)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (a *App) handleKnockRoom(w http.ResponseWriter, r *http.Request) {
+	var req KnockRoomRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ActorLocalUserID == "" || req.FederationRoomID == "" {
+		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, "actor_local_user_id and federation_room_id are required", false)
+		return
+	}
+	res, perr := a.engine.SubmitKnock(r.Context(), req.ActorLocalUserID, req.FederationRoomID, req.OwnerDomain, req.Reason)
 	if perr != nil {
 		writeProtocolError(w, perr)
 		return
