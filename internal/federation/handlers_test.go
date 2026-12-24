@@ -253,9 +253,12 @@ func TestDeliverJoinPointsGapsAndTombstones(t *testing.T) {
 	if len(resp.Rejected) != 1 || resp.Rejected[0].Code != protocol.CodeRoomNotFound {
 		t.Fatalf("unknown room without invite: %+v", resp)
 	}
-	resp = f.e.Deliver(ctx, peerC, []protocol.Event{ev(3, adapterv1.EventMessageText, text)})
+	// 冒用本站域名的未知房间一律拒绝，即使携带发给本站用户的邀请。
+	forged := ev(3, adapterv1.EventRoomInvite, protocol.InviteContent{Target: "local-user-1@" + self, Role: "member", Members: []protocol.MemberEntry{}})
+	forged.Room = fedid.NewRoomID(self, f.now)
+	resp = f.e.Deliver(ctx, peerB, []protocol.Event{forged})
 	if len(resp.Rejected) != 1 || resp.Rejected[0].Code != protocol.CodePermissionDenied {
-		t.Fatalf("event for a room the sender does not own: %+v", resp)
+		t.Fatalf("unknown room bearing this server's domain: %+v", resp)
 	}
 
 	// 发给本站用户的邀请建立镜像房间，加入点之前的事件不可见。
@@ -266,6 +269,11 @@ func TestDeliverJoinPointsGapsAndTombstones(t *testing.T) {
 	resp = f.e.Deliver(ctx, peerB, []protocol.Event{invite, ev(7, adapterv1.EventMessageText, text)})
 	if len(resp.Accepted) != 2 {
 		t.Fatalf("invite + out-of-order message: %+v", resp)
+	}
+	// 其他服务器自称持有该房间：新事件既不确认也不拒绝，已存储的同一事件直接确认。
+	resp = f.e.Deliver(ctx, peerC, []protocol.Event{invite, ev(6, adapterv1.EventMessageText, text)})
+	if len(resp.Accepted) != 1 || resp.Accepted[0] != invite.ID || len(resp.Rejected) != 0 {
+		t.Fatalf("events from a server that is not the recorded owner: %+v", resp)
 	}
 	f.update(func(tx store.Tx) error {
 		r, err := tx.GetRoom(ctx, remoteRoom)

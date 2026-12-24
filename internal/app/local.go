@@ -20,6 +20,8 @@ const (
 	PathPush            = "/local/v1/outbox/push"
 	PathFederate        = "/local/v1/rooms/{local_room_id}/federate"
 	PathUnfederate      = "/local/v1/rooms/{local_room_id}/unfederate"
+	PathRoomTransfer    = "/local/v1/rooms/{local_room_id}/transfer"
+	PathTransfers       = "/local/v1/transfers"
 	PathRooms           = "/local/v1/rooms"
 	PathRoomJoin        = "/local/v1/rooms/join"
 	PathRoomKnock       = "/local/v1/rooms/knock"
@@ -93,6 +95,9 @@ func (a *App) localRoutes() http.Handler {
 	mux.HandleFunc("POST "+PathPush, a.auth(a.handlePush))
 	mux.HandleFunc("POST "+PathFederate, a.auth(a.handleFederate))
 	mux.HandleFunc("POST "+PathUnfederate, a.auth(a.handleUnfederate))
+	mux.HandleFunc("POST "+PathRoomTransfer, a.auth(a.handleTransferRoom))
+	mux.HandleFunc("DELETE "+PathRoomTransfer, a.auth(a.handleCancelTransfer))
+	mux.HandleFunc("GET "+PathTransfers, a.auth(a.handleListTransfers))
 	mux.HandleFunc("GET "+PathRooms, a.auth(a.handleListRooms))
 	mux.HandleFunc("POST "+PathRoomJoin, a.auth(a.handleJoinRoom))
 	mux.HandleFunc("POST "+PathRoomKnock, a.auth(a.handleKnockRoom))

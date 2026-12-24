@@ -61,6 +61,7 @@ type Remote interface {
 	SendEphemeral(ctx context.Context, peer string, ev protocol.EphemeralEvent) error
 	DMOpen(ctx context.Context, peer string, req protocol.DMOpenRequest) (protocol.DMOpenResponse, error)
 	Knock(ctx context.Context, owner, room string, req protocol.KnockRequest) (protocol.KnockResponse, error)
+	Transfer(ctx context.Context, peer, room string, req protocol.TransferRequest) (protocol.TransferResponse, error)
 	KnockResult(ctx context.Context, peer string, req protocol.KnockResult) error
 	Directory(ctx context.Context, peer, after string, limit int) (protocol.DirectoryResponse, error)
 	PeeringRequest(ctx context.Context, peer string, req protocol.PeeringRequest) (protocol.PeeringResponse, error)
@@ -131,6 +132,7 @@ type Engine struct {
 	maxPeerRequests int
 
 	knockWake    chan struct{}
+	transferWake chan struct{}
 	applyWake    chan struct{}
 	refreshWake  chan struct{}
 	deliverWake  map[string]chan struct{}
@@ -189,6 +191,7 @@ func New(o Options) *Engine {
 		knockTTL:          knockTTL,
 		maxPeerRequests:   maxPeerRequests,
 		knockWake:         make(chan struct{}, 1),
+		transferWake:      make(chan struct{}, 1),
 		applyWake:         make(chan struct{}, 1), refreshWake: make(chan struct{}, 1),
 		deliverWake: map[string]chan struct{}{}, submitWake: map[string]chan struct{}{},
 		backfillWake: map[string]chan struct{}{}, peerCancel: map[string]context.CancelFunc{},
@@ -229,6 +232,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	start("apply", func(ctx context.Context) { e.loop(ctx, e.applyWake, e.applyStep) })
 	start("profiles", func(ctx context.Context) { e.loop(ctx, e.refreshWake, e.refreshProfilesStep) })
 	start("knocks", func(ctx context.Context) { e.loop(ctx, e.knockWake, e.knockStep) })
+	start("transfers", func(ctx context.Context) { e.loop(ctx, e.transferWake, e.transferStep) })
 	start("capabilities", e.runCapabilityRefresh)
 	start("maintenance", e.runMaintenance)
 	for _, p := range initialPeers {
@@ -488,6 +492,7 @@ func (e *Engine) runMaintenance(ctx context.Context) {
 		case <-t.C:
 			e.closeExpiredPollsStep(ctx)
 			e.purgeKnocks(ctx)
+			e.purgeTransfers(ctx)
 			e.purgePeerRequests(ctx)
 		}
 	}

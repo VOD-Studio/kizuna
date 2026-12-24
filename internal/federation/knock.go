@@ -51,9 +51,14 @@ func (e *Engine) SubmitKnock(ctx context.Context, actorLocalUserID, roomID, owne
 		return KnockTicket{}, perr
 	}
 	req := protocol.KnockRequest{User: fedid.User(actorLocalUserID, e.domain), DisplayName: truncateUTF8(user.DisplayName, protocol.MaxKnockNameBytes), IsBot: user.IsBot, Reason: reason}
-	resp, err := e.remote.Knock(ctx, owner, roomID, req)
-	if err != nil {
-		return KnockTicket{}, s2s.AsError(err)
+	var resp protocol.KnockResponse
+	owner, perr = e.followOwner(ctx, roomID, owner, func(owner string) error {
+		var err error
+		resp, err = e.remote.Knock(ctx, owner, roomID, req)
+		return err
+	})
+	if perr != nil {
+		return KnockTicket{}, perr
 	}
 	if _, domain, err := fedid.ParseULIDRef(resp.KnockID); err != nil || domain != owner || resp.Status != protocol.KnockPending || resp.ExpiresAt.IsZero() {
 		return KnockTicket{}, protocol.Errorf(http.StatusBadGateway, protocol.CodeNetwork, true, "owner %s returned an unusable knock", owner)
@@ -109,7 +114,7 @@ func (e *Engine) Knock(ctx context.Context, origin, roomID string, req protocol.
 		room, err := tx.GetRoom(ctx, roomID)
 		switch {
 		case errors.Is(err, store.ErrNotFound) || (err == nil && room.Role != store.RoleOwner):
-			return protocol.Errorf(http.StatusNotFound, protocol.CodeRoomNotFound, false, "room %s is not owned by this server", roomID)
+			return e.notOwned(ctx, tx, roomID)
 		case err != nil:
 			return err
 		case room.State == store.RoomArchived:
@@ -142,7 +147,7 @@ func (e *Engine) Knock(ctx context.Context, origin, roomID string, req protocol.
 		return tx.UpsertKnock(ctx, k)
 	})
 	if err != nil {
-		return protocol.KnockResponse{}, e.protocolError(err, "knock")
+		return protocol.KnockResponse{}, e.roomError(ctx, err, roomID, "knock")
 	}
 	notify(e.knockWake)
 	return protocol.KnockResponse{KnockID: k.ID, Status: k.Status, CreatedAt: k.CreatedAt, ExpiresAt: k.ExpiresAt}, nil

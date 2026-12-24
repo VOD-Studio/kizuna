@@ -131,6 +131,8 @@ kizuna peers approve --config /etc/kizuna/config.yaml --domain site-b.example
 | 代本站用户加入对端公开房间 | `kizuna room join --room <联邦房间 ID> --actor <本地用户 ID>`（`POST /local/v1/rooms/join`） |
 | 代本站用户提交入群申请 | `kizuna room knock --room <联邦房间 ID> --actor <本地用户 ID> [--reason <理由>]`（`POST /local/v1/rooms/knock`） |
 | 查询对端的房间目录 | `kizuna room directory --domain <对端域名>`（`GET /local/v1/directory`） |
+| 移交房间归属 | `kizuna room transfer --room <本地房间 ID> --actor <本地用户 ID> --target <接任者联邦地址>`（`POST /local/v1/rooms/{local_room_id}/transfer`） |
+| 查看或取消归属移交 | `kizuna room transfers`（`GET /local/v1/transfers`）、`kizuna room transfer-cancel --room <本地房间 ID>`（`DELETE /local/v1/rooms/{local_room_id}/transfer`） |
 | 白名单对端动态管理 | `kizuna peers list\|add\|remove`（`/local/v1/peers`） |
 | 向对端提交对接申请 | `kizuna peers request --domain <对端域名> [--endpoint <origin>] [--message <留言>]`（`POST /local/v1/peers/request`） |
 | 查看与处理收到的对接申请 | `kizuna peers requests`、`kizuna peers approve\|reject --domain <申请方域名>`（`GET /local/v1/peers/requests`、`POST /local/v1/peers/requests/{domain}/approve\|reject`） |
@@ -138,6 +140,20 @@ kizuna peers approve --config /etc/kizuna/config.yaml --domain site-b.example
 | 死信查看、重放与清理 | `kizuna dead-letters list\|replay\|delete`（`/local/v1/dead-letters`） |
 | 立即刷新影子用户资料 | `kizuna profiles refresh [--user <name@domain>]`（`POST /local/v1/profiles/refresh`） |
 | 立即生成快照 / 重建映射 | `kizuna snapshot` / `kizuna mappings rebuild` |
+
+### 移交房间归属
+
+持有方打算下线或更换主导站点时，把房间移交给另一个参与服务器（[ADR-0016](../adr/0016-ownership-transfer-and-continuation.md)）。房间 ID、序号与历史保持不变，移交期间照常收发消息。
+
+1. **确认前提**：两端站点都声明 `core.room.transfer`，全部参与服务器运行支持 `core.transfer_follow` 的边车，且接任服务器与其余参与服务器互在白名单内。私聊房间不能移交。
+2. **发起**：由持有方的群主或管理员指定接任者，接任者须为接任服务器上的活跃成员，切换后成为群主。
+   ```bash
+   kizuna room transfer --room <本地房间 ID> --actor <本地用户 ID> --target <用户@接任域名>
+   ```
+3. **等待切换**：`kizuna room transfers` 的 `state` 依次为 `preparing`（接任方补齐历史并检查互通，进度见 `detail`）与 `committed`（已切换）。`failed` 表示已终止，原因见 `code` 与 `detail`，排除后重新发起；切换前可用 `transfer-cancel` 取消。
+4. **保持旧持有方在线**，直到 `pending_servers` 为空：切换前的事件仍由它投递。
+
+切换不可撤销；需要换回时由新持有方再移交一次。切换时尚未审批的入群申请按过期处理，申请人需向新持有方重新提交。
 
 ### Prometheus 指标
 

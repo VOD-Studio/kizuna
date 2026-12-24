@@ -203,18 +203,23 @@ func joinSnapshot(ctx context.Context, tx store.Tx, room store.Room, joiner prot
 	if err != nil {
 		return protocol.RoomInfo{}, nil, err
 	}
-	access := roomAccessPolicy(room)
-	info := protocol.RoomInfo{Name: room.Name, Kind: room.Kind, Topic: room.Topic, AvatarMediaID: room.AvatarMediaID, Access: &access}
-	if len(room.Pins) > 0 {
-		info.Pins = &adapterv1.RoomPins{MessageIDs: room.Pins}
-	}
 	entries := make([]protocol.MemberEntry, 0, len(members)+1)
 	for _, m := range members {
 		entries = append(entries, protocol.MemberEntry{User: m.UserID, Role: m.Role, IsBot: m.IsBot})
 	}
 	entries = append(entries, joiner)
 	slices.SortFunc(entries, func(a, b protocol.MemberEntry) int { return strings.Compare(a.User, b.User) })
-	return info, entries, nil
+	return roomInfo(room), entries, nil
+}
+
+// roomInfo 生成房间状态快照。
+func roomInfo(room store.Room) protocol.RoomInfo {
+	access := roomAccessPolicy(room)
+	info := protocol.RoomInfo{Name: room.Name, Kind: room.Kind, Topic: room.Topic, AvatarMediaID: room.AvatarMediaID, Access: &access}
+	if len(room.Pins) > 0 {
+		info.Pins = &adapterv1.RoomPins{MessageIDs: room.Pins}
+	}
+	return info
 }
 
 func memberContent(ev protocol.Event) (protocol.MemberContent, error) {
@@ -320,6 +325,8 @@ func (e *Engine) applyStateEffects(ctx context.Context, tx store.Tx, room *store
 		adapterv1.EventRoomInviteRevoke,
 		adapterv1.EventRoomUnfederated:
 		return e.applyGovernanceStateEffect(ctx, tx, room, ev)
+	case adapterv1.EventRoomTransfer:
+		return e.applyTransferStateEffect(ctx, tx, room, ev, now)
 	}
 	return nil
 }
@@ -391,18 +398,19 @@ func (e *Engine) closeWindow(ctx context.Context, tx store.Tx, roomID, server st
 	return tx.UpsertRoomServer(ctx, rs)
 }
 
-// storeRemoteEvent 由镜像方保存持有方定序的事件并推进连续水位；返回是否接受。
-// 未知房间只接受本站用户的加入点事件（邀请，或携带快照的公开加入）；处于 left 的房间同理。
+// storeRemoteEvent 由镜像方保存服务器 owner 发来的已定序事件并推进连续水位；返回是否接受。
+// 未知房间只接受本站用户的加入点事件（邀请，或携带快照的公开加入），发送方即为持有方；处于 left 的房间同理。
+// 已知房间只接受所记录持有方的新事件；其他服务器的新事件返回可重试的 ROOM_MOVED（归属可能刚移交），并标记向所记录的持有方补发。
 func (e *Engine) storeRemoteEvent(ctx context.Context, tx store.Tx, owner string, ev protocol.Event, now time.Time) (*protocol.Error, error) {
 	if ev.Seq < 1 {
 		return protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "room events must carry seq >= 1"), nil
 	}
-	if fedid.Domain(ev.Room) != owner {
-		return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "room %s is not owned by %s", ev.Room, owner), nil
-	}
 	room, err := tx.GetRoom(ctx, ev.Room)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
+		if fedid.Domain(ev.Room) == e.domain {
+			return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "room %s was not created by this server", ev.Room), nil
+		}
 		join, ok := e.localJoinPoint(ev)
 		if !ok {
 			return protocol.Errorf(http.StatusNotFound, protocol.CodeRoomNotFound, false, "unknown room %s", ev.Room), nil
@@ -421,6 +429,8 @@ func (e *Engine) storeRemoteEvent(ctx context.Context, tx store.Tx, owner string
 		}
 	case err != nil:
 		return nil, err
+	case ev.Seq <= room.LastSeq && e.alreadyStored(ctx, tx, ev):
+		return nil, nil // 移交前后两个持有方可能重复投递同一事件。
 	case room.Role == store.RoleOwner:
 		return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "room %s is owned by this server", ev.Room), nil
 	case room.State == store.RoomArchived:
@@ -431,7 +441,17 @@ func (e *Engine) storeRemoteEvent(ctx context.Context, tx store.Tx, owner string
 		}
 		// 再次加入：窗口之间的事件不可见，以本次事件为新的加入点。
 		room.State, room.LastSeq, room.BaseSeq, room.AppliedSeq = store.RoomActive, ev.Seq-1, ev.Seq-1, ev.Seq-1
-		room.BackfillNeeded = false
+		room.BackfillNeeded, room.OwnerDomain = false, owner
+	case room.OwnerDomain != owner:
+		if !room.BackfillNeeded && room.State == store.RoomActive {
+			room.BackfillNeeded, room.BackfillAttempts, room.BackfillNextAt, room.UpdatedAt = true, 0, time.Time{}, now
+			if err := tx.UpdateRoom(ctx, room); err != nil {
+				return nil, err
+			}
+		}
+		pe := protocol.Errorf(http.StatusMisdirectedRequest, protocol.CodeRoomMoved, true, "room %s is owned by %s as far as this server knows", ev.Room, room.OwnerDomain)
+		pe.Owner = room.OwnerDomain
+		return pe, nil
 	}
 
 	if ev.Seq <= room.BaseSeq {
@@ -445,6 +465,12 @@ func (e *Engine) storeRemoteEvent(ctx context.Context, tx store.Tx, owner string
 		return nil, err
 	}
 	return nil, e.advanceMirror(ctx, tx, room, now)
+}
+
+// alreadyStored 判断同一序号上已存储的正是该事件。
+func (e *Engine) alreadyStored(ctx context.Context, tx store.Tx, ev protocol.Event) bool {
+	stored, err := tx.GetEvent(ctx, ev.Room, ev.Seq)
+	return err == nil && stored.ID == ev.ID
 }
 
 // storeTombstone 为无法通过校验的持有方事件占位，保持序号连续；应用时跳过。

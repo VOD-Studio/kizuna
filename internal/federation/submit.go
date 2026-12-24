@@ -73,6 +73,7 @@ func (e *Engine) submitRoom(ctx context.Context, origin, roomID string, events [
 		if out[i].err = e.checkSubmit(ctx, origin, events[i]); out[i].err == nil {
 			// 进入写事务前解析邀请/加入目标的机器人标识，避免事务内发起网络请求。
 			e.enrichInboundMemberBotFlag(ctx, &events[i])
+			out[i].err = e.checkEventGuest(ctx, events[i])
 		}
 		if out[i].err != nil && out[i].err.Retryable {
 			for j := i + 1; j < len(events); j++ {
@@ -116,7 +117,7 @@ func (e *Engine) submitRoom(ctx context.Context, origin, roomID string, events [
 		return err
 	})
 	if err != nil {
-		pe := e.protocolError(err, "submit")
+		pe := e.roomError(ctx, err, roomID, "submit")
 		for i := range out {
 			// 事务整体回滚：此前判定为永久拒绝的结果仍然成立，其余一律重试。
 			if out[i].err == nil || out[i].err.Retryable {
@@ -169,7 +170,13 @@ func (e *Engine) checkSubmit(ctx context.Context, origin string, ev protocol.Eve
 func (e *Engine) sequenceSubmit(ctx context.Context, tx store.Tx, roomID string, ev protocol.Event, now time.Time) (protocol.Event, bool, error) {
 	room, err := tx.GetRoom(ctx, roomID)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && room.Role != store.RoleOwner) {
-		return protocol.Event{}, false, protocol.Errorf(http.StatusNotFound, protocol.CodeRoomNotFound, false, "room %s is not owned by this server", roomID)
+		// 旧持有方对移交前已定序的事件仍返回原结果，提交方据此直接了结。
+		if err == nil && fedid.Domain(ev.Sender) != e.domain {
+			if prev, found, err := existingEvent(ctx, tx, ev); err != nil || found {
+				return prev, false, err
+			}
+		}
+		return protocol.Event{}, false, e.notOwned(ctx, tx, roomID)
 	}
 	if err != nil {
 		return protocol.Event{}, false, err
@@ -323,9 +330,12 @@ func (e *Engine) settleSubmits(ctx context.Context, owner string, items []store.
 			e.notifySiteRejection(ctx, items[i].RoomID, "", evs[i].TxnID, items[i].EventID, o.err.Code, o.err.Message)
 		}
 	}
-	var progressed, stored, backfill bool
+	var (
+		progressed, stored bool
+		backfill           map[string]bool
+	)
 	err := e.store.Update(ctx, func(tx store.Tx) error {
-		progressed, stored, backfill = false, false, false
+		progressed, stored, backfill = false, false, map[string]bool{}
 		waiting := map[string]bool{}
 		for i, item := range items {
 			o := outcomes[i]
@@ -340,6 +350,16 @@ func (e *Engine) settleSubmits(ctx context.Context, owner string, items []store.
 					return err
 				}
 				e.log.Warn("submit failed, will retry", "owner", owner, "event", item.EventID, "code", o.err.Code, "error", o.err.Message)
+				if o.err.Code == protocol.CodeRoomMoved {
+					// 归属已移交而本站尚未收到移交事件：补发到该事件后，队列会改投新持有方。
+					if room, err := tx.GetRoom(ctx, item.RoomID); err == nil && room.Role == store.RoleMirror && room.OwnerDomain == owner {
+						room.BackfillNeeded, room.BackfillNextAt, room.UpdatedAt = true, time.Time{}, now
+						if err := tx.UpdateRoom(ctx, room); err != nil {
+							return err
+						}
+						backfill[room.OwnerDomain] = true
+					}
+				}
 				continue
 			}
 			progressed = true
@@ -352,6 +372,10 @@ func (e *Engine) settleSubmits(ctx context.Context, owner string, items []store.
 				if err != nil {
 					return err
 				}
+				continue
+			}
+			if owner == e.domain {
+				stored = true // 本站已接任并直接定序，事件就在日志中。
 				continue
 			}
 			// 持有方的响应就是定序后的事件：立即按投递路径落库，回声确认无需等待持有方广播。
@@ -369,7 +393,7 @@ func (e *Engine) settleSubmits(ctx context.Context, owner string, items []store.
 			}
 			stored = true
 			if room, err := tx.GetRoom(ctx, item.RoomID); err == nil && room.BackfillNeeded {
-				backfill = true
+				backfill[room.OwnerDomain] = true
 			}
 		}
 		return nil
@@ -381,8 +405,8 @@ func (e *Engine) settleSubmits(ctx context.Context, owner string, items []store.
 	if stored {
 		e.wakeApply()
 	}
-	if backfill {
-		e.wakeBackfill(owner)
+	for server := range backfill {
+		e.wakeBackfill(server)
 	}
 	return progressed
 }

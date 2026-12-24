@@ -30,6 +30,7 @@ type Handler interface {
 	DMOpen(ctx context.Context, origin string, req protocol.DMOpenRequest) (protocol.DMOpenResponse, *protocol.Error)
 	Knock(ctx context.Context, origin, room string, req protocol.KnockRequest) (protocol.KnockResponse, *protocol.Error)
 	KnockResult(ctx context.Context, origin string, req protocol.KnockResult) *protocol.Error
+	Transfer(ctx context.Context, origin, room string, req protocol.TransferRequest) (protocol.TransferResponse, *protocol.Error)
 	Directory(ctx context.Context, after string, limit int) (protocol.DirectoryResponse, *protocol.Error)
 	// PeeringCapacity 在抓取申请方公钥之前检查是否还能受理对接申请。
 	PeeringCapacity(ctx context.Context) *protocol.Error
@@ -70,6 +71,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST "+protocol.PathPrefix+"/ephemeral", s.signed(GroupEphemeral, 64<<10, s.handleEphemeral))
 	mux.HandleFunc("POST "+protocol.PathPrefix+"/dm/open", s.signed(GroupSubmit, 64<<10, s.handleDMOpen))
 	mux.HandleFunc("POST "+protocol.PathPrefix+"/rooms/{room}/knock", s.signed(GroupSubmit, 64<<10, s.handleKnock))
+	mux.HandleFunc("POST "+protocol.PathPrefix+"/rooms/{room}/transfer", s.signed(GroupSubmit, 256<<10, s.handleTransfer))
 	mux.HandleFunc("GET "+protocol.PathPrefix+"/directory", s.signed(GroupProfile, 0, s.handleDirectory))
 	mux.HandleFunc("POST "+protocol.PathPrefix+"/peering/request", s.handlePeeringRequest)
 	mux.HandleFunc("POST "+protocol.PathPrefix+"/knocks/result", s.signed(GroupSubmit, 64<<10, s.handleKnockResult))
@@ -237,6 +239,20 @@ func (s *Server) handleKnock(w http.ResponseWriter, r *http.Request, origin stri
 		return
 	}
 	resp, perr := s.handler.Knock(r.Context(), origin, r.PathValue("room"), req)
+	if perr != nil {
+		protocol.WriteError(w, perr)
+		return
+	}
+	protocol.WriteJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleTransfer(w http.ResponseWriter, r *http.Request, origin string, body []byte) {
+	var req protocol.TransferRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		protocol.WriteError(w, protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "invalid transfer request: %v", err))
+		return
+	}
+	resp, perr := s.handler.Transfer(r.Context(), origin, r.PathValue("room"), req)
 	if perr != nil {
 		protocol.WriteError(w, perr)
 		return

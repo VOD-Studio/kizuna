@@ -598,11 +598,12 @@ const CapabilityBatchSubmit = "core.batch_submit"
 const CapabilityTransferFollow = "core.transfer_follow"
 
 // SidecarCapabilities 是只取决于边车版本、不与站点能力求交集的能力。
-var SidecarCapabilities = []string{CapabilityBatchSubmit}
+var SidecarCapabilities = []string{CapabilityBatchSubmit, CapabilityTransferFollow}
 
 // Implemented 是本版本边车已实现的全部标准能力；对外声明的能力是它与站点能力的交集。
 var Implemented = []string{
 	adapterv1.CapabilityCoreText,
+	adapterv1.CapabilityCoreRoomTransfer,
 	adapterv1.CapabilityCoreMedia,
 	adapterv1.CapabilityCoreMediaFile,
 	adapterv1.CapabilityCoreMediaVoice,

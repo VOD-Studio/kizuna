@@ -937,11 +937,24 @@ func (e *Engine) closeExpiredPollsStep(ctx context.Context) int {
 			if err != nil || room.Role != store.RoleOwner || room.State != store.RoomActive {
 				return err
 			}
+			sender := p.Creator
+			if fedid.Domain(sender) != e.domain {
+				// 投票创建于归属移交之前：以本站的群主或管理员代为截止。
+				members, err := tx.ListMembers(ctx, p.RoomID, true)
+				if err != nil {
+					return err
+				}
+				i := slices.IndexFunc(members, func(m store.Member) bool { return m.Domain == e.domain && isRoomAdmin(m.Role) })
+				if i < 0 {
+					return nil
+				}
+				sender = members[i].UserID
+			}
 			ev := protocol.Event{
 				ID:           fedid.NewEventID(e.domain, now),
 				Type:         adapterv1.EventExtPollClose,
 				Room:         p.RoomID,
-				Sender:       p.Creator,
+				Sender:       sender,
 				OriginTS:     now.UnixMilli(),
 				Content:      mustJSON(adapterv1.PollCloseContent{PollFederationID: p.PollID}),
 				FallbackText: "[投票已截止] " + p.Question,

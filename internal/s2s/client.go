@@ -152,6 +152,13 @@ func (c *Client) Knock(ctx context.Context, owner, room string, req protocol.Kno
 	return resp, err
 }
 
+// Transfer 请求对端准备接任房间归属，或查询准备进度。
+func (c *Client) Transfer(ctx context.Context, peer, room string, req protocol.TransferRequest) (protocol.TransferResponse, error) {
+	var resp protocol.TransferResponse
+	err := c.do(ctx, peer, http.MethodPost, "/rooms/"+url.PathEscape(room)+"/transfer", nil, req, &resp)
+	return resp, err
+}
+
 // KnockResult 通知申请方服务器入群申请被拒绝或过期。
 func (c *Client) KnockResult(ctx context.Context, peer string, req protocol.KnockResult) error {
 	return c.do(ctx, peer, http.MethodPost, "/knocks/result", nil, req, nil)

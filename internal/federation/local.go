@@ -145,6 +145,8 @@ func (e *Engine) handleLocal(ctx context.Context, ev adapterv1.OutboxEvent) erro
 		return e.localKnockDecision(ctx, ev)
 	case adapterv1.EventMemberKick, adapterv1.EventMemberMute, adapterv1.EventMemberRole, adapterv1.EventRoomInviteRevoke:
 		return e.localGovernance(ctx, ev)
+	case adapterv1.EventRoomTransfer:
+		return e.localTransfer(ctx, ev)
 	case adapterv1.EventDMOpen:
 		return e.localDMOpen(ctx, ev)
 	case adapterv1.EventReadAdvance:
@@ -200,6 +202,18 @@ func (e *Engine) localRoom(ctx context.Context, tx store.Tx, ev adapterv1.Outbox
 	return room, nil
 }
 
+// localRoomID 返回发件箱事件所属的联邦房间 ID；未知时为空。
+func (e *Engine) localRoomID(ctx context.Context, ev adapterv1.OutboxEvent) string {
+	id := ev.FederationRoomID
+	if id == "" {
+		_ = e.store.View(ctx, func(tx store.Tx) error {
+			id, _ = tx.GetRoomIDByLocal(ctx, ev.LocalRoomID)
+			return nil
+		})
+	}
+	return id
+}
+
 func (e *Engine) localRoomFederated(ctx context.Context, ev adapterv1.OutboxEvent) error {
 	var p adapterv1.RoomFederatedPayload
 	if err := json.Unmarshal(ev.Payload, &p); err != nil {
@@ -209,7 +223,26 @@ func (e *Engine) localRoomFederated(ctx context.Context, ev adapterv1.OutboxEven
 		// 镜像房间由边车经 PUT /mirror-rooms 建立，站点侧的 mirror 绑定无需处理。
 		return e.markSeen(ctx, ev.EventID)
 	}
-	if _, owner, err := fedid.ParseULIDRef(p.FederationRoomID); err != nil || owner != e.domain || p.OwnerDomain != e.domain {
+	known := false
+	if err := e.store.View(ctx, func(tx store.Tx) error {
+		_, err := tx.GetRoom(ctx, p.FederationRoomID)
+		if known = err == nil; errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		return err
+	}); err != nil {
+		return err
+	}
+	if known {
+		// 归属移交到本站后由边车切换角色产生的回声：房间状态以边车为准。
+		return e.store.Update(ctx, func(tx store.Tx) error {
+			if first, err := tx.MarkOutboxSeen(ctx, ev.EventID, e.now()); err != nil || !first {
+				return err
+			}
+			return tx.SetRoomMapping(ctx, p.FederationRoomID, ev.LocalRoomID)
+		})
+	}
+	if _, creator, err := fedid.ParseULIDRef(p.FederationRoomID); err != nil || creator != e.domain || p.OwnerDomain != e.domain {
 		return permanent(string(adapterv1.ErrorCodeInvalidRequest), "room %s is not owned by %s", p.FederationRoomID, e.domain)
 	}
 	info, err := e.site.GetRoom(ctx, ev.LocalRoomID)
@@ -295,6 +328,9 @@ func (e *Engine) localMembership(ctx context.Context, ev adapterv1.OutboxEvent) 
 		}
 		if _, _, err := fedid.ParseUser(p.TargetFederationID); err != nil {
 			return permanent(string(adapterv1.ErrorCodeInvalidRequest), "invalid invite target %q", p.TargetFederationID)
+		}
+		if perr := e.checkMovedRoomGuest(ctx, e.localRoomID(ctx, ev), p.TargetFederationID); perr != nil {
+			return permanent(perr.Code, "%s", perr.Message)
 		}
 		targetIsBot := e.resolveIsBot(ctx, p.TargetFederationID)
 		out.Content = mustJSON(protocol.InviteContent{Target: p.TargetFederationID, TargetIsBot: targetIsBot, Role: string(adapterv1.MemberRoleMember), Members: []protocol.MemberEntry{}})

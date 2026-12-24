@@ -46,13 +46,20 @@ func (e *Engine) Backfill(ctx context.Context, origin, roomID string, after int6
 	var resp protocol.BackfillResponse
 	err := e.store.View(ctx, func(tx store.Tx) error {
 		room, err := tx.GetRoom(ctx, roomID)
-		if errors.Is(err, store.ErrNotFound) || (err == nil && room.Role != store.RoleOwner) {
-			return protocol.Errorf(http.StatusNotFound, protocol.CodeRoomNotFound, false, "room %s is not owned by this server", roomID)
+		if errors.Is(err, store.ErrNotFound) {
+			return e.notOwned(ctx, tx, roomID)
 		}
 		if err != nil {
 			return err
 		}
 		rs, err := tx.GetRoomServer(ctx, roomID, origin)
+		if room.Role != store.RoleOwner && (err != nil || rs.UntilSeq == 0) {
+			// 旧持有方保留已关闭的窗口，继续为参与服务器补发移交前的事件。
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+			return e.notOwned(ctx, tx, roomID)
+		}
 		if errors.Is(err, store.ErrNotFound) {
 			return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "%s does not participate in %s", origin, roomID)
 		}
@@ -60,6 +67,11 @@ func (e *Engine) Backfill(ctx context.Context, origin, roomID string, after int6
 			return err
 		}
 		lower := max(after, rs.SinceSeq-1)
+		if tr, err := tx.GetTransfer(ctx, roomID, store.TransferOut); err == nil && tr.State == store.TransferPreparing && tr.Peer == origin && rs.UntilSeq == 0 {
+			lower = max(after, 0) // 接任方需要完整日志（ADR-0016）。
+		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
 		upper := room.LastSeq
 		if rs.UntilSeq > 0 {
 			upper = min(upper, rs.UntilSeq)
@@ -84,7 +96,7 @@ func (e *Engine) Backfill(ctx context.Context, origin, roomID string, after int6
 		return nil
 	})
 	if err != nil {
-		return protocol.BackfillResponse{}, e.protocolError(err, "backfill")
+		return protocol.BackfillResponse{}, e.roomError(ctx, err, roomID, "backfill")
 	}
 	return resp, nil
 }

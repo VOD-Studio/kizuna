@@ -72,6 +72,9 @@ func (e *Engine) backfillRoom(ctx context.Context, owner string, room store.Room
 			return err
 		}
 		switch {
+		case r.OwnerDomain != owner:
+			// 本批事件包含归属移交：改向新持有方追平。
+			r.BackfillNeeded, r.BackfillAttempts, r.BackfillNextAt = r.Role == store.RoleMirror, 0, time.Time{}
 		case resp.HasMore:
 			// 继续下一页。
 		case maxSeq > r.LastSeq:
@@ -92,6 +95,9 @@ func (e *Engine) backfillRoom(ctx context.Context, owner string, room store.Room
 	}
 	if after.LastSeq > before {
 		e.wakeApply()
+	}
+	if after.OwnerDomain != owner {
+		e.ownerChanged(after)
 	}
 	return after.LastSeq > before || (resp.HasMore && len(resp.Events) > 0)
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	adapterv1 "github.com/VOD-Studio/kizuna/adapter/v1"
 	"github.com/VOD-Studio/kizuna/internal/fedid"
@@ -61,11 +62,17 @@ func (e *Engine) JoinRoom(ctx context.Context, actorLocalUserID, roomID, owner s
 			ID: fedid.NewEventID(e.domain, now), Type: adapterv1.EventMemberJoin, Room: roomID, Sender: actor, OriginTS: now.UnixMilli(),
 			TxnID: joinTxnPrefix + fedid.NewULID(now), Content: mustJSON(protocol.MemberContent{Target: actor}), FallbackText: actor + " 加入了群聊",
 		}
-		joined, err := e.remote.Submit(ctx, owner, roomID, ev)
-		e.metrics.ObserveSubmit(err == nil)
-		if err != nil {
-			return JoinResult{}, s2s.AsError(err)
+		var joined protocol.Event
+		owner, perr = e.followOwner(ctx, roomID, owner, func(owner string) error {
+			var err error
+			joined, err = e.remote.Submit(ctx, owner, roomID, ev)
+			e.metrics.ObserveSubmit(err == nil)
+			return err
+		})
+		if perr != nil {
+			return JoinResult{}, perr
 		}
+		out.OwnerDomain = owner
 		if joined.ID != ev.ID || joined.Room != roomID || protocol.ValidateEnvelope(joined, true) != nil {
 			return JoinResult{}, protocol.Errorf(http.StatusBadGateway, protocol.CodeNetwork, true, "owner %s returned an unusable join event", owner)
 		}
@@ -101,6 +108,39 @@ func (e *Engine) JoinRoom(ctx context.Context, actorLocalUserID, roomID, owner s
 	return out, nil
 }
 
+// followOwner 向持有方发送请求；房间已移交时改向 ROOM_MOVED 给出的持有方重试，返回最终的持有方。
+// 正在镜像的房间不跟随：本站须先收到移交事件，此时触发补发并返回可重试错误。
+func (e *Engine) followOwner(ctx context.Context, roomID, owner string, call func(owner string) error) (string, *protocol.Error) {
+	for redirects := 0; ; redirects++ {
+		err := call(owner)
+		if err == nil {
+			return owner, nil
+		}
+		pe := s2s.AsError(err)
+		if pe.Code != protocol.CodeRoomMoved {
+			return owner, pe
+		}
+		mirroring := false
+		_ = e.store.View(ctx, func(tx store.Tx) error {
+			r, err := tx.GetRoom(ctx, roomID)
+			mirroring = err == nil && r.State == store.RoomActive
+			return nil
+		})
+		if mirroring {
+			e.updateRoom(ctx, roomID, func(r *store.Room) { r.BackfillNeeded, r.BackfillNextAt = true, time.Time{} })
+			e.wakeBackfill(owner)
+			return owner, pe
+		}
+		if redirects >= maxOwnerRedirects || pe.Owner == owner || pe.Owner == e.domain || !fedid.ValidDomain(pe.Owner) {
+			return owner, pe
+		}
+		if !e.isPeerAllowed(pe.Owner) || e.isBlocked(ctx, store.BlockKindServer, pe.Owner) {
+			return owner, protocol.Errorf(http.StatusForbidden, protocol.CodePeerNotAllowed, false, "room %s moved to %s, which is not an allowed peer", roomID, pe.Owner)
+		}
+		owner = pe.Owner
+	}
+}
+
 // resolveApplicant 校验向对端房间提交加入或入群申请的本站用户，并确定持有方域名。
 func (e *Engine) resolveApplicant(ctx context.Context, actorLocalUserID, roomID, owner string) (adapterv1.LocalUser, string, *protocol.Error) {
 	invalid := func(format string, args ...any) *protocol.Error {
@@ -113,14 +153,15 @@ func (e *Engine) resolveApplicant(ctx context.Context, actorLocalUserID, roomID,
 	if err != nil {
 		return adapterv1.LocalUser{}, "", invalid("invalid federation room id %q", roomID)
 	}
+	_ = e.store.View(ctx, func(tx store.Tx) error {
+		// 正在镜像的房间只认已记录的持有方；其余情况下调用方可以指定。
+		if r, err := tx.GetRoom(ctx, roomID); err == nil && (owner == "" || r.State == store.RoomActive) {
+			owner = r.OwnerDomain
+		}
+		return nil
+	})
 	if owner == "" {
 		owner = domain
-		_ = e.store.View(ctx, func(tx store.Tx) error {
-			if r, err := tx.GetRoom(ctx, roomID); err == nil {
-				owner = r.OwnerDomain
-			}
-			return nil
-		})
 	}
 	if owner == e.domain {
 		return adapterv1.LocalUser{}, "", invalid("room %s is owned by this server, add the member on the site directly", roomID)

@@ -35,6 +35,14 @@ type JoinRoomRequest struct {
 	OwnerDomain string `json:"owner_domain,omitempty"`
 }
 
+// TransferRoomRequest 是把本站持有的房间移交给对端用户的请求体。
+type TransferRoomRequest struct {
+	// ActorLocalUserID 是发起移交的本地群主或管理员 ID；必填。
+	ActorLocalUserID string `json:"actor_local_user_id"`
+	// TargetFederationID 是接任群主的远端用户联邦地址；必填，须为房间的活跃成员。
+	TargetFederationID string `json:"target_federation_id"`
+}
+
 // KnockRoomRequest 是本站用户向对端房间提交入群申请的请求体。
 type KnockRoomRequest struct {
 	JoinRoomRequest
@@ -143,6 +151,37 @@ func (a *App) handleUnfederate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, room)
+}
+
+func (a *App) handleTransferRoom(w http.ResponseWriter, r *http.Request) {
+	var req TransferRoomRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ActorLocalUserID == "" || req.TargetFederationID == "" {
+		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, "actor_local_user_id and target_federation_id are required", false)
+		return
+	}
+	info, perr := a.engine.StartTransfer(r.Context(), r.PathValue("local_room_id"), req.ActorLocalUserID, req.TargetFederationID)
+	if perr != nil {
+		writeProtocolError(w, perr)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, info)
+}
+
+func (a *App) handleCancelTransfer(w http.ResponseWriter, r *http.Request) {
+	if perr := a.engine.CancelTransfer(r.Context(), r.PathValue("local_room_id")); perr != nil {
+		writeProtocolError(w, perr)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *App) handleListTransfers(w http.ResponseWriter, r *http.Request) {
+	items, err := a.engine.ListTransfers(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, adapterv1.ErrorCodeInternalError, err.Error(), true)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
 func (a *App) handleListRooms(w http.ResponseWriter, r *http.Request) {

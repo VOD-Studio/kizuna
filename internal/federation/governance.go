@@ -764,12 +764,10 @@ func (e *Engine) RemoveBlock(ctx context.Context, kind store.BlockKind, target s
 					return err
 				}
 			}
-			if r.Role == store.RoleOwner {
-				if rs, err := tx.GetRoomServer(ctx, r.ID, target); err == nil {
-					rs.Attempts, rs.NextAttemptAt = 0, time.Time{}
-					if err := tx.UpsertRoomServer(ctx, rs); err != nil {
-						return err
-					}
+			if rs, err := tx.GetRoomServer(ctx, r.ID, target); err == nil {
+				rs.Attempts, rs.NextAttemptAt = 0, time.Time{}
+				if err := tx.UpsertRoomServer(ctx, rs); err != nil {
+					return err
 				}
 			}
 		}
@@ -819,6 +817,10 @@ func (e *Engine) ReplayDeadLetter(ctx context.Context, id int64) error {
 			return errors.New("dead letter missing submit payload")
 		}
 		if err := e.store.Update(ctx, func(tx store.Tx) error {
+			// 房间可能在进入死信后移交：投给当前持有方。
+			if room, err := tx.GetRoom(ctx, dl.RoomID); err == nil {
+				dl.Peer = room.OwnerDomain
+			}
 			if err := tx.EnqueueSubmit(ctx, store.SubmitItem{
 				RoomID: dl.RoomID, Owner: dl.Peer, EventID: dl.EventID, Body: dl.Body, CreatedAt: now,
 			}); err != nil && !errors.Is(err, store.ErrConflict) {
@@ -829,6 +831,7 @@ func (e *Engine) ReplayDeadLetter(ctx context.Context, id int64) error {
 			return err
 		}
 		e.wakeSubmit(dl.Peer)
+		notify(e.transferWake)
 		return nil
 
 	case "outbox":

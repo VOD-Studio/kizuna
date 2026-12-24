@@ -168,7 +168,7 @@ func (e *Engine) applyEvent(ctx context.Context, room store.Room, local string, 
 		return permanent("INVALID_EVENT", "%v", err)
 	}
 	// 镜像站点自卫：被屏蔽用户或被屏蔽服务器产生的普通消息、控制与反应事件直接丢弃并记录，不写入本地站点。
-	if ev.Origin() != e.domain && ev.Type != adapterv1.EventRoomUnfederated {
+	if ev.Origin() != e.domain && ev.Type != adapterv1.EventRoomUnfederated && ev.Type != adapterv1.EventRoomTransfer {
 		if kind, blocked := e.blockedKind(ctx, ev.Sender, ev.Origin()); blocked {
 			e.metrics.ObserveBlocked(kind)
 			e.log.Info("dropped event from blocked sender", "kind", kind, "room", room.ID, "seq", ev.Seq, "sender", ev.Sender, "type", ev.Type)
@@ -203,6 +203,8 @@ func (e *Engine) applyEvent(ctx context.Context, room store.Room, local string, 
 		adapterv1.EventRoomInviteRevoke,
 		adapterv1.EventRoomUnfederated:
 		return e.applyGovernanceToSite(ctx, room, local, ev)
+	case adapterv1.EventRoomTransfer:
+		return e.applyTransferToSite(ctx, room, local, ev)
 	case adapterv1.EventMessageEdit,
 		adapterv1.EventMessageRedact,
 		adapterv1.EventExtReactionSet,

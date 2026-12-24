@@ -374,7 +374,7 @@ func (t *txn) ListDueDeliveries(ctx context.Context, server string, now time.Tim
 	rows, err := t.tx.QueryContext(ctx, `SELECT `+roomServerColumns+`,
 			CASE WHEN rs.until_seq > 0 AND rs.until_seq < r.last_seq THEN rs.until_seq ELSE r.last_seq END AS end_seq
 		FROM room_servers rs JOIN rooms r ON r.room_id = rs.room_id
-		WHERE rs.server = ? AND r.role = 'owner' AND rs.next_attempt_at <= ?
+		WHERE rs.server = ? AND (r.role = 'owner' OR rs.until_seq > 0) AND rs.next_attempt_at <= ?
 			AND rs.delivered_seq < (CASE WHEN rs.until_seq > 0 AND rs.until_seq < r.last_seq THEN rs.until_seq ELSE r.last_seq END)
 		ORDER BY rs.room_id`, server, millis(now))
 	if err != nil {

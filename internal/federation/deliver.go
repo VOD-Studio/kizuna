@@ -282,12 +282,12 @@ func (e *Engine) Deliver(ctx context.Context, origin string, events []protocol.E
 	resp := protocol.DeliverResponse{Accepted: []string{}, Rejected: []protocol.Rejection{}}
 	var (
 		mu           sync.Mutex
-		needBackfill bool
+		needBackfill = map[string]bool{}
 	)
 	forEachLimit(order, roomConcurrency, func(room string) {
 		var (
 			part     protocol.DeliverResponse
-			backfill bool
+			backfill string
 		)
 		if room == "" {
 			part = e.receiveUserEvents(ctx, origin, groups[room])
@@ -298,11 +298,13 @@ func (e *Engine) Deliver(ctx context.Context, origin string, events []protocol.E
 		defer mu.Unlock()
 		resp.Accepted = append(resp.Accepted, part.Accepted...)
 		resp.Rejected = append(resp.Rejected, part.Rejected...)
-		needBackfill = needBackfill || backfill
+		if backfill != "" {
+			needBackfill[backfill] = true
+		}
 	})
 	e.wakeApply()
-	if needBackfill {
-		e.wakeBackfill(origin)
+	for owner := range needBackfill {
+		e.wakeBackfill(owner)
 	}
 	return resp
 }
@@ -328,7 +330,7 @@ func (e *Engine) receiveUserEvents(ctx context.Context, origin string, events []
 }
 
 // receiveRoomEvents 在一个写事务内按序保存同一房间的事件；事务失败时整个房间不确认。
-func (e *Engine) receiveRoomEvents(ctx context.Context, origin string, events []protocol.Event) (resp protocol.DeliverResponse, needBackfill bool) {
+func (e *Engine) receiveRoomEvents(ctx context.Context, origin string, events []protocol.Event) (resp protocol.DeliverResponse, backfillFrom string) {
 	// 入站私聊邀请防绕过校验：对端必须与本站目标用户存在共同联邦房间且接收方允许私聊。
 	// 校验会查询站点，必须在写事务之前完成。
 	denied := map[string]*protocol.Error{}
@@ -341,8 +343,9 @@ func (e *Engine) receiveRoomEvents(ctx context.Context, origin string, events []
 		}
 	}
 	now := e.now()
+	var room store.Room
 	err := e.store.Update(ctx, func(tx store.Tx) error {
-		resp, needBackfill = protocol.DeliverResponse{}, false
+		resp, backfillFrom, room = protocol.DeliverResponse{}, "", store.Room{}
 		for _, ev := range events {
 			rejection := denied[ev.ID]
 			if rejection == nil {
@@ -351,25 +354,33 @@ func (e *Engine) receiveRoomEvents(ctx context.Context, origin string, events []
 					return err
 				}
 			}
+			if rejection != nil && rejection.Retryable {
+				break // 归属尚未确认：既不确认也不拒绝，发送方稍后按序重投。
+			}
 			if rejection != nil {
 				resp.Rejected = append(resp.Rejected, protocol.Rejection{ID: ev.ID, Code: rejection.Code, Message: rejection.Message})
 				continue
 			}
 			resp.Accepted = append(resp.Accepted, ev.ID)
 		}
-		if room, err := tx.GetRoom(ctx, events[0].Room); err == nil {
-			needBackfill = room.BackfillNeeded
+		if r, err := tx.GetRoom(ctx, events[0].Room); err == nil {
+			if room = r; r.BackfillNeeded {
+				backfillFrom = r.OwnerDomain
+			}
 		}
 		return nil
 	})
 	if err != nil {
 		e.log.Error("store delivered events failed", "room", events[0].Room, "error", err)
-		return protocol.DeliverResponse{}, false
+		return protocol.DeliverResponse{}, ""
+	}
+	if room.OwnerDomain != "" && room.OwnerDomain != origin {
+		e.ownerChanged(room)
 	}
 	for _, r := range resp.Rejected {
 		e.log.Warn("rejected delivered event", "event", r.ID, "origin", origin, "code", r.Code, "reason", r.Message)
 	}
-	return resp, needBackfill
+	return resp, backfillFrom
 }
 
 func (e *Engine) receiveRoomEvent(ctx context.Context, tx store.Tx, origin string, ev protocol.Event, now time.Time) (*protocol.Error, error) {
