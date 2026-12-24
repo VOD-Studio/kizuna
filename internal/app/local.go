@@ -4,11 +4,14 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 
 	adapterv1 "github.com/VOD-Studio/kizuna/adapter/v1"
 	"github.com/VOD-Studio/kizuna/internal/federation"
+	"github.com/VOD-Studio/kizuna/internal/protocol"
 	"github.com/VOD-Studio/kizuna/internal/site"
 )
 
@@ -18,6 +21,7 @@ const (
 	PathFederate        = "/local/v1/rooms/{local_room_id}/federate"
 	PathUnfederate      = "/local/v1/rooms/{local_room_id}/unfederate"
 	PathRooms           = "/local/v1/rooms"
+	PathRoomJoin        = "/local/v1/rooms/join"
 	PathDMOpen          = "/local/v1/direct-messages"
 	PathEphemeral       = "/local/v1/ephemeral"
 	PathMedia           = "/local/v1/media/{media_id}"
@@ -84,6 +88,7 @@ func (a *App) localRoutes() http.Handler {
 	mux.HandleFunc("POST "+PathFederate, a.auth(a.handleFederate))
 	mux.HandleFunc("POST "+PathUnfederate, a.auth(a.handleUnfederate))
 	mux.HandleFunc("GET "+PathRooms, a.auth(a.handleListRooms))
+	mux.HandleFunc("POST "+PathRoomJoin, a.auth(a.handleJoinRoom))
 	mux.HandleFunc("POST "+PathDMOpen, a.auth(a.handleOpenDM))
 	mux.HandleFunc("POST "+PathEphemeral, a.auth(a.handleLocalEphemeral))
 	mux.HandleFunc("GET "+PathPeers, a.auth(a.handleListPeers))
@@ -216,6 +221,18 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(body)
+}
+
+// writeProtocolError 把引擎返回的协议错误原样透传给站点；没有 HTTP 状态的错误（未得到对端响应）按 502 返回。
+func writeProtocolError(w http.ResponseWriter, pe *protocol.Error) {
+	status := pe.Status
+	if status < 400 {
+		status = http.StatusBadGateway
+	}
+	if pe.RetryAfter > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(pe.RetryAfter.Seconds()))))
+	}
+	writeError(w, status, adapterv1.ErrorCode(pe.Code), pe.Message, pe.Retryable)
 }
 
 func writeError(w http.ResponseWriter, status int, code adapterv1.ErrorCode, msg string, retryable bool) {

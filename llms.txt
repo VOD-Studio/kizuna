@@ -77,6 +77,7 @@
 - `POST /local/v1/outbox/push` — 可选低延迟推送唤醒（仅用于打断长轮询，事件仍按 `/outbox` 游标顺序处理）
 - `POST /local/v1/rooms/{local_room_id}/federate` — 为本地房间生成联邦房间 ID 并开启联邦（请求体 `{"actor_local_user_id": "..."}`）
 - `POST /local/v1/rooms/{local_room_id}/unfederate` — 退出联邦并归档
+- `POST /local/v1/rooms/join` — 本站用户直接加入对端 `join_rule: public` 的群房间（请求体 `{"actor_local_user_id", "federation_room_id", "owner_domain"?}`，返回 `federation_room_id`、`owner_domain`、`local_room_id`?、`join_seq`；边车自动建镜像房间并写回成员，站点不得另写发件箱；非公开房间返回 `403 PERMISSION_DENIED`）
 - `POST /local/v1/direct-messages` — 发起跨站私聊（边车自动校验共同联邦房间与接收方 `allow_federated_dm`）
 - `POST /local/v1/ephemeral` — 低延迟发送正在输入 / 在线状态（瞬态通道，不重试不补发，遵守 `share_presence`）
 - `POST /local/v1/profiles/refresh` — 手动立即重拉指定（`{"federation_id": "..."}`）或全部未匿名影子用户资料与头像链接

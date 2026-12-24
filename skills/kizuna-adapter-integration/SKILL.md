@@ -79,6 +79,7 @@ description: Use when integrating an existing chat site backend (any language) w
 
 - 写发件箱提交事务后，可选异步调用 `POST /local/v1/outbox/push` 唤醒边车降低延迟（失败忽略，`/outbox` 长轮询保底）。
 - 群管理员点击「开启联邦 / 退出联邦」时调用 `POST /local/v1/rooms/{id}/federate` 或 `/unfederate`。
+- 用户加入对端公开群（`join_rule: public`）时调用 `POST /local/v1/rooms/join`：镜像房间与成员都由边车经适配接口写回，站点只需跳转到返回的 `local_room_id`；已有镜像房间时也可以像普通入群一样写 `kizuna.member.join` 发件箱事件。
 - 用户发起跨站私聊时调用 `POST /local/v1/direct-messages`（若边车返回 `403 DM_FORBIDDEN`，向用户提示无共同房间或对方关闭私聊）。
 - 正在输入 / 在线状态可调用 `POST /local/v1/ephemeral`（不要传任何离线时间字段）。
 - 前端渲染远端图片、视频、贴纸、自定义表情、头像时，既可使用边车写入的签名代理 `url`，也推荐由站点后端同源代理携带 `Authorization: Bearer <shared-secret>` 转发到 `/local/v1/media/{media_id}`（支持 `Range` 206 流式播放且永不过期）。

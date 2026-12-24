@@ -22,6 +22,16 @@ type OpenDMRequest struct {
 	TxnID                string `json:"txn_id,omitempty"`
 }
 
+// JoinRoomRequest 是本站用户直接加入对端公开房间的请求体。
+type JoinRoomRequest struct {
+	// ActorLocalUserID 是加入房间的本地用户 ID，不得为影子用户。必填。
+	ActorLocalUserID string `json:"actor_local_user_id"`
+	// FederationRoomID 是目标联邦房间 ID。必填。
+	FederationRoomID string `json:"federation_room_id"`
+	// OwnerDomain 是当前持有方域名；可选，省略时取本机已知的持有方或房间 ID 的域名。
+	OwnerDomain string `json:"owner_domain,omitempty"`
+}
+
 // LocalEphemeralRequest 是站点低延迟推送瞬态事件（正在输入/在线状态/流式草稿）的请求体。
 type LocalEphemeralRequest struct {
 	LocalRoomID      string                  `json:"local_room_id,omitempty"`
@@ -130,14 +140,24 @@ func (a *App) handleOpenDM(w http.ResponseWriter, r *http.Request) {
 	}
 	room, perr := a.engine.OpenDirectMessage(r.Context(), req.InitiatorLocalUserID, req.TargetFederationID, req.TxnID)
 	if perr != nil {
-		status := perr.Status
-		if status == 0 {
-			status = http.StatusBadGateway
-		}
-		writeError(w, status, adapterv1.ErrorCode(perr.Code), perr.Message, perr.Retryable)
+		writeProtocolError(w, perr)
 		return
 	}
 	writeJSON(w, http.StatusCreated, room)
+}
+
+func (a *App) handleJoinRoom(w http.ResponseWriter, r *http.Request) {
+	var req JoinRoomRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ActorLocalUserID == "" || req.FederationRoomID == "" {
+		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, "actor_local_user_id and federation_room_id are required", false)
+		return
+	}
+	res, perr := a.engine.JoinRoom(r.Context(), req.ActorLocalUserID, req.FederationRoomID, req.OwnerDomain)
+	if perr != nil {
+		writeProtocolError(w, perr)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (a *App) handleLocalEphemeral(w http.ResponseWriter, r *http.Request) {

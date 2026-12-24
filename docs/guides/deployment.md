@@ -63,6 +63,7 @@ location /_kizuna/           { proxy_pass http://kizuna:8448; client_max_body_si
 | 站点 → 边车（可选） | `POST http://kizuna:8449/local/v1/outbox/push` | 写入发件箱后推送，消除长轮询延迟；边车按游标顺序处理并按 `event_id` 去重 |
 | 站点 → 边车 | `POST http://kizuna:8449/local/v1/rooms/{local_room_id}/federate` | 为本地群开启联邦，请求体 `{"actor_local_user_id": "..."}` |
 | 站点 → 边车 | `POST http://kizuna:8449/local/v1/rooms/{local_room_id}/unfederate` | 退出房间联邦，镜像房间转为只读归档并停止投递 |
+| 站点 → 边车 | `POST http://kizuna:8449/local/v1/rooms/join` | 本站用户直接加入对端 `join_rule: public` 的群房间，请求体 `{"actor_local_user_id": "...", "federation_room_id": "...", "owner_domain": "可选"}`；返回 `federation_room_id`、`owner_domain`、`local_room_id`（站点暂不可用时省略）与 `join_seq`。成员由边车写回站点，站点不要自行写发件箱；已是成员时幂等成功 |
 | 站点 → 边车 | `POST http://kizuna:8449/local/v1/direct-messages` | 发起跨站私聊（校验共同联邦房间与接收方 `allow_federated_dm` 开关） |
 | 站点 → 边车 | `POST http://kizuna:8449/local/v1/ephemeral` | 低延迟推送正在输入/在线状态/流式草稿（瞬态通道，不重试不补发；草稿受 `tuning.draft_max_fps` 节流与 `tuning.draft_max_bytes` 上限约束） |
 | 站点 → 边车 | `POST http://kizuna:8449/local/v1/profiles/refresh` | 手动立即重拉指定（`{"federation_id": "..."}`）或全部未匿名影子用户资料与头像链接 |
@@ -92,6 +93,7 @@ curl -s https://site-b.example/.well-known/kizuna | jq '.server, .capabilities, 
 | 存活与就绪探针 | `GET /healthz`、`GET /readyz`（站点不可达时返回 503） |
 | Prometheus 监控指标 | `GET /metrics`（无需鉴权，仅内网监听） |
 | 联邦房间状态与退出联邦 | `kizuna room list` / `kizuna room unfederate`（`GET /local/v1/rooms`） |
+| 代本站用户加入对端公开房间 | `kizuna room join --room <联邦房间 ID> --actor <本地用户 ID>`（`POST /local/v1/rooms/join`） |
 | 白名单对端动态管理 | `kizuna peers list\|add\|remove`（`/local/v1/peers`） |
 | 用户/服务器屏蔽与解封 | `kizuna blocks list\|add\|remove`（`/local/v1/blocks`；解封服务器自动补发） |
 | 死信查看、重放与清理 | `kizuna dead-letters list\|replay\|delete`（`/local/v1/dead-letters`） |

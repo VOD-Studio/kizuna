@@ -123,13 +123,20 @@ type TextContent struct {
 	ReplyTo string `json:"reply_to,omitempty"`
 }
 
-// RoomInfo 是邀请事件携带的房间元信息。
+// RoomInfo 是加入点事件（邀请或公开加入）携带的房间状态快照，由持有方生成。
 type RoomInfo struct {
-	Name          string                      `json:"name"`
-	Kind          string                      `json:"kind"`
-	Topic         string                      `json:"topic,omitempty"`
-	AvatarMediaID string                      `json:"avatar_media_id,omitempty"`
-	Access        *adapterv1.RoomAccessPolicy `json:"access,omitempty"`
+	// Name 是群名。必填。
+	Name string `json:"name"`
+	// Kind 是房间类别（group 或 direct）。必填。
+	Kind string `json:"kind"`
+	// Topic 是群简介；可选，省略表示为空。
+	Topic string `json:"topic,omitempty"`
+	// AvatarMediaID 是群头像的联邦媒体 ID；可选，省略表示没有头像。
+	AvatarMediaID string `json:"avatar_media_id,omitempty"`
+	// Access 是当前准入策略；可选，省略时按仅限邀请处理。
+	Access *adapterv1.RoomAccessPolicy `json:"access,omitempty"`
+	// Pins 是当前置顶列表；可选，省略表示没有置顶。
+	Pins *adapterv1.RoomPins `json:"pins,omitempty"`
 }
 
 // MemberEntry 是成员快照中的一项。
@@ -150,9 +157,16 @@ type InviteContent struct {
 
 // MemberContent 是 kizuna.member.join 与 kizuna.member.leave 的内容。
 type MemberContent struct {
+	// Target 是加入或离开的用户联邦地址，v1 中必须等于事件的 sender。必填，由发起方生成。
 	Target string `json:"target"`
-	Role   string `json:"role,omitempty"`
-	IsBot  bool   `json:"is_bot,omitempty"`
+	// Role 是加入后的角色；可选，由持有方写入，镜像方提交的值会被忽略。
+	Role string `json:"role,omitempty"`
+	// IsBot 标记该用户是否为机器人；可选，由持有方核验后写入。
+	IsBot bool `json:"is_bot,omitempty"`
+	// Room 是房间状态快照；仅当本次加入为来源服务器开启新的可见窗口时由持有方写入，否则省略。
+	Room *RoomInfo `json:"room,omitempty"`
+	// Members 是应用本次加入后的全量有效成员快照；与 Room 同时出现，否则省略。
+	Members []MemberEntry `json:"members,omitempty"`
 }
 
 // WellKnownLimits 公开本服务器的内容上限、媒体接收策略与单用户提交频率（ADR-0011、ADR-0012）。

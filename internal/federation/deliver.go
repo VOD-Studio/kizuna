@@ -333,9 +333,9 @@ func (e *Engine) receiveRoomEvents(ctx context.Context, origin string, events []
 	// 校验会查询站点，必须在写事务之前完成。
 	denied := map[string]*protocol.Error{}
 	for _, ev := range events {
-		if invite, ok := e.localInvite(ev); ok && invite.Room.Kind == string(adapterv1.RoomKindDirect) {
-			targetLocal, _, _ := fedid.ParseUser(invite.Target)
-			if perr := e.checkIncomingDMAllowed(ctx, ev.Sender, invite.Target, targetLocal); perr != nil {
+		if jp, ok := e.localJoinPoint(ev); ok && jp.room.Kind == string(adapterv1.RoomKindDirect) {
+			targetLocal, _, _ := fedid.ParseUser(jp.target)
+			if perr := e.checkIncomingDMAllowed(ctx, ev.Sender, jp.target, targetLocal); perr != nil {
 				denied[ev.ID] = perr
 			}
 		}
