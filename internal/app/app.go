@@ -116,7 +116,7 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts ...Opti
 	})
 
 	a := &App{cfg: cfg, log: log, now: o.now, db: db, keys: km, peers: peers, media: mediaProxy, metrics: metrics, engine: engine}
-	verifier := s2s.NewVerifier(publicOrigin, peers, keyCache, db, o.now)
+	verifier := s2s.NewVerifier(publicOrigin, peers, keyCache, o.now)
 	verifier.SetBlockedHook(func(domain string) {
 		metrics.ObserveBlocked("server")
 		log.Warn("dropped S2S request from blocked server", "peer", domain)

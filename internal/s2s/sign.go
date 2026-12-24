@@ -15,7 +15,6 @@ import (
 	"github.com/VOD-Studio/kizuna/internal/httpsig"
 	"github.com/VOD-Studio/kizuna/internal/keys"
 	"github.com/VOD-Studio/kizuna/internal/protocol"
-	"github.com/VOD-Studio/kizuna/internal/store"
 )
 
 // 签名策略参数（ADR-0002）。
@@ -23,7 +22,6 @@ const (
 	signatureLabel    = "sig1"
 	signatureLifetime = 300 * time.Second
 	clockSkew         = 300 * time.Second
-	nonceRetention    = 600 * time.Second
 	minNonceLen       = 22 // 16 字节的 base64url 编码长度
 	maxNonceLen       = 128
 )
@@ -83,17 +81,22 @@ func (k keyCacheSource) Key(ctx context.Context, domain, kid string) ([]byte, er
 
 // Verifier 按 ADR-0002 的顺序校验入站请求：白名单 → 时间窗 → 摘要 → 公钥 → 签名 → nonce。
 type Verifier struct {
+	// startedAt 是防重放集合开始记录的 Unix 秒：更早签发的签名是否用过已无从判断，一律拒绝。
+	startedAt    int64
+	replay       *replaySet
 	publicOrigin *url.URL
 	peers        *Peers
 	keys         KeySource
-	store        store.Store
 	now          func() time.Time
 	onBlocked    func(domain string)
 }
 
 // NewVerifier 创建验签器；publicOrigin 是本服务器对外 origin，用于还原 @target-uri。
-func NewVerifier(publicOrigin *url.URL, peers *Peers, kc *KeyCache, st store.Store, now func() time.Time) *Verifier {
-	return &Verifier{publicOrigin: publicOrigin, peers: peers, keys: keyCacheSource{kc}, store: st, now: now}
+func NewVerifier(publicOrigin *url.URL, peers *Peers, kc *KeyCache, now func() time.Time) *Verifier {
+	return &Verifier{
+		startedAt: now().Unix(), replay: newReplaySet(),
+		publicOrigin: publicOrigin, peers: peers, keys: keyCacheSource{kc}, now: now,
+	}
 }
 
 // SetBlockedHook 注册收到已屏蔽服务器请求时的回调（用于审计日志与 Prometheus 指标）。
@@ -148,6 +151,10 @@ func (v *Verifier) Verify(r *http.Request, body []byte) (string, *protocol.Error
 	if delta := now.Unix() - created; delta > int64(clockSkew/time.Second) || -delta > int64(clockSkew/time.Second) || now.Unix() > expires {
 		return "", protocol.Errorf(http.StatusUnauthorized, protocol.CodeSignatureExpired, true, "signature outside the allowed time window")
 	}
+	// created 精确到秒，无法区分启动那一秒内的先后，因此同一秒也拒绝；对端以新的 created 重签即可通过。
+	if created <= v.startedAt {
+		return "", protocol.Errorf(http.StatusUnauthorized, protocol.CodeSignatureExpired, true, "signature predates this server's start, sign the request again")
+	}
 
 	if err := httpsig.VerifyContentDigest(digest, body); err != nil {
 		return "", protocol.Errorf(http.StatusUnauthorized, protocol.CodeSignatureInvalid, false, "content digest mismatch")
@@ -165,16 +172,7 @@ func (v *Verifier) Verify(r *http.Request, body []byte) (string, *protocol.Error
 		return "", protocol.Errorf(http.StatusUnauthorized, protocol.CodeSignatureInvalid, false, "signature verification failed")
 	}
 
-	ctx := r.Context()
-	var fresh bool
-	if err := v.store.Update(ctx, func(tx store.Tx) error {
-		var err error
-		fresh, err = tx.InsertNonce(ctx, domain, nonce, now.Add(nonceRetention))
-		return err
-	}); err != nil {
-		return "", protocol.Internal()
-	}
-	if !fresh {
+	if !v.replay.add(domain, nonce, time.Unix(expires, 0), now) {
 		return "", protocol.Errorf(http.StatusUnauthorized, protocol.CodeReplayDetected, false, "nonce already used")
 	}
 	return domain, nil

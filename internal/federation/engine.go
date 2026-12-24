@@ -446,13 +446,6 @@ func (e *Engine) runMaintenance(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			now := e.now()
-			if err := e.store.Update(ctx, func(tx store.Tx) error {
-				_, err := tx.PurgeNonces(ctx, now)
-				return err
-			}); err != nil {
-				e.log.Warn("nonce purge failed", "error", err)
-			}
 			e.closeExpiredPollsStep(ctx)
 		}
 	}

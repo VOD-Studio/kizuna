@@ -73,6 +73,14 @@ func (c *Client) Profile(ctx context.Context, user string) (protocol.Profile, er
 // 响应体大小不再受 JSON 16 MiB 上限截断，改由调用方（媒体代理）严格按 media.max_file_bytes 限流。
 // 状态码为 200、206 或 416 时 err 为 nil，调用方必须关闭返回的 body（非 nil 时）。
 func (c *Client) OpenMedia(ctx context.Context, domain, mediaID, method, rangeHeader string) (int, http.Header, io.ReadCloser, error) {
+	status, header, body, err := c.openMediaOnce(ctx, domain, mediaID, method, rangeHeader)
+	if waitResign(ctx, err) {
+		return c.openMediaOnce(ctx, domain, mediaID, method, rangeHeader)
+	}
+	return status, header, body, err
+}
+
+func (c *Client) openMediaOnce(ctx context.Context, domain, mediaID, method, rangeHeader string) (int, http.Header, io.ReadCloser, error) {
 	if method == "" {
 		method = http.MethodGet
 	}
@@ -130,7 +138,35 @@ func (c *Client) DMOpen(ctx context.Context, peer string, req protocol.DMOpenReq
 	return resp, err
 }
 
+// resignDelay 是收到 SIGNATURE_EXPIRED 后重签前的等待：created 精确到秒，须跨过对端启动的那一秒。
+const resignDelay = time.Second
+
+// waitResign 判断 err 是否要求重签，是则等待后返回 true。对端重启后会拒绝启动前签发的签名（ADR-0002），
+// 在客户端内重签一次，避免没有重试队列的请求（瞬态、资料、私聊、媒体）在对端刚启动时失败。
+func waitResign(ctx context.Context, err error) bool {
+	var pe *protocol.Error
+	if !errors.As(err, &pe) || pe.Code != protocol.CodeSignatureExpired {
+		return false
+	}
+	t := time.NewTimer(resignDelay)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
 func (c *Client) do(ctx context.Context, domain, method, path string, query url.Values, in, out any) error {
+	err := c.doOnce(ctx, domain, method, path, query, in, out)
+	if waitResign(ctx, err) {
+		err = c.doOnce(ctx, domain, method, path, query, in, out)
+	}
+	return err
+}
+
+func (c *Client) doOnce(ctx context.Context, domain, method, path string, query url.Values, in, out any) error {
 	peer, ok := c.peers.Get(domain)
 	if !ok {
 		return protocol.Errorf(0, protocol.CodePeerNotAllowed, false, "server %q is not an allowed peer", domain)

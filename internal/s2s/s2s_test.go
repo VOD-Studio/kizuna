@@ -175,7 +175,8 @@ func (ts *testServer) connect(t *testing.T, peers ...*testServer) (*Client, *Pee
 	}
 	hc := NewHTTPClient(5 * time.Second)
 	kc := NewKeyCache(pp, hc, ts.store, ts.clock.Now)
-	v := NewVerifier(ts.url, pp, kc, ts.store, ts.clock.Now)
+	v := NewVerifier(ts.url, pp, kc, ts.clock.Now)
+	ts.clock.Advance(time.Second) // 启动那一秒签发的签名会被拒绝。
 	srv := NewServer(v, ts.h, func() protocol.WellKnown {
 		return BuildWellKnown(ts.domain, ts.srv.URL, ts.keys, protocol.Implemented, ts.clock.Now())
 	}, slog.New(slog.NewTextHandler(io.Discard, nil)))

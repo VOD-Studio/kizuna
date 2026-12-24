@@ -48,8 +48,10 @@ func TestMigrationsAreIdempotentAndPragmasApplied(t *testing.T) {
 	}
 	var versions int
 	must(t, db2.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&versions))
-	if versions != 4 {
-		t.Fatalf("schema_migrations rows = %d, want 4", versions)
+	files, err := migrationFS.ReadDir("migrations")
+	must(t, err)
+	if versions != len(files) {
+		t.Fatalf("schema_migrations rows = %d, want %d", versions, len(files))
 	}
 }
 
@@ -223,16 +225,6 @@ func TestDeliveriesSubmitQueueAndSecurity(t *testing.T) {
 		}
 		if next, err := tx.NextSubmit(ctx, "c", now); err != nil || next.EventID != "e2@b" {
 			t.Errorf("next after delete = %+v %v", next, err)
-		}
-
-		if fresh, err := tx.InsertNonce(ctx, "b", "n1", now.Add(time.Minute)); err != nil || !fresh {
-			t.Errorf("first nonce = %v %v", fresh, err)
-		}
-		if fresh, err := tx.InsertNonce(ctx, "b", "n1", now.Add(time.Minute)); err != nil || fresh {
-			t.Errorf("replayed nonce = %v %v", fresh, err)
-		}
-		if n, err := tx.PurgeNonces(ctx, now.Add(2*time.Minute)); err != nil || n != 1 {
-			t.Errorf("purge = %d %v", n, err)
 		}
 
 		if err := tx.ReplacePeerKeys(ctx, "b", []store.PeerKey{{Domain: "b", KID: "k1", PublicKey: []byte{1}, Status: "active", FetchedAt: now}}); err != nil {

@@ -31,7 +31,8 @@
 
 1. **先白名单后验签**：从 `keyid` 提取 `<origin_domain>`，不在本地白名单内立即返回 `403 PEER_NOT_ALLOWED`，不触发外网公钥抓取。
 2. **时间窗校验**：拒绝 `|now - created| > 300s` 或 `now > expires` 的请求（`401 SIGNATURE_EXPIRED`）。
-3. **Nonce 去重**：持久化 `(origin_domain, nonce)` 至少 600 秒（覆盖双倍时间窗）；重复出现返回 `401 REPLAY_DETECTED`。
+3. **Nonce 去重**：在内存中保留 `(origin_domain, nonce)` 到签名的 `expires`；重复出现返回 `401 REPLAY_DETECTED`。
+4. **重启边界**：拒绝 `created` 不晚于进程启动时刻（精确到秒）的签名，返回可重试的 `401 SIGNATURE_EXPIRED`，由对端重签（ADR-0017）。
 
 ## 放弃的备选
 
@@ -41,4 +42,4 @@
 ## 影响
 
 - 签名校验与 `Content-Digest` 强绑定，任何代理修改路径、查询参数或请求体都会使验签失败。
-- 边车存储需提供带过期的 nonce 去重表。
+- 去重集合随进程重启清空，靠重启边界规则防止重放重启前的请求；对端时钟落后时，重启后要等差值过去才会重新通过。

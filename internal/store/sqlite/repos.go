@@ -582,23 +582,6 @@ func (t *txn) CountMappings(ctx context.Context) (rooms, users, messages int, er
 
 // --- SecurityRepo ---
 
-func (t *txn) InsertNonce(ctx context.Context, domain, nonce string, expiresAt time.Time) (bool, error) {
-	res, err := t.tx.ExecContext(ctx, `INSERT OR IGNORE INTO nonces (domain, nonce, expires_at) VALUES (?, ?, ?)`, domain, nonce, millis(expiresAt))
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	return n == 1, err
-}
-
-func (t *txn) PurgeNonces(ctx context.Context, now time.Time) (int64, error) {
-	res, err := t.tx.ExecContext(ctx, `DELETE FROM nonces WHERE expires_at < ?`, millis(now))
-	if err != nil {
-		return 0, err
-	}
-	return res.RowsAffected()
-}
-
 func (t *txn) ReplacePeerKeys(ctx context.Context, domain string, keys []store.PeerKey) error {
 	if _, err := t.tx.ExecContext(ctx, `DELETE FROM peer_keys WHERE domain = ?`, domain); err != nil {
 		return err

@@ -381,11 +381,8 @@ type MappingRepo interface {
 	CountMappings(ctx context.Context) (rooms, users, messages int, err error)
 }
 
-// SecurityRepo 管理防重放 nonce 与对端公钥缓存。
+// SecurityRepo 管理对端公钥缓存。
 type SecurityRepo interface {
-	// InsertNonce 记录 (domain, nonce)；已存在时返回 false，表示重放。
-	InsertNonce(ctx context.Context, domain, nonce string, expiresAt time.Time) (bool, error)
-	PurgeNonces(ctx context.Context, now time.Time) (int64, error)
 	ReplacePeerKeys(ctx context.Context, domain string, keys []PeerKey) error
 	ListPeerKeys(ctx context.Context, domain string) ([]PeerKey, error)
 }
