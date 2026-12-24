@@ -503,6 +503,12 @@ type DirectoryResponse struct {
 	HasMore bool `json:"has_more"`
 }
 
+// BotCommandsResponse 是机器人命令端点（GET /_kizuna/v1/rooms/{room}/members/{user}/commands）的响应（ADR-0018）。
+type BotCommandsResponse struct {
+	// Commands 是普通成员在该房间可用的命令，按展示顺序排列；必填，没有命令时为空数组，最多 200 条。
+	Commands []adapterv1.BotCommand `json:"commands"`
+}
+
 // 对接申请的处理状态（ADR-0014）。
 const (
 	// PeeringPending 表示申请已进入待审列表。
@@ -628,4 +634,5 @@ var Implemented = []string{
 	adapterv1.CapabilityExtThread,
 	adapterv1.CapabilityExtPin,
 	adapterv1.CapabilityExtDirectory,
+	adapterv1.CapabilityExtBotCommands,
 }

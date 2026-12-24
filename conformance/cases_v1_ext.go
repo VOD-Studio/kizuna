@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -70,6 +71,13 @@ func v1ExtCases() []Case {
 			Description:  "影子用户与房间成员持久化并展示 is_bot 机器人标识，不回流发件箱",
 			Capabilities: []string{adapterv1.CapabilityCoreText, adapterv1.CapabilityCoreBot},
 			Run:          caseBotShadowUserRoundtrip,
+		},
+		{
+			ID:           "bots.commands_listed_for_room",
+			Group:        "bots",
+			Description:  "GET /users/{local_user_id}/commands 按房间返回合规的命令清单，非机器人返回空数组，不存在的用户返回 404",
+			Capabilities: []string{adapterv1.CapabilityCoreText, adapterv1.CapabilityExtBotCommands},
+			Run:          caseBotCommands,
 		},
 		{
 			ID:           "mentions.write_and_edit_resolved_mentions",
@@ -347,6 +355,41 @@ func caseBotShadowUserRoundtrip(ctx context.Context, env *Env) error {
 	}
 
 	return assertNoOutboxEvents(ctx, env, outboxBefore, "bot shadow user roundtrip")
+}
+
+func caseBotCommands(ctx context.Context, env *Env) error {
+	list, raw, err := env.Client.ListBotCommands(ctx, env.Config.LocalUserID, env.Config.RoomID)
+	if err != nil {
+		return err
+	}
+	if list.Items == nil {
+		return fmt.Errorf("items must be an array, got %s", raw.Body)
+	}
+	user, _, err := env.Client.GetLocalUser(ctx, env.Config.LocalUserID)
+	if err != nil {
+		return err
+	}
+	if !user.IsBot && len(list.Items) != 0 {
+		return fmt.Errorf("non-bot user %s lists commands: %+v", user.LocalUserID, list.Items)
+	}
+	if len(list.Items) > adapterv1.MaxBotCommands {
+		return fmt.Errorf("commands exceed %d items", adapterv1.MaxBotCommands)
+	}
+	for _, c := range list.Items {
+		for _, name := range append([]string{c.Name}, c.Aliases...) {
+			if name == "" || len(name) > adapterv1.MaxBotCommandNameBytes || strings.ContainsAny(name, "/ \t\r\n") {
+				return fmt.Errorf("invalid command name %q", name)
+			}
+		}
+	}
+	resp, err := env.Client.Do(ctx, http.MethodGet, "/users/missing-"+env.RunID+"/commands?local_room_id="+url.QueryEscape(env.Config.RoomID), nil)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode != http.StatusNotFound {
+		return fmt.Errorf("commands of an unknown user returned %d, want 404", resp.StatusCode)
+	}
+	return nil
 }
 
 func caseMentionsWriteAndEdit(ctx context.Context, env *Env) error {

@@ -42,6 +42,8 @@ const (
 	CapabilityExtThread            = "ext.thread"
 	CapabilityExtPin               = "ext.pin"
 	CapabilityExtDirectory         = "ext.directory"
+	// CapabilityExtBotCommands 表示站点能列出本站机器人在某个房间接受的命令。
+	CapabilityExtBotCommands = "ext.bot.commands"
 )
 
 // v1 命名空间事件类型常量。

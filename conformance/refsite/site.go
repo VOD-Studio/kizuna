@@ -106,6 +106,8 @@ type Site struct {
 	media            map[string]mediaBlob // local_media_id -> blob
 	knocks           map[string]Knock     // knock_id -> 待审入群申请
 	knockResults     map[string]adapterv1.KnockResultRequest
+	// botCommands 按本地用户 ID 保存机器人接受的命令。
+	botCommands map[string][]adapterv1.BotCommand
 }
 
 type localUserState struct {
@@ -167,6 +169,7 @@ func AllCapabilities() []string {
 		adapterv1.CapabilityExtThread,
 		adapterv1.CapabilityExtPin,
 		adapterv1.CapabilityExtDirectory,
+		adapterv1.CapabilityExtBotCommands,
 		adapterv1.CapabilityCoreRoomTransfer,
 		adapterv1.CapabilityCoreRoomContinuation,
 	}
@@ -206,6 +209,7 @@ func New(opts Options) *Site {
 		media:            make(map[string]mediaBlob),
 		knocks:           make(map[string]Knock),
 		knockResults:     make(map[string]adapterv1.KnockResultRequest),
+		botCommands:      make(map[string][]adapterv1.BotCommand),
 	}
 
 	// 预置一个可登录的普通本地用户与一个本地群房间，便于开箱即跑一致性套件。

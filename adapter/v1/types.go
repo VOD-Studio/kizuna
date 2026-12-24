@@ -93,6 +93,40 @@ type UpsertShadowUserRequest struct {
 	IsBot bool `json:"is_bot,omitempty"`
 }
 
+// 机器人命令清单的上限（均为 UTF-8 字节数或条数）；超出名称与条数上限的项由边车丢弃，过长的说明与来源由边车截断。
+const (
+	// MaxBotCommands 是一次返回的命令条数上限。
+	MaxBotCommands = 200
+	// MaxBotCommandNameBytes 是命令名与每个别名的长度上限。
+	MaxBotCommandNameBytes = 64
+	// MaxBotCommandAliases 是单个命令的别名数量上限。
+	MaxBotCommandAliases = 10
+	// MaxBotCommandDescriptionBytes 是命令说明的长度上限。
+	MaxBotCommandDescriptionBytes = 512
+	// MaxBotCommandSourceBytes 是命令来源名称的长度上限。
+	MaxBotCommandSourceBytes = 128
+)
+
+// BotCommand 描述机器人在房间里接受的一条文字命令，只供界面提示；用户仍以普通文本消息发送命令。
+type BotCommand struct {
+	// Name 是命令名，不含开头的 `/`；必填，1–64 字节，不得含空白字符或 `/`，由机器人所在站点提供。
+	Name string `json:"name"`
+	// Aliases 是效果相同的其他名称，约束与 Name 相同；可选，最多 10 个。
+	Aliases []string `json:"aliases,omitempty"`
+	// Description 是给用户看的用途说明，纯文本；可选，最多 512 字节。
+	Description string `json:"description,omitempty"`
+	// Source 是提供该命令的插件或模块名称，供界面注明来历；可选，最多 128 字节。
+	Source string `json:"source,omitempty"`
+	// RequiresMention 表示群房间里须同时提及机器人命令才生效；可选，私聊忽略此字段。
+	RequiresMention bool `json:"requires_mention,omitempty"`
+}
+
+// BotCommandListResponse 是机器人命令清单查询的响应。
+type BotCommandListResponse struct {
+	// Items 是普通成员在该房间可用的命令，按站点希望的展示顺序排列；必填，没有命令时为空数组，最多 200 条。
+	Items []BotCommand `json:"items"`
+}
+
 // ShadowUser 表示站点持久化的不可登录远端影子用户。
 type ShadowUser struct {
 	// LocalUserID 是站点分配的本地用户 ID；必填，对同一 FederationID 必须持久稳定。

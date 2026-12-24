@@ -23,6 +23,7 @@ const (
 	PathRoomTransfer    = "/local/v1/rooms/{local_room_id}/transfer"
 	PathRoomContinue    = "/local/v1/rooms/{local_room_id}/continue"
 	PathRoomTombstone   = "/local/v1/rooms/{local_room_id}/tombstone"
+	PathBotCommands     = "/local/v1/rooms/{local_room_id}/members/{federation_id}/commands"
 	PathTransfers       = "/local/v1/transfers"
 	PathRooms           = "/local/v1/rooms"
 	PathRoomJoin        = "/local/v1/rooms/join"
@@ -106,6 +107,7 @@ func (a *App) localRoutes() http.Handler {
 	mux.HandleFunc("POST "+PathRoomJoin, a.auth(a.handleJoinRoom))
 	mux.HandleFunc("POST "+PathRoomKnock, a.auth(a.handleKnockRoom))
 	mux.HandleFunc("GET "+PathDirectory, a.auth(a.handleDirectory))
+	mux.HandleFunc("GET "+PathBotCommands, a.auth(a.handleBotCommands))
 	mux.HandleFunc("POST "+PathDMOpen, a.auth(a.handleOpenDM))
 	mux.HandleFunc("POST "+PathEphemeral, a.auth(a.handleLocalEphemeral))
 	mux.HandleFunc("GET "+PathPeers, a.auth(a.handleListPeers))

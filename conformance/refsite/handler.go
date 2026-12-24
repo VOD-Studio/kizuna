@@ -46,6 +46,7 @@ func (s *Site) Handler() http.Handler {
 	mux.HandleFunc("POST /rooms/{room_id}/ephemeral", s.requireAuth(s.handlePushEphemeral))
 
 	mux.HandleFunc("GET /users/{local_user_id}", s.requireAuth(s.handleGetLocalUser))
+	mux.HandleFunc("GET /users/{local_user_id}/commands", s.requireAuth(s.handleListBotCommands))
 	mux.HandleFunc("GET /rooms", s.requireAuth(s.handleListFederatedRooms))
 	mux.HandleFunc("GET /rooms/{room_id}", s.requireAuth(s.handleGetRoom))
 	mux.HandleFunc("GET /rooms/{room_id}/members", s.requireAuth(s.handleListRoomMembers))
