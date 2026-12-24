@@ -120,6 +120,38 @@ scrape_configs:
 - `rate_limit`：按对端 × 端点分组（`submit`、`deliver`、`backfill`、`ephemeral`、`media`、`profile`）与持有方单用户（`user_submit`）执行进程内令牌桶限流；持久化通道超限返回 `429 RATE_LIMITED` 与精确 `Retry-After`，瞬态通道静默丢弃返回 `204`。
 - 独立媒体域名：设置 `media.public_url`（如 `https://media.site-a.example`）与可选 `media.listen`（如 `0.0.0.0:8450`）后，独立监听仅服务签名媒体下载（附带 `nosniff`、沙箱 CSP 及附件下载头），与主站 Cookie 与管理端口完全隔离。
 
+### 放行语音、视频与文件
+
+`media.allowed_mime` 默认只含图片。要收发语音，在配置中追加站点实际产生的类型（完整示例见 [deploy/config.example.yaml](../../deploy/config.example.yaml)）：
+
+```yaml
+media:
+  allowed_mime: [image/jpeg, image/png, image/gif, image/webp, image/avif, audio/mpeg, audio/mp4, audio/ogg, audio/webm, audio/wav]
+```
+
+- 发送方与接收方边车都会校验。任一侧未放行，媒体拉取就返回 `415`，因此双方都要更新配置并重启。
+- 站点还须在适配接口 `/capabilities` 中声明 `core.media.voice`（`kind: voice`）与 `core.media.file`（`kind: file`），否则对应消息按 `fallback_text` 降级为纯文本。
+
+用 `/.well-known/kizuna` 核对双方**运行中**的边车，而不是磁盘上的配置文件：
+
+```bash
+for d in site-a.example site-b.example; do
+  curl -s "https://$d/.well-known/kizuna" | jq '{server, capabilities, media: .limits.allowed_media_mime}'
+done
+```
+
+### 修改配置后生效
+
+边车只在启动时读取 `config.yaml`，不支持热加载；修改后必须重启。按第 2 节的方式单文件挂载时，直接重建容器：
+
+```bash
+docker compose up -d --no-deps --force-recreate kizuna
+```
+
+- 镜像与 compose 定义都没变时，`docker compose up -d` 不会重建容器，新配置不会生效。
+- 单文件 bind mount 绑定的是 inode。部署脚本若用「写临时文件再改名」的方式替换配置，运行中的容器看到的仍是旧文件，须重建容器才能可靠挂上新文件。
+- 部署脚本应在配置内容变化时自动重建边车；升级时把新增配置项合并进既有配置，不要只在首次安装时生成。
+
 ### 密钥轮换
 
 支持 CLI 或内网管理接口（`/local/v1/keys/*`，调用后立即生效无需重启）：

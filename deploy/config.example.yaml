@@ -56,13 +56,26 @@ media:
   cache_dir: /var/lib/kizuna/media-cache
   # 单次流式媒体拉取与写入超时（默认 5m）。
   fetch_timeout: 5m
-  # 允许代理的 MIME 白名单（需支持视频时追加 video/mp4、video/webm）。
+  # 允许代理的 MIME 白名单，按类型精确匹配，不支持 audio/* 通配；配置后整体替换默认的 5 种图片类型。
+  # 发送方与接收方边车各自校验，双方都放行的类型才能互通；修改后须重启边车。
   allowed_mime:
     - image/jpeg
     - image/png
     - image/gif
     - image/webp
     - image/avif
+    # 语音与音频：
+    # - audio/mpeg
+    # - audio/mp4
+    # - audio/ogg
+    # - audio/webm
+    # - audio/wav
+    # 视频：
+    # - video/mp4
+    # - video/webm
+    # 文件（按需列出具体类型，下载时强制以附件返回）：
+    # - application/pdf
+    # - application/zip
   # 签发给站点访问本地代理媒体的基址；留空默认使用 http://<local_listen>。
   # proxy_base_url: http://kizuna:8449
   # 可选独立对外媒体域名 origin（ADR-0012）：设置后签发指向 <public_url>/media/{media_id} 的链接，与主站 Cookie 隔离。
