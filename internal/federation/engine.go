@@ -239,8 +239,9 @@ func (e *Engine) ensurePeerWorkers(_ context.Context, peer string) { //nolint:co
 	}
 	pctx, cancel := context.WithCancel(parent) //nolint:gosec // cancel 保存在 e.peerCancel，由 stopPeerWorkers 或 Run 退出统一调用。
 	e.peerCancel[peer] = cancel
+	pipe := newPipeline()
 	dw, sw, bw := e.deliverWake[peer], e.submitWake[peer], e.backfillWake[peer]
-	e.peerWG.Go(func() { e.loop(pctx, dw, func(c context.Context) bool { return e.deliverStep(c, peer) }) })
+	e.peerWG.Go(func() { e.loop(pctx, dw, func(c context.Context) bool { return e.deliverStep(c, peer, pipe) }) })
 	e.peerWG.Go(func() { e.loop(pctx, sw, func(c context.Context) bool { return e.submitStep(c, peer) }) })
 	e.peerWG.Go(func() { e.loop(pctx, bw, func(c context.Context) bool { return e.backfillStep(c, peer) }) })
 }

@@ -358,12 +358,7 @@ func (e *Engine) SendLocalEphemeral(ctx context.Context, localRoomID, fedRoomID,
 			OriginTS: now.UnixMilli(),
 			Content:  mustJSON(protocol.PresenceContent{Online: active, TTLMS: ttlMS}),
 		}
-		for _, peer := range peers {
-			if !e.isPeerAllowed(peer) || e.isBlocked(ctx, store.BlockKindServer, peer) {
-				continue
-			}
-			_ = e.remote.SendEphemeral(ctx, peer, ev)
-		}
+		e.fanoutEphemeral(ctx, peers, ev)
 		return nil
 	}
 
@@ -413,12 +408,7 @@ func (e *Engine) SendLocalEphemeral(ctx context.Context, localRoomID, fedRoomID,
 		OriginTS: now.UnixMilli(),
 		Content:  mustJSON(protocol.TypingContent{Typing: active, TTLMS: ttlMS}),
 	}
-	for _, peer := range targets {
-		if !e.isPeerAllowed(peer) || e.isBlocked(ctx, store.BlockKindServer, peer) {
-			continue
-		}
-		_ = e.remote.SendEphemeral(ctx, peer, ev)
-	}
+	e.fanoutEphemeral(ctx, targets, ev)
 	return nil
 }
 
@@ -495,11 +485,7 @@ func (e *Engine) Ephemeral(ctx context.Context, origin string, ev protocol.Ephem
 			Active:             c.Typing,
 			TTLMS:              c.TTLMS,
 		})
-		for _, peer := range forward {
-			if e.isPeerAllowed(peer) && !e.isBlocked(ctx, store.BlockKindServer, peer) {
-				_ = e.remote.SendEphemeral(ctx, peer, ev)
-			}
-		}
+		e.fanoutEphemeral(ctx, forward, ev)
 		return nil
 
 	case adapterv1.EventEphemeralPresence:

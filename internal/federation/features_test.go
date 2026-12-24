@@ -120,7 +120,8 @@ func TestPrivacyGatingSuppressesOutboundReadAndPresence(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	f.e.deliverStep(ctx, peerB)
+	f.e.deliverStep(ctx, peerB, newPipeline())
+	f.e.peerWG.Wait()
 
 	if len(spy.delivers) != 0 || len(spy.submits) != 0 || len(spy.ephemerals) != 0 {
 		t.Fatalf("privacy-disabled events leaked outbound: delivers=%d submits=%d ephemerals=%d",

@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -31,17 +32,19 @@ const testSecret = "e2e-shared-secret-0123456789abcdef"
 
 // node 是一个站点（内存参考站点）加一个边车。
 type node struct {
-	t         testing.TB
-	name      string
-	ref       *refsite.Site
-	siteSrv   *httptest.Server
-	site      *site.Client
-	addr      string // 服务器间监听地址，同时作为联邦域名
-	localAddr string
-	dir       string
-	cfg       *config.Config
-	cancel    context.CancelFunc
-	done      chan error
+	t       testing.TB
+	name    string
+	ref     *refsite.Site
+	siteSrv *httptest.Server
+	site    *site.Client
+	addr    string // 服务器间监听地址，同时作为联邦域名
+	// listenAddr 非空时覆盖服务器间监听地址（对外地址由测试代理占用）。
+	listenAddr string
+	localAddr  string
+	dir        string
+	cfg        *config.Config
+	cancel     context.CancelFunc
+	done       chan error
 }
 
 type testLogWriter struct {
@@ -133,7 +136,7 @@ func (n *node) start() {
 	var publicLn, localLn net.Listener
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		publicLn, err = net.Listen("tcp", n.addr)
+		publicLn, err = net.Listen("tcp", cmp.Or(n.listenAddr, n.addr))
 		if err == nil {
 			localLn, err = net.Listen("tcp", n.localAddr)
 		}
