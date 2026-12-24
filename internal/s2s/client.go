@@ -176,6 +176,13 @@ func (c *Client) Directory(ctx context.Context, peer, after string, limit int) (
 	return resp, err
 }
 
+// BotCommands 查询对端机器人在共同房间里接受的命令。
+func (c *Client) BotCommands(ctx context.Context, peer, room, user string) (protocol.BotCommandsResponse, error) {
+	var resp protocol.BotCommandsResponse
+	err := c.do(ctx, peer, http.MethodGet, "/rooms/"+url.PathEscape(room)+"/members/"+url.PathEscape(user)+"/commands", nil, nil, &resp)
+	return resp, err
+}
+
 // PeeringRequest 向对端提交对接申请。
 func (c *Client) PeeringRequest(ctx context.Context, peer string, req protocol.PeeringRequest) (protocol.PeeringResponse, error) {
 	var resp protocol.PeeringResponse

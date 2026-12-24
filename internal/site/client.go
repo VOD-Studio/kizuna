@@ -225,6 +225,13 @@ func (c *Client) GetLocalUser(ctx context.Context, localUserID string) (adapterv
 	return out, c.do(ctx, http.MethodGet, "/users/"+url.PathEscape(localUserID), nil, &out)
 }
 
+// ListBotCommands 查询本站机器人在房间里接受的命令。
+func (c *Client) ListBotCommands(ctx context.Context, localUserID, localRoomID string) (adapterv1.BotCommandListResponse, error) {
+	var out adapterv1.BotCommandListResponse
+	q := url.Values{"local_room_id": []string{localRoomID}}
+	return out, c.do(ctx, http.MethodGet, "/users/"+url.PathEscape(localUserID)+"/commands"+pageQuery("", 0, q), nil, &out)
+}
+
 // ListFederatedRooms 分页列出已绑定联邦的房间。
 func (c *Client) ListFederatedRooms(ctx context.Context, after string, limit int) (adapterv1.RoomListResponse, error) {
 	var out adapterv1.RoomListResponse

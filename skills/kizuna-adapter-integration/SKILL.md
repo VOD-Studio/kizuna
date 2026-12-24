@@ -12,7 +12,7 @@ description: Use when integrating an existing chat site backend (any language) w
 - 精简全局手册：Kizuna 仓库根目录 `llms.txt`
 - 完整 HTTP 契约：`api/adapter/v1/openapi.yaml`
 - Go 站点直接引用零依赖类型包：`go get github.com/VOD-Studio/kizuna/adapter/v1`
-- 参考实现（全套 47 项用例全绿）：`conformance/refsite/`
+- 参考实现（全套 48 项用例全绿）：`conformance/refsite/`
 
 ## 实施步骤
 
@@ -62,11 +62,12 @@ description: Use when integrating an existing chat site backend (any language) w
   - 成员变更支持 `kick`、`mute`（含 `muted_until`）、`unmute`、`role`，且在站点发言入口拦截 `!active` 或有效禁言中的成员
   - `POST /shadow-users/{federation_id}/anonymize`（昵称置「已注销用户」、清空头像与简介，历史消息保留）
   - `DELETE /rooms/{room_id}/federation`（带 `actor_local_user_id` 写发件箱；不带则视为边车代执行归档，镜像房间置 `read_only: true` 且不写发件箱）
-- **阶段 E — 房间状态快照与机器人准入**（按实现追加 `core.room.profile`、`core.room.access`、`ext.pin`、`ext.directory`、`core.bot`）
+- **阶段 E — 房间状态快照与机器人准入**（按实现追加 `core.room.profile`、`core.room.access`、`ext.pin`、`ext.directory`、`core.bot`、`ext.bot.commands`）
   - `PUT /rooms/{room_id}/state`（按 `seq` 单调应用群资料 `profile`、准入策略 `access` 与置顶列表 `pins` 全量快照，重放旧 `seq` 绝不回滚，严禁回流发件箱）
   - `PUT /mirror-rooms` 与 `GET /rooms/{room_id}` 支持持久化 `topic`、`avatar_url`、`avatar_media_id` 与 `access`
   - `POST /rooms/{room_id}/knocks`（待审入群申请，按 `knock_id` 去重，不建影子用户）与 `POST /knock-results`（申请被拒绝或过期），均返回 `204`；审批时写 `kizuna.room.knock.decision` 发件箱事件。未实现前不要在群设置里开放 `knock`
   - `GET /users/{local_user_id}`、`PUT /shadow-users` 与房间成员支持 `is_bot` 机器人标识往返
+  - `GET /users/{local_user_id}/commands?local_room_id=<id>`（声明 `ext.bot.commands` 时）：返回本站机器人在该房间接受、普通成员可用的命令；不是机器人返回空数组
 - **阶段 F — 提及、流式草稿、转发与话题线程**（按实现追加 `core.mention`、`core.draft`、`ext.forward`、`ext.thread`）
   - `POST /rooms/{room_id}/messages` 与 `PATCH /rooms/{room_id}/messages/{federation_id}` 支持读取边车解析后的 `resolved_mentions`（编辑时按 `added_users` / `added_room` 决定通知，避免重复打扰）
   - `POST /rooms/{room_id}/ephemeral` 支持 `kind: "draft"`（按 `rev` 单调保留最大帧，`cancelled` 或 `ttl_ms` 到期清除）；`POST /rooms/{room_id}/messages` 按 `txn_id` 取代同发送者的草稿
@@ -88,6 +89,7 @@ description: Use when integrating an existing chat site backend (any language) w
 - 用户加入对端公开群（`join_rule: public`）时调用 `POST /local/v1/rooms/join`：镜像房间与成员都由边车经适配接口写回，站点只需跳转到返回的 `local_room_id`；已有镜像房间时也可以像普通入群一样写 `kizuna.member.join` 发件箱事件。
 - 用户申请加入需审批的群（`join_rule: knock`）时调用 `POST /local/v1/rooms/knock`，保存返回的 `knock_id` 以便匹配之后的 `POST /knock-results`；获批时会像被邀请一样出现镜像房间与成员。
 - 需要「发现对端群」界面时声明 `ext.directory` 并调用 `GET /local/v1/directory?peer=<域名>`，按返回的 `join_rule` 接 `rooms/join` 或 `rooms/knock`；目录按对端逐个查询，不要把 A 的结果展示给 B。
+- 输入框里提示远端机器人的命令时调用 `GET /local/v1/rooms/{id}/members/{federation_id}/commands`，由站点后端代理并短时缓存；`409 CAPABILITY_UNSUPPORTED` 表示对端不提供，界面不显示即可。
 - 群主移交房间、为失联持有方的房间续建、归档旧房间时，写发件箱事件 `kizuna.room.transfer` / `kizuna.room.continue` / `kizuna.room.tombstone`，或调用 `POST /local/v1/rooms/{id}/transfer`、`/continue`、`/tombstone` 以便立即拿到错误提示；二者选其一，不要重复。
 - 用户发起跨站私聊时调用 `POST /local/v1/direct-messages`（若边车返回 `403 DM_FORBIDDEN`，向用户提示无共同房间或对方关闭私聊）。
 - 正在输入 / 在线状态可调用 `POST /local/v1/ephemeral`（不要传任何离线时间字段）。

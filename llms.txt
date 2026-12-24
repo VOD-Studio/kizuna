@@ -10,7 +10,7 @@
 
 - [适配接口 OpenAPI 3.1 规范](api/adapter/v1/openapi.yaml): 全部内网 HTTP 端点、请求/响应体与错误码定义（权威契约）
 - [Go 零依赖类型包](adapter/v1/types.go): Go 站点可直接 `go get github.com/VOD-Studio/kizuna/adapter/v1`；常量见 [adapter/v1/constants.go](adapter/v1/constants.go)
-- [内存参考站点实现](conformance/refsite/handler.go): 完整通过全部 47 项一致性用例的参考实现
+- [内存参考站点实现](conformance/refsite/handler.go): 完整通过全部 48 项一致性用例的参考实现
 - [服务器间协议 v1](docs/protocol/v1.md): S2S 端点、事件信封、事件类型与 `content` 负载格式
 - [领域术语表](CONTEXT.md): 全仓库统一术语与架构边界
 - [部署指南](docs/guides/deployment.md): 配置、密钥初始化、nginx 反代、Prometheus `/metrics` 与运维 CLI
@@ -63,6 +63,7 @@
 | `core.room.continuation` | `POST /rooms/{room_id}/continuation` | 以镜像房间为蓝本建立本站持有的续建房间：复制群资料与活跃本地成员、不含影子用户与历史，记录 `predecessor_federation_room_id`，按 `federation_room_id` 幂等，同事务写 `kizuna.room.federated` 发件箱 |
 | `core.room.continuation` | `PUT /rooms/{room_id}/successor` | 房间转为只读归档并记录 `successor_federation_room_id`，界面引导用户前往；不回流发件箱，之后代写返回 `409 ROOM_ARCHIVED` |
 | `core.bot` | `PUT /shadow-users` / `GET /users/{local_user_id}` | 持久化并往返机器人标识 `is_bot`；群房间默认 `bot_admission: false` 时拒绝机器人加入 |
+| `ext.bot.commands` | `GET /users/{local_user_id}/commands?local_room_id=<id>` | 返回本站机器人在该房间接受的命令 `{"items": [{"name", "aliases"?, "description"?, "source"?, "requires_mention"?}]}`，只列普通成员可用的；用户不是机器人时返回空数组，不存在返回 `404` |
 | `core.mention` | `POST /rooms/{room_id}/messages` / `PATCH .../messages/{id}` | 接收经边车解析后的 `resolved_mentions`（含本地/影子用户 ID 与编辑新增被提及者）；`@全体` 由持有方按管理员角色校验 |
 | `core.draft` | `POST /rooms/{room_id}/ephemeral` | 接收 `kind: "draft"` 流式草稿帧（按 `txn_id` + `rev` 收敛、支持 `cancelled` 与 TTL 过期）；最终消息经 `WriteMessageRequest.txn_id` 取代草稿 |
 | `core.reply` | `POST /rooms/{room_id}/messages` | 持久化并展示 `reply_to_federation_id`；目标缺失时照常写入 |
@@ -91,6 +92,7 @@
 - `POST /local/v1/rooms/join` — 本站用户直接加入对端 `join_rule: public` 的群房间（请求体 `{"actor_local_user_id", "federation_room_id", "owner_domain"?}`，返回 `federation_room_id`、`owner_domain`、`local_room_id`?、`join_seq`；边车自动建镜像房间并写回成员，站点不得另写发件箱；非公开房间返回 `403 PERMISSION_DENIED`）
 - `POST /local/v1/rooms/knock` — 本站用户向对端 `join_rule: knock` 的群房间提交入群申请（请求体同上，另含可选 `reason`，返回 `knock_id`、`federation_room_id`、`owner_domain`、`status`、`created_at`、`expires_at`；重复提交返回同一申请）
 - `GET /local/v1/directory?peer=<域名>&after=<联邦房间 ID>&limit=<n>` — 查询指定对端列入目录的群房间（默认 100 条，上限 500），返回 `{"items": [{"federation_room_id", "owner_domain", "name", "topic"?, "avatar_url"?, "member_count", "join_rule", "bot_admission"}], "has_more"}`；按 `join_rule` 决定调用 `rooms/join` 还是 `rooms/knock`；目录不跨站转发，对端未声明 `ext.directory` 返回 `409 CAPABILITY_UNSUPPORTED`
+- `GET /local/v1/rooms/{local_room_id}/members/{federation_id}/commands` — 查询房间里远端机器人接受的命令，供输入 `/` 时提示，返回 `{"items": [...]}`（字段同 `ext.bot.commands`）；建议站点短时缓存；对端未提供返回 `409 CAPABILITY_UNSUPPORTED`，成员不在房间返回 `404 USER_NOT_FOUND`
 - `POST /local/v1/rooms/{local_room_id}/transfer` — 持有方群主或管理员把房间移交给对端成员（请求体 `{"actor_local_user_id", "target_federation_id"}`，返回 `202` 与进度）；`DELETE /local/v1/rooms/{local_room_id}/transfer` 在切换前取消。等价于写 `kizuna.room.transfer` 发件箱事件
 - `POST /local/v1/rooms/{local_room_id}/continue` — 持有方失联时由镜像站点续建房间（请求体 `{"actor_local_user_id"}`，返回 `{"local_room_id", "federation_room_id", "predecessor_federation_room_id", "skipped"?}`；持有方仍可达返回 `409 PERMISSION_DENIED`）。等价于写 `kizuna.room.continue`
 - `POST /local/v1/rooms/{local_room_id}/tombstone` — 持有方群主或管理员归档房间并指向续建房间（请求体 `{"actor_local_user_id", "successor_federation_room_id", "successor_owner_domain"?, "reason"?}`，返回 `204`）。等价于写 `kizuna.room.tombstone`
@@ -113,7 +115,7 @@
 无需手写集成脚本，直接用黑盒套件输出机器可读 JSON 报告逐组验证与修复：
 
 ```bash
-# 查看全部 26 个分组与 47 条用例
+# 查看全部 26 个分组与 48 条用例
 kizuna conformance --list
 
 # 逐组调试（推荐顺序）

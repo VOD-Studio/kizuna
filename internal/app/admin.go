@@ -293,6 +293,15 @@ func (a *App) handleDirectory(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, page)
 }
 
+func (a *App) handleBotCommands(w http.ResponseWriter, r *http.Request) {
+	list, perr := a.engine.RoomBotCommands(r.Context(), r.PathValue("local_room_id"), r.PathValue("federation_id"))
+	if perr != nil {
+		writeProtocolError(w, perr)
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
 func (a *App) handleLocalEphemeral(w http.ResponseWriter, r *http.Request) {
 	var req LocalEphemeralRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ActorLocalUserID == "" {

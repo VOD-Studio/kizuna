@@ -430,6 +430,7 @@ func TestProtocolBodyExamplesMatchTypes(t *testing.T) {
 		"### 入群申请":                                      {protocol.KnockRequest{}, protocol.KnockResponse{}, protocol.KnockResult{}},
 		"### 归属移交":                                      {protocol.TransferRequest{}, protocol.TransferResponse{}},
 		"### 房间目录":                                      {protocol.DirectoryResponse{}},
+		"### 机器人命令":                                     {protocol.BotCommandsResponse{}},
 		"### 对接申请":                                      {protocol.PeeringRequest{}, protocol.PeeringResponse{}},
 		"### `POST /_kizuna/v1/dm/open` 请求与响应":          {protocol.DMOpenRequest{}, protocol.DMOpenResponse{}},
 	}

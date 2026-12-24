@@ -648,6 +648,43 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /users/{local_user_id}/commands:
+    get:
+      operationId: listBotCommands
+      tags: [queries]
+      summary: 查询本站机器人在房间里接受的命令
+      description: |
+        声明 `ext.bot.commands` 的站点必须实现。对端成员打开命令提示时，边车确认对端参与该房间且机器人是活跃成员后转发查询。
+        只返回普通成员可用的命令；仅管理员可用的命令不得列出。用户不是机器人时返回空列表。
+      parameters:
+        - name: local_user_id
+          in: path
+          required: true
+          description: 本站机器人的本地用户 ID。
+          schema:
+            type: string
+            minLength: 1
+        - name: local_room_id
+          in: query
+          required: true
+          description: 房间的本地 ID；不同房间可用的命令可以不同。
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        "200":
+          description: 命令清单
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BotCommandListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /rooms:
     get:
       operationId: listFederatedRooms
@@ -1187,7 +1224,7 @@ components:
             - 消息：`core.media`、`core.media.file`、`core.media.voice`、`core.reply`、`core.edit`、`core.redact`、`core.mention`、`core.draft`
             - 状态与私聊：`core.read`、`core.ephemeral`、`core.dm`
             - 房间：`core.governance`、`core.room.profile`、`core.room.access`、`core.room.transfer`、`core.room.continuation`、`core.bot`
-            - 扩展：`ext.reaction`、`ext.sticker`、`ext.pat`、`ext.poll`、`ext.forward`、`ext.thread`、`ext.pin`、`ext.directory`
+            - 扩展：`ext.reaction`、`ext.sticker`、`ext.pat`、`ext.poll`、`ext.forward`、`ext.thread`、`ext.pin`、`ext.directory`、`ext.bot.commands`
 
             `core.batch_submit` 与 `core.transfer_follow` 由边车自行声明，站点不得声明。
           items:
@@ -1327,6 +1364,50 @@ components:
         is_bot:
           type: boolean
           description: 指示该远端用户是否为机器人成员。
+
+    BotCommand:
+      type: object
+      description: 机器人在房间里接受的一条文字命令，只供界面提示；用户仍以普通文本消息发送命令。
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: '^[^\s/]+$'
+          description: 命令名，不含开头的 `/`，最多 64 字节。
+        aliases:
+          type: array
+          maxItems: 10
+          description: 效果相同的其他名称，约束与 `name` 相同。
+          items:
+            type: string
+            minLength: 1
+            maxLength: 64
+            pattern: '^[^\s/]+$'
+        description:
+          type: string
+          maxLength: 512
+          description: 给用户看的用途说明，纯文本，最多 512 字节。
+        source:
+          type: string
+          maxLength: 128
+          description: 提供该命令的插件或模块名称，最多 128 字节。
+        requires_mention:
+          type: boolean
+          description: 群房间里是否须同时提及机器人命令才生效；私聊忽略。
+
+    BotCommandListResponse:
+      type: object
+      description: 机器人命令清单。
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 200
+          description: 普通成员在该房间可用的命令，按展示顺序排列；没有命令时为空数组。
+          items:
+            $ref: "#/components/schemas/BotCommand"
 
     ShadowUser:
       type: object

@@ -366,3 +366,9 @@ func appendQuery(path string, q url.Values) string {
 	}
 	return path
 }
+
+// ListBotCommands 查询本站机器人在房间里接受的命令。
+func (c *Client) ListBotCommands(ctx context.Context, localUserID, localRoomID string) (adapterv1.BotCommandListResponse, RawResponse, error) {
+	path := "/users/" + url.PathEscape(localUserID) + "/commands?" + url.Values{"local_room_id": []string{localRoomID}}.Encode()
+	return doJSON[adapterv1.BotCommandListResponse](ctx, c, http.MethodGet, path, nil, http.StatusOK)
+}

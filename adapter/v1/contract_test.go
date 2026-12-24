@@ -250,6 +250,8 @@ func TestGoTypesMatchOpenAPISchemas(t *testing.T) {
 		"OutboxResponse":             reflect.TypeFor[adapterv1.OutboxResponse](),
 		"PushEventsRequest":          reflect.TypeFor[adapterv1.PushEventsRequest](),
 		"PushEventsResponse":         reflect.TypeFor[adapterv1.PushEventsResponse](),
+		"BotCommand":                 reflect.TypeFor[adapterv1.BotCommand](),
+		"BotCommandListResponse":     reflect.TypeFor[adapterv1.BotCommandListResponse](),
 		"UpsertShadowUserRequest":    reflect.TypeFor[adapterv1.UpsertShadowUserRequest](),
 		"ShadowUser":                 reflect.TypeFor[adapterv1.ShadowUser](),
 		"ShadowUserListResponse":     reflect.TypeFor[adapterv1.ShadowUserListResponse](),

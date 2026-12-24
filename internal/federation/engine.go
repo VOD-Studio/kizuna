@@ -41,6 +41,7 @@ type Site interface {
 	UpdateReadReceipt(ctx context.Context, localRoomID string, req adapterv1.UpdateReadReceiptRequest) (adapterv1.ReadReceipt, error)
 	PushEphemeral(ctx context.Context, localRoomID string, req adapterv1.EphemeralEventRequest) error
 	GetLocalUser(ctx context.Context, localUserID string) (adapterv1.LocalUser, error)
+	ListBotCommands(ctx context.Context, localUserID, localRoomID string) (adapterv1.BotCommandListResponse, error)
 	ListFederatedRooms(ctx context.Context, after string, limit int) (adapterv1.RoomListResponse, error)
 	GetRoom(ctx context.Context, localRoomID string) (adapterv1.Room, error)
 	ListRoomMembers(ctx context.Context, localRoomID string) (adapterv1.RoomMemberListResponse, error)
@@ -66,6 +67,7 @@ type Remote interface {
 	Transfer(ctx context.Context, peer, room string, req protocol.TransferRequest) (protocol.TransferResponse, error)
 	KnockResult(ctx context.Context, peer string, req protocol.KnockResult) error
 	Directory(ctx context.Context, peer, after string, limit int) (protocol.DirectoryResponse, error)
+	BotCommands(ctx context.Context, peer, room, user string) (protocol.BotCommandsResponse, error)
 	PeeringRequest(ctx context.Context, peer string, req protocol.PeeringRequest) (protocol.PeeringResponse, error)
 }
 

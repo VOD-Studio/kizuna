@@ -32,6 +32,7 @@ type Handler interface {
 	KnockResult(ctx context.Context, origin string, req protocol.KnockResult) *protocol.Error
 	Transfer(ctx context.Context, origin, room string, req protocol.TransferRequest) (protocol.TransferResponse, *protocol.Error)
 	Directory(ctx context.Context, after string, limit int) (protocol.DirectoryResponse, *protocol.Error)
+	BotCommands(ctx context.Context, origin, room, user string) (protocol.BotCommandsResponse, *protocol.Error)
 	// PeeringCapacity 在抓取申请方公钥之前检查是否还能受理对接申请。
 	PeeringCapacity(ctx context.Context) *protocol.Error
 	// PeeringRequest 受理已验证域名所有权的对接申请；domain 尚不在白名单内。
@@ -73,6 +74,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST "+protocol.PathPrefix+"/rooms/{room}/knock", s.signed(GroupSubmit, 64<<10, s.handleKnock))
 	mux.HandleFunc("POST "+protocol.PathPrefix+"/rooms/{room}/transfer", s.signed(GroupSubmit, 256<<10, s.handleTransfer))
 	mux.HandleFunc("GET "+protocol.PathPrefix+"/directory", s.signed(GroupProfile, 0, s.handleDirectory))
+	mux.HandleFunc("GET "+protocol.PathPrefix+"/rooms/{room}/members/{user}/commands", s.signed(GroupProfile, 0, s.handleBotCommands))
 	mux.HandleFunc("POST "+protocol.PathPrefix+"/peering/request", s.handlePeeringRequest)
 	mux.HandleFunc("POST "+protocol.PathPrefix+"/knocks/result", s.signed(GroupSubmit, 64<<10, s.handleKnockResult))
 	mux.HandleFunc(protocol.PathPrefix+"/", func(w http.ResponseWriter, _ *http.Request) {
@@ -284,6 +286,15 @@ func (s *Server) handleDirectory(w http.ResponseWriter, r *http.Request, _ strin
 		}
 	}
 	resp, perr := s.handler.Directory(r.Context(), q.Get("after"), limit)
+	if perr != nil {
+		protocol.WriteError(w, perr)
+		return
+	}
+	protocol.WriteJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleBotCommands(w http.ResponseWriter, r *http.Request, origin string, _ []byte) {
+	resp, perr := s.handler.BotCommands(r.Context(), origin, r.PathValue("room"), r.PathValue("user"))
 	if perr != nil {
 		protocol.WriteError(w, perr)
 		return
