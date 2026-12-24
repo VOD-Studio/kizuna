@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -78,10 +80,31 @@ func (c *KeyCache) Key(ctx context.Context, domain, kid string) (ed25519.PublicK
 			return nil, ErrKeyNotFound
 		}
 	}
-	if (!k.NotBefore.IsZero() && now.Add(5*time.Minute).Before(k.NotBefore)) || (!k.ExpiresAt.IsZero() && !now.Before(k.ExpiresAt)) {
+	if !usableKey(k, now) {
 		return nil, ErrKeyNotFound
 	}
 	return ed25519.PublicKey(k.PublicKey), nil
+}
+
+// usableKey 判断公钥此刻是否在有效期内；生效时间容忍 5 分钟时钟误差。
+func usableKey(k store.PeerKey, now time.Time) bool {
+	return (k.NotBefore.IsZero() || !now.Add(5*time.Minute).Before(k.NotBefore)) && (k.ExpiresAt.IsZero() || now.Before(k.ExpiresAt))
+}
+
+// decodeKeys 解析 well-known 中可用于验签的公钥，跳过格式不合规或已停用的条目。
+func decodeKeys(domain string, published []protocol.WellKnownKey, now time.Time) map[string]store.PeerKey {
+	out := make(map[string]store.PeerKey, len(published))
+	for _, k := range published {
+		pub, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(k.PublicKey, "="))
+		if err != nil || len(pub) != ed25519.PublicKeySize || k.Alg != keys.AlgEd25519 || !fedid.ValidKID(k.KID) {
+			continue
+		}
+		if k.Status != keys.StatusActive && k.Status != keys.StatusVerifyOnly {
+			continue
+		}
+		out[k.KID] = store.PeerKey{Domain: domain, KID: k.KID, PublicKey: pub, Status: k.Status, NotBefore: k.NotBefore, ExpiresAt: k.ExpiresAt, FetchedAt: now}
+	}
+	return out
 }
 
 // Capabilities 返回对端声明的能力（可能为陈旧缓存）。
@@ -161,21 +184,9 @@ func (c *KeyCache) load(ctx context.Context, domain string, allowStored bool) (*
 	if err != nil {
 		return nil, err
 	}
-	e := &peerEntry{keys: map[string]store.PeerKey{}, capabilities: append([]string{}, wk.Capabilities...), expiresAt: now.Add(ttl), lastFetch: now}
-	var persisted []store.PeerKey
-	for _, k := range wk.Keys {
-		pub, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(k.PublicKey, "="))
-		if err != nil || len(pub) != ed25519.PublicKeySize || k.Alg != keys.AlgEd25519 || !fedid.ValidKID(k.KID) {
-			continue
-		}
-		if k.Status != keys.StatusActive && k.Status != keys.StatusVerifyOnly {
-			continue
-		}
-		pk := store.PeerKey{Domain: domain, KID: k.KID, PublicKey: pub, Status: k.Status, NotBefore: k.NotBefore, ExpiresAt: k.ExpiresAt, FetchedAt: now}
-		e.keys[k.KID] = pk
-		persisted = append(persisted, pk)
-	}
+	e := &peerEntry{keys: decodeKeys(domain, wk.Keys, now), capabilities: append([]string{}, wk.Capabilities...), expiresAt: now.Add(ttl), lastFetch: now}
 	if c.store != nil {
+		persisted := slices.Collect(maps.Values(e.keys))
 		_ = c.store.Update(ctx, func(tx store.Tx) error { return tx.ReplacePeerKeys(ctx, domain, persisted) })
 	}
 	return e, nil
@@ -187,12 +198,16 @@ func (c *KeyCache) FetchWellKnown(ctx context.Context, domain string) (protocol.
 	if !ok {
 		return protocol.WellKnown{}, 0, fmt.Errorf("peer %s is not allowed", domain)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, peer.Endpoint.String()+protocol.WellKnownPath, nil)
+	return fetchWellKnown(ctx, c.http, peer.Endpoint.String(), domain)
+}
+
+func fetchWellKnown(ctx context.Context, client *http.Client, origin, domain string) (protocol.WellKnown, time.Duration, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+protocol.WellKnownPath, nil) //nolint:gosec // origin 是白名单端点；对接申请的域名由 Discovery 的客户端拒绝非公网地址。
 	if err != nil {
 		return protocol.WellKnown{}, 0, err
 	}
 	req.Header.Set("Accept", "application/json")
-	resp, err := c.http.Do(req)
+	resp, err := client.Do(req) //nolint:gosec // 同上。
 	if err != nil {
 		return protocol.WellKnown{}, 0, fmt.Errorf("fetch well-known from %s: %w", domain, err)
 	}

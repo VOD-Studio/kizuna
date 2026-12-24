@@ -63,6 +63,7 @@ type Remote interface {
 	Knock(ctx context.Context, owner, room string, req protocol.KnockRequest) (protocol.KnockResponse, error)
 	KnockResult(ctx context.Context, peer string, req protocol.KnockResult) error
 	Directory(ctx context.Context, peer, after string, limit int) (protocol.DirectoryResponse, error)
+	PeeringRequest(ctx context.Context, peer string, req protocol.PeeringRequest) (protocol.PeeringResponse, error)
 }
 
 // Options 配置联邦引擎。
@@ -100,6 +101,8 @@ type Options struct {
 	UserSubmitBurst int
 	// KnockTTL 是持有方保留待审入群申请的时长，默认 7 天（ADR-0015）。
 	KnockTTL time.Duration
+	// MaxPeerRequests 是待审对接申请的数量上限，默认 100（ADR-0014）。
+	MaxPeerRequests int
 }
 
 // Engine 是联邦引擎。
@@ -124,7 +127,8 @@ type Engine struct {
 	limits            config.Limits
 	userSubmitLimiter *s2s.TokenBucketLimiter
 
-	knockTTL time.Duration
+	knockTTL        time.Duration
+	maxPeerRequests int
 
 	knockWake    chan struct{}
 	applyWake    chan struct{}
@@ -169,6 +173,10 @@ func New(o Options) *Engine {
 	if knockTTL <= 0 {
 		knockTTL = 7 * 24 * time.Hour
 	}
+	maxPeerRequests := o.MaxPeerRequests
+	if maxPeerRequests <= 0 {
+		maxPeerRequests = 100
+	}
 	nowFn := func() time.Time { return o.Now().UTC() }
 	e := &Engine{
 		domain: o.Domain, peers: slices.Clone(o.Peers), peerSet: o.PeerSet, media: o.Media, metrics: o.Metrics,
@@ -179,6 +187,7 @@ func New(o Options) *Engine {
 		limits:            o.Limits,
 		userSubmitLimiter: s2s.NewTokenBucketLimiter(o.UserSubmitRate, o.UserSubmitBurst, nowFn),
 		knockTTL:          knockTTL,
+		maxPeerRequests:   maxPeerRequests,
 		knockWake:         make(chan struct{}, 1),
 		applyWake:         make(chan struct{}, 1), refreshWake: make(chan struct{}, 1),
 		deliverWake: map[string]chan struct{}{}, submitWake: map[string]chan struct{}{},
@@ -479,6 +488,7 @@ func (e *Engine) runMaintenance(ctx context.Context) {
 		case <-t.C:
 			e.closeExpiredPollsStep(ctx)
 			e.purgeKnocks(ctx)
+			e.purgePeerRequests(ctx)
 		}
 	}
 }

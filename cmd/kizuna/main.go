@@ -13,7 +13,7 @@ import (
 // controlCommands 列出经本地接口控制运行中边车的子命令。
 var controlCommands = map[string][]string{
 	"room":         {"list", "federate", "unfederate", "join", "knock", "directory"},
-	"peers":        {"list", "add", "remove"},
+	"peers":        {"list", "add", "remove", "request", "requests", "approve", "reject"},
 	"blocks":       {"list", "add", "remove"},
 	"dead-letters": {"list", "replay", "delete"},
 	"profiles":     {"refresh"},
@@ -68,7 +68,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  serve               运行边车（--config 配置文件）")
 	fmt.Fprintln(w, "  keys                管理签名密钥：init、prepare、activate、retire、list")
 	fmt.Fprintln(w, "  room                房间联邦管理：list、federate、unfederate、join、knock、directory")
-	fmt.Fprintln(w, "  peers               对端白名单管理：list、add、remove")
+	fmt.Fprintln(w, "  peers               对端白名单与对接申请：list、add、remove、request、requests、approve、reject")
 	fmt.Fprintln(w, "  blocks              屏蔽列表管理：list、add、remove")
 	fmt.Fprintln(w, "  dead-letters        死信管理：list、replay、delete")
 	fmt.Fprintln(w, "  profiles refresh    立即重拉远端影子用户资料与头像链接（可选 --user）")

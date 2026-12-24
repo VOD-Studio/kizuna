@@ -114,6 +114,7 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts ...Opti
 		UserSubmitRate:    cfg.RateLimit.UserSubmit.Rate,
 		UserSubmitBurst:   cfg.RateLimit.UserSubmit.Burst,
 		KnockTTL:          cfg.Tuning.KnockTTL,
+		MaxPeerRequests:   cfg.Peering.MaxPending,
 	})
 
 	a := &App{cfg: cfg, log: log, now: o.now, db: db, keys: km, peers: peers, media: mediaProxy, metrics: metrics, engine: engine}
@@ -124,6 +125,13 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts ...Opti
 	})
 	s2sServer := s2s.NewServer(verifier, engine, a.wellKnown, log)
 	s2sServer.SetRateLimiter(s2s.NewGroupLimiter(cfg.RateLimit, o.now, metrics.ObserveRateLimited))
+	if cfg.Peering.AcceptRequests {
+		s2sServer.SetPeeringGate(&s2s.PeeringGate{
+			Discovery: s2s.NewDiscovery(cfg.Peering.InsecureDomains, min(cfg.Tuning.RequestTimeout, 10*time.Second)),
+			Limiter:   s2s.NewTokenBucketLimiter(cfg.Peering.Rate, cfg.Peering.Burst, o.now),
+			OnLimited: metrics.ObserveRateLimited,
+		})
+	}
 	a.public = s2sServer.Routes()
 	a.local = a.localRoutes()
 	return a, nil
@@ -165,6 +173,9 @@ func (a *App) Run(ctx context.Context, publicLn, localLn net.Listener) error {
 	defer a.media.Close()
 	if insecure := a.cfg.InsecurePeers(); len(insecure) > 0 {
 		a.log.Warn("plain HTTP is allowed for some peers; use only during integration (ADR-0006)", "peers", insecure)
+	}
+	if insecure := a.cfg.Peering.InsecureDomains; a.cfg.Peering.AcceptRequests && len(insecure) > 0 {
+		a.log.Warn("peering requests of some domains are verified over plain HTTP; use only during integration (ADR-0006)", "domains", insecure)
 	}
 	var (
 		err error

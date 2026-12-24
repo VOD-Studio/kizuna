@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,6 +61,18 @@ type AddPeerRequest struct {
 	Domain            string `json:"domain"`
 	Endpoint          string `json:"endpoint"`
 	AllowInsecureHTTP bool   `json:"allow_insecure_http,omitempty"`
+}
+
+// RequestPeeringRequest 是代本站向对端提交对接申请的请求体（ADR-0014）。
+type RequestPeeringRequest struct {
+	// Domain 是对端联邦域名。必填。
+	Domain string `json:"domain"`
+	// Endpoint 是对端边车 origin；可选，默认 https://<domain>。
+	Endpoint string `json:"endpoint,omitempty"`
+	// Message 是给对端运维的留言；可选，最多 1024 字节。
+	Message string `json:"message,omitempty"`
+	// AllowInsecureHTTP 允许该对端使用明文 HTTP，仅限联调期（ADR-0006）。
+	AllowInsecureHTTP bool `json:"allow_insecure_http,omitempty"`
 }
 
 // BlockRequest 是新增用户或服务器屏蔽的请求体。
@@ -256,6 +269,44 @@ func (a *App) handleRemovePeer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "removed", "domain": domain})
+}
+
+func (a *App) handleRequestPeering(w http.ResponseWriter, r *http.Request) {
+	var req RequestPeeringRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Domain == "" {
+		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, "domain is required", false)
+		return
+	}
+	res, perr := a.engine.RequestPeering(r.Context(), config.Peer{Domain: req.Domain, Endpoint: req.Endpoint, AllowInsecureHTTP: req.AllowInsecureHTTP}, req.Message)
+	if perr != nil {
+		writeProtocolError(w, perr)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (a *App) handleListPeerRequests(w http.ResponseWriter, r *http.Request) {
+	items, err := a.engine.ListPeerRequests(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, adapterv1.ErrorCodeInternalError, err.Error(), true)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (a *App) handleDecidePeerRequest(decide func(context.Context, string) error, status string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		domain := r.PathValue("domain")
+		if err := decide(r.Context(), domain); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				writeError(w, http.StatusNotFound, adapterv1.ErrorCodeNotFound, "peering request not found", false)
+				return
+			}
+			writeError(w, http.StatusInternalServerError, adapterv1.ErrorCodeInternalError, err.Error(), true)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": status, "domain": domain})
+	}
 }
 
 func (a *App) handleListKeys(w http.ResponseWriter, _ *http.Request) {

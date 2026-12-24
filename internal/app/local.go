@@ -30,6 +30,10 @@ const (
 	PathPublicMedia     = "/media/{media_id}"
 	PathPeers           = "/local/v1/peers"
 	PathPeerItem        = "/local/v1/peers/{domain}"
+	PathPeerRequest     = "/local/v1/peers/request"
+	PathPeerRequests    = "/local/v1/peers/requests"
+	PathPeerApprove     = "/local/v1/peers/requests/{domain}/approve"
+	PathPeerReject      = "/local/v1/peers/requests/{domain}/reject"
 	PathKeys            = "/local/v1/keys"
 	PathKeysPrepare     = "/local/v1/keys/prepare"
 	PathKeyActivate     = "/local/v1/keys/{kid}/activate"
@@ -98,6 +102,10 @@ func (a *App) localRoutes() http.Handler {
 	mux.HandleFunc("GET "+PathPeers, a.auth(a.handleListPeers))
 	mux.HandleFunc("POST "+PathPeers, a.auth(a.handleAddPeer))
 	mux.HandleFunc("DELETE "+PathPeerItem, a.auth(a.handleRemovePeer))
+	mux.HandleFunc("POST "+PathPeerRequest, a.auth(a.handleRequestPeering))
+	mux.HandleFunc("GET "+PathPeerRequests, a.auth(a.handleListPeerRequests))
+	mux.HandleFunc("POST "+PathPeerApprove, a.auth(a.handleDecidePeerRequest(a.engine.ApprovePeerRequest, "approved")))
+	mux.HandleFunc("POST "+PathPeerReject, a.auth(a.handleDecidePeerRequest(a.engine.RejectPeerRequest, "rejected")))
 	mux.HandleFunc("GET "+PathKeys, a.auth(a.handleListKeys))
 	mux.HandleFunc("POST "+PathKeysPrepare, a.auth(a.handlePrepareKey))
 	mux.HandleFunc("POST "+PathKeyActivate, a.auth(a.handleActivateKey))

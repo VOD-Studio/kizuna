@@ -48,6 +48,8 @@ type Stats struct {
 	UndeliveredEvents int64 `json:"undelivered_events"`
 	// DeadLetters 是当前死信表中的事件总数。
 	DeadLetters int `json:"dead_letters"`
+	// PendingPeerRequests 是等待运维处理的对接申请数。
+	PendingPeerRequests int `json:"pending_peer_requests"`
 }
 
 // Stats 汇总运行状态。
@@ -78,6 +80,9 @@ func (e *Engine) Stats(ctx context.Context) (Stats, error) {
 			s.UnappliedEvents += r.LastSeq - r.AppliedSeq
 		}
 		if s.PendingSubmits, err = tx.CountSubmits(ctx); err != nil {
+			return err
+		}
+		if s.PendingPeerRequests, err = tx.CountPeerRequests(ctx, store.PeerRequestPending); err != nil {
 			return err
 		}
 		s.DeadLetters, err = tx.CountDeadLetters(ctx)

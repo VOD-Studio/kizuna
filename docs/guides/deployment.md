@@ -87,6 +87,39 @@ curl -s https://site-b.example/.well-known/kizuna | jq '.server, .capabilities, 
 
 `capabilities` 是边车已实现的能力与站点声明能力的交集；对端不支持某项扩展能力时自动按 `fallback_text` 降级显示。
 
+### 通过对接申请建立联邦
+
+不想线下交换端点时，可由一方提交申请、另一方审批（[ADR-0014](../adr/0014-peering-requests.md)）。
+
+接收方在配置中开启端点并重启边车：
+
+```yaml
+peering:
+  accept_requests: true
+```
+
+申请方提交申请，这一步会同时把对方加入自己的白名单（申请失败则撤销）：
+
+```bash
+kizuna peers request --config /etc/kizuna/config.yaml --domain site-a.example --message "希望联通技术交流群"
+```
+
+接收方查看并处理：
+
+```bash
+kizuna peers requests --config /etc/kizuna/config.yaml
+```
+
+```bash
+kizuna peers approve --config /etc/kizuna/config.yaml --domain site-b.example
+```
+
+- 批准立即生效且重启后保留，双方即可建立联邦房间。申请方再次执行 `peers request` 得到 `accepted` 即说明已获批准。
+- 拒绝用 `kizuna peers reject`；该域名之后的申请直接返回 `403`，需要时仍可 `approve`。整台服务器屏蔽用 `kizuna blocks add --kind server`。
+- 批准前核对列表中的 `domain` 与 `endpoint`：域名所有权已验证，但 `message` 是对方自填内容。
+- 申请方的 `https://<联邦域名>/.well-known/kizuna` 必须能从公网直接访问且不经重定向，边车不在该主机时由反向代理转发此路径。接收方的边车需要能直连公网 443 端口，此抓取不走 HTTP 代理。
+- 待审数量见 `kizuna status` 的 `pending_peer_requests`；30 天无人处理的申请自动清除。
+
 ## 5. 运维与监控
 
 | 任务 | CLI / 内网接口（8449，Bearer 鉴权） |
@@ -99,6 +132,8 @@ curl -s https://site-b.example/.well-known/kizuna | jq '.server, .capabilities, 
 | 代本站用户提交入群申请 | `kizuna room knock --room <联邦房间 ID> --actor <本地用户 ID> [--reason <理由>]`（`POST /local/v1/rooms/knock`） |
 | 查询对端的房间目录 | `kizuna room directory --domain <对端域名>`（`GET /local/v1/directory`） |
 | 白名单对端动态管理 | `kizuna peers list\|add\|remove`（`/local/v1/peers`） |
+| 向对端提交对接申请 | `kizuna peers request --domain <对端域名> [--endpoint <origin>] [--message <留言>]`（`POST /local/v1/peers/request`） |
+| 查看与处理收到的对接申请 | `kizuna peers requests`、`kizuna peers approve\|reject --domain <申请方域名>`（`GET /local/v1/peers/requests`、`POST /local/v1/peers/requests/{domain}/approve\|reject`） |
 | 用户/服务器屏蔽与解封 | `kizuna blocks list\|add\|remove`（`/local/v1/blocks`；解封服务器自动补发） |
 | 死信查看、重放与清理 | `kizuna dead-letters list\|replay\|delete`（`/local/v1/dead-letters`） |
 | 立即刷新影子用户资料 | `kizuna profiles refresh [--user <name@domain>]`（`POST /local/v1/profiles/refresh`） |
@@ -118,7 +153,7 @@ scrape_configs:
 核心指标：
 - 队列深度：`kizuna_submit_queue_depth`、`kizuna_undelivered_events`、`kizuna_unapplied_events`、`kizuna_dead_letters_total`
 - 投递延迟与失败率：`kizuna_delivery_duration_seconds`（Histogram）、`kizuna_deliveries_total{result="success|error"}`、`kizuna_submits_total{result="success|error"}`
-- 治理、限流与媒体代理：`kizuna_blocked_events_total{kind="user|server"}`、`kizuna_rate_limited_total{group="submit|deliver|backfill|ephemeral|media|profile|user_submit"}`、`kizuna_media_proxy_requests_total{result="hit|miss|rejected|error"}`
+- 治理、限流与媒体代理：`kizuna_blocked_events_total{kind="user|server"}`、`kizuna_rate_limited_total{group="submit|deliver|backfill|ephemeral|media|profile|user_submit|peering"}`、`kizuna_media_proxy_requests_total{result="hit|miss|rejected|error"}`
 
 ### 内容上限、限流与独立媒体域名配置
 

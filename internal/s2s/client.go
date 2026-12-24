@@ -169,6 +169,13 @@ func (c *Client) Directory(ctx context.Context, peer, after string, limit int) (
 	return resp, err
 }
 
+// PeeringRequest 向对端提交对接申请。
+func (c *Client) PeeringRequest(ctx context.Context, peer string, req protocol.PeeringRequest) (protocol.PeeringResponse, error) {
+	var resp protocol.PeeringResponse
+	err := c.do(ctx, peer, http.MethodPost, "/peering/request", nil, req, &resp)
+	return resp, err
+}
+
 // resignDelay 是收到 SIGNATURE_EXPIRED 后重签前的等待：created 精确到秒，须跨过对端启动的那一秒。
 const resignDelay = time.Second
 

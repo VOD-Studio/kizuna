@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -151,13 +152,14 @@ func runControl(cmd string, args []string, stdout, stderr io.Writer) int {
 	cfgPath := fs.String("config", defaultConfigPath, "配置文件路径（读取 server.local_listen 与共享密钥）")
 	room := fs.String("room", "", "room federate/unfederate：本地房间 ID；room join/knock：联邦房间 ID")
 	actor := fs.String("actor", "", "room federate/unfederate/join/knock：发起操作的本地用户 ID")
-	domain := fs.String("domain", "", "peers add/remove：对端联邦域名；room join/knock：持有方域名（可选）；room directory：要查询的对端域名")
-	endpoint := fs.String("endpoint", "", "peers add：对端边车 origin URL")
-	insecure := fs.Bool("allow-insecure-http", false, "peers add：允许该对端明文 HTTP（仅联调）")
+	domain := fs.String("domain", "", "peers add/remove/request/approve/reject：对端联邦域名；room join/knock：持有方域名（可选）；room directory：要查询的对端域名")
+	endpoint := fs.String("endpoint", "", "peers add/request：对端边车 origin URL（request 默认 https://<域名>）")
+	insecure := fs.Bool("allow-insecure-http", false, "peers add/request：允许该对端明文 HTTP（仅联调）")
 	kind := fs.String("kind", "", "blocks add/remove：屏蔽类型（user 或 server）")
 	target := fs.String("target", "", "blocks add/remove：目标用户地址或服务器域名")
 	reason := fs.String("reason", "", "blocks add：屏蔽原因说明；room knock：申请理由")
 	id := fs.Int64("id", 0, "dead-letters replay/delete：死信 ID")
+	message := fs.String("message", "", "peers request：给对端运维的留言")
 	limit := fs.Int("limit", 50, "dead-letters list：返回条数上限")
 	user := fs.String("user", "", "profiles refresh：指定刷新单个远端用户（name@domain），留空刷新全部")
 	if err := fs.Parse(args); err != nil {
@@ -220,6 +222,23 @@ func runControl(cmd string, args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		method, path = http.MethodDelete, app.PathPeers+"/"+url.PathEscape(*domain)
+	case "peers request":
+		if *domain == "" {
+			fmt.Fprintln(stderr, "用法: kizuna peers request --domain <对端域名> [--endpoint <origin>] [--message <留言>]")
+			return 2
+		}
+		method, path, body = http.MethodPost, app.PathPeerRequest, app.RequestPeeringRequest{
+			Domain: *domain, Endpoint: *endpoint, Message: *message, AllowInsecureHTTP: *insecure,
+		}
+	case "peers requests":
+		method, path = http.MethodGet, app.PathPeerRequests
+	case "peers approve", "peers reject":
+		decision := strings.TrimPrefix(cmd, "peers ")
+		if *domain == "" {
+			fmt.Fprintf(stderr, "用法: kizuna peers %s --domain <申请方域名>\n", decision)
+			return 2
+		}
+		method, path = http.MethodPost, app.PathPeerRequests+"/"+url.PathEscape(*domain)+"/"+decision
 	case "blocks list":
 		method, path = http.MethodGet, app.PathBlocks
 	case "blocks add":

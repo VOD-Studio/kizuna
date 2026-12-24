@@ -34,6 +34,17 @@ peers:
     # 仅限对端尚无证书的联调期（ADR-0006）；上线前删除。
     # allow_insecure_http: true
 
+# 对接申请（ADR-0014）：开启后其他服务器可以提交签名申请，由运维用 kizuna peers approve 批准进白名单。
+peering:
+  accept_requests: false
+  # 待审申请的数量上限。
+  max_pending: 100
+  # 全部来源合计的申请频率（每秒令牌数与桶容量）；每份申请会触发一次对外抓取，不宜放宽。
+  rate: 0.1
+  burst: 10
+  # 仅限联调期：允许以明文 HTTP 与内网地址验证这些申请域名（ADR-0006）。
+  # insecure_domains: [site-b.example]
+
 log:
   level: info
   format: json

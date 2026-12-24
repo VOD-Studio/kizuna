@@ -258,6 +258,26 @@ type UserDelivery struct {
 	CreatedAt     time.Time
 }
 
+// PeerRequestStatus 是对接申请的状态。
+type PeerRequestStatus string
+
+const (
+	// PeerRequestPending 表示等待运维处理。
+	PeerRequestPending PeerRequestStatus = "pending"
+	// PeerRequestRejected 表示已被拒绝，同一域名的后续申请直接返回 403。
+	PeerRequestRejected PeerRequestStatus = "rejected"
+)
+
+// PeerRequest 是一份已验证域名所有权的对接申请（ADR-0014）。
+type PeerRequest struct {
+	Domain    string
+	Endpoint  string
+	Message   string
+	Status    PeerRequestStatus
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
 // DynamicPeer 表示通过内网管理接口动态维护的白名单对端。
 type DynamicPeer struct {
 	Domain            string
@@ -326,6 +346,7 @@ type Tx interface {
 	PollRepo
 	GovernanceRepo
 	KnockRepo
+	PeerRequestRepo
 }
 
 // KVRepo 保存零散的单值状态（如发件箱游标）与发件箱去重表。
@@ -467,4 +488,15 @@ type KnockRepo interface {
 	ListKnocksToNotify(ctx context.Context, now time.Time, limit int) ([]Knock, error)
 	// DeleteSettledKnocks 删除 before 之前已有终态且无待发送通知的申请，返回删除数量。
 	DeleteSettledKnocks(ctx context.Context, before time.Time) (int, error)
+}
+
+// PeerRequestRepo 管理对接申请。
+type PeerRequestRepo interface {
+	UpsertPeerRequest(ctx context.Context, r PeerRequest) error
+	GetPeerRequest(ctx context.Context, domain string) (PeerRequest, error)
+	ListPeerRequests(ctx context.Context) ([]PeerRequest, error)
+	CountPeerRequests(ctx context.Context, status PeerRequestStatus) (int, error)
+	DeletePeerRequest(ctx context.Context, domain string) error
+	// DeleteStalePeerRequests 删除 before 之后再无更新的待审申请；已拒绝的申请长期保留。
+	DeleteStalePeerRequests(ctx context.Context, before time.Time) error
 }
