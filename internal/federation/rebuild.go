@@ -144,7 +144,7 @@ func (e *Engine) RebuildMappings(ctx context.Context) (RebuildReport, error) {
 			}
 			if err := tx.UpsertUserMapping(ctx, store.UserMapping{
 				FederationID: u.FederationID, LocalUserID: u.LocalUserID, DisplayName: u.DisplayName,
-				AvatarURL: u.AvatarURL, AvatarMediaID: u.AvatarMediaID, Anonymized: u.Anonymized,
+				AvatarURL: u.AvatarURL, AvatarMediaID: u.AvatarMediaID, IsBot: u.IsBot, Anonymized: u.Anonymized,
 				ProfileStale: !u.Anonymized, NextRefreshAt: nextRefresh, UpdatedAt: now,
 			}); err != nil {
 				return err
@@ -175,8 +175,19 @@ func (e *Engine) recoverMirrorRoom(ctx context.Context, tx store.Tx, rr rebuildR
 	if r.ReadOnly {
 		state = store.RoomArchived
 	}
+	joinRule := string(adapterv1.JoinRuleInvite)
+	listed, botAdmission := false, false
+	if r.Access != nil {
+		if validJoinRule(r.Access.JoinRule) {
+			joinRule = string(r.Access.JoinRule)
+		}
+		listed = r.Access.Listed
+		botAdmission = r.Access.BotAdmission
+	}
 	if err := tx.InsertRoom(ctx, store.Room{
-		ID: r.FederationRoomID, Role: store.RoleMirror, OwnerDomain: r.OwnerDomain, Kind: string(r.Kind), Name: r.Name, State: state,
+		ID: r.FederationRoomID, Role: store.RoleMirror, OwnerDomain: r.OwnerDomain, Kind: string(r.Kind),
+		Name: r.Name, Topic: r.Topic, AvatarMediaID: r.AvatarMediaID, ProfileSeq: rr.maxSeq,
+		JoinRule: joinRule, Listed: listed, BotAdmission: botAdmission, AccessSeq: rr.maxSeq, State: state,
 		LastSeq: rr.maxSeq, BaseSeq: rr.maxSeq, AppliedSeq: rr.maxSeq, BackfillNeeded: state == store.RoomActive, CreatedAt: now, UpdatedAt: now,
 	}); err != nil {
 		return err
@@ -192,7 +203,7 @@ func (e *Engine) recoverMirrorRoom(ctx context.Context, tx store.Tx, rr rebuildR
 		if user == "" {
 			continue
 		}
-		if err := tx.UpsertMember(ctx, store.Member{RoomID: r.FederationRoomID, UserID: user, Domain: fedid.Domain(user), Role: string(m.Role), Active: m.Active, SinceSeq: rr.maxSeq, UpdatedSeq: rr.maxSeq}); err != nil {
+		if err := tx.UpsertMember(ctx, store.Member{RoomID: r.FederationRoomID, UserID: user, Domain: fedid.Domain(user), Role: string(m.Role), IsBot: m.IsBot, Active: m.Active, SinceSeq: rr.maxSeq, UpdatedSeq: rr.maxSeq}); err != nil {
 			return err
 		}
 	}

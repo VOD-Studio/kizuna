@@ -138,6 +138,8 @@ func (e *Engine) handleLocal(ctx context.Context, ev adapterv1.OutboxEvent) erro
 		return e.localUnfederate(ctx, ev)
 	case adapterv1.EventRoomInvite, adapterv1.EventMemberJoin, adapterv1.EventMemberLeave:
 		return e.localMembership(ctx, ev)
+	case adapterv1.EventRoomUpdate, adapterv1.EventRoomAccess:
+		return e.localRoomSnapshot(ctx, ev)
 	case adapterv1.EventMemberKick, adapterv1.EventMemberMute, adapterv1.EventMemberRole, adapterv1.EventRoomInviteRevoke:
 		return e.localGovernance(ctx, ev)
 	case adapterv1.EventDMOpen:
@@ -232,8 +234,25 @@ func (e *Engine) localRoomFederated(ctx context.Context, ev adapterv1.OutboxEven
 		if kind == "" {
 			kind = string(adapterv1.RoomKindGroup)
 		}
+		avatarMediaID := ""
+		if info.AvatarMediaID != "" {
+			if q, qerr := e.qualifyMediaID(info.AvatarMediaID); qerr == nil {
+				avatarMediaID = q
+			}
+		}
+		joinRule := string(adapterv1.JoinRuleInvite)
+		listed, botAdmission := false, false
+		if info.Access != nil {
+			if validJoinRule(info.Access.JoinRule) {
+				joinRule = string(info.Access.JoinRule)
+			}
+			listed = info.Access.Listed
+			botAdmission = info.Access.BotAdmission
+		}
 		if err := tx.InsertRoom(ctx, store.Room{
-			ID: p.FederationRoomID, Role: store.RoleOwner, OwnerDomain: e.domain, Kind: kind, Name: info.Name,
+			ID: p.FederationRoomID, Role: store.RoleOwner, OwnerDomain: e.domain, Kind: kind,
+			Name: info.Name, Topic: info.Topic, AvatarMediaID: avatarMediaID,
+			JoinRule: joinRule, Listed: listed, BotAdmission: botAdmission,
 			State: store.RoomActive, CreatedAt: now, UpdatedAt: now,
 		}); err != nil {
 			return err
@@ -246,7 +265,10 @@ func (e *Engine) localRoomFederated(ctx context.Context, ev adapterv1.OutboxEven
 			if role == "" {
 				role = string(adapterv1.MemberRoleMember)
 			}
-			if err := tx.UpsertMember(ctx, store.Member{RoomID: p.FederationRoomID, UserID: fedid.User(m.LocalUserID, e.domain), Domain: e.domain, Role: role, Active: true}); err != nil {
+			if err := tx.UpsertMember(ctx, store.Member{
+				RoomID: p.FederationRoomID, UserID: fedid.User(m.LocalUserID, e.domain),
+				Domain: e.domain, Role: role, IsBot: m.IsBot, Active: true,
+			}); err != nil {
 				return err
 			}
 		}
@@ -271,7 +293,8 @@ func (e *Engine) localMembership(ctx context.Context, ev adapterv1.OutboxEvent) 
 		if _, _, err := fedid.ParseUser(p.TargetFederationID); err != nil {
 			return permanent(string(adapterv1.ErrorCodeInvalidRequest), "invalid invite target %q", p.TargetFederationID)
 		}
-		out.Content = mustJSON(protocol.InviteContent{Target: p.TargetFederationID, Role: string(adapterv1.MemberRoleMember), Members: []protocol.MemberEntry{}})
+		targetIsBot := e.resolveIsBot(ctx, p.TargetFederationID)
+		out.Content = mustJSON(protocol.InviteContent{Target: p.TargetFederationID, TargetIsBot: targetIsBot, Role: string(adapterv1.MemberRoleMember), Members: []protocol.MemberEntry{}})
 	case adapterv1.EventMemberJoin, adapterv1.EventMemberLeave:
 		var p adapterv1.MemberChangePayload
 		if err := json.Unmarshal(ev.Payload, &p); err != nil {
@@ -281,15 +304,19 @@ func (e *Engine) localMembership(ctx context.Context, ev adapterv1.OutboxEvent) 
 		if err != nil {
 			return err
 		}
+		targetIsBot := false
+		if ev.EventType == adapterv1.EventMemberJoin {
+			targetIsBot = e.resolveIsBot(ctx, target)
+		}
 		switch {
 		case ev.EventType == adapterv1.EventMemberJoin && target != actor:
 			// 本地用户把另一位本地用户拉入群：按邀请处理（ADR-0007）。
 			out.Type = adapterv1.EventRoomInvite
-			out.Content = mustJSON(protocol.InviteContent{Target: target, Role: string(adapterv1.MemberRoleMember), Members: []protocol.MemberEntry{}})
+			out.Content = mustJSON(protocol.InviteContent{Target: target, TargetIsBot: targetIsBot, Role: string(adapterv1.MemberRoleMember), Members: []protocol.MemberEntry{}})
 		case ev.EventType == adapterv1.EventMemberLeave && target != actor:
 			return permanent(string(adapterv1.ErrorCodeCapabilityUnsupported), "removing other members requires core.governance")
 		default:
-			out.Content = mustJSON(protocol.MemberContent{Target: target, Role: string(p.Role)})
+			out.Content = mustJSON(protocol.MemberContent{Target: target, Role: string(p.Role), IsBot: targetIsBot})
 		}
 	}
 	if strings.TrimSpace(out.FallbackText) == "" {

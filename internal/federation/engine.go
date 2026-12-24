@@ -36,6 +36,7 @@ type Site interface {
 	SetReaction(ctx context.Context, localRoomID, federationID string, req adapterv1.SetReactionRequest) (adapterv1.ReactionRecord, error)
 	ListRoomMessages(ctx context.Context, localRoomID, after string, limit int) (adapterv1.MessageListResponse, error)
 	ApplyMemberChange(ctx context.Context, localRoomID, target string, req adapterv1.MemberChangeRequest) (adapterv1.RoomMember, error)
+	UpdateRoomState(ctx context.Context, localRoomID string, req adapterv1.UpdateRoomStateRequest) (adapterv1.Room, error)
 	UpdateReadReceipt(ctx context.Context, localRoomID string, req adapterv1.UpdateReadReceiptRequest) (adapterv1.ReadReceipt, error)
 	PushEphemeral(ctx context.Context, localRoomID string, req adapterv1.EphemeralEventRequest) error
 	GetLocalUser(ctx context.Context, localUserID string) (adapterv1.LocalUser, error)

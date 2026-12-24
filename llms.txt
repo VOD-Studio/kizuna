@@ -53,6 +53,8 @@
 
 | 能力 | 方法与路径 | 说明 |
 |---|---|---|
+| `core.room.profile` / `core.room.access` | `PUT /rooms/{room_id}/state` | 代写房间全量快照（群资料、准入策略），按 `seq` 单调防回滚且不回流发件箱 |
+| `core.bot` | `PUT /shadow-users` / `GET /users/{local_user_id}` | 持久化并往返机器人标识 `is_bot`；群房间默认 `bot_admission: false` 时拒绝机器人加入 |
 | `core.media` / `ext.sticker` | `GET /media/{media_id}` | 内网返回本地图片/视频/贴纸/自定义表情/头像字节流与 `Content-Type`；可选支持 `Range`（206）与 `HEAD` 以加速大视频流式播放 |
 | `core.edit` | `PATCH /rooms/{room_id}/messages/{federation_id}` | 按 `edit_federation_id` 幂等更新正文，已撤回消息返回 `409 CONFLICT` |
 | `core.redact` | `POST /rooms/{room_id}/messages/{federation_id}/redact` | 强制执行：清空 `content`/`fallback_text`，置 `redacted: true` |
@@ -79,7 +81,7 @@
 
 站点在本地业务事务中写入 `OutboxEvent`（必填 `cursor`、`event_id`、`event_type`、`actor_local_user_id`、`occurred_at`、`payload`、`fallback_text`）：
 
-- 房间生命周期：`kizuna.room.federated`、`kizuna.room.unfederate`、`kizuna.room.invite`、`kizuna.room.invite.revoke`、`kizuna.member.join`、`kizuna.member.leave`
+- 房间生命周期：`kizuna.room.federated`、`kizuna.room.unfederate`、`kizuna.room.invite`、`kizuna.room.invite.revoke`、`kizuna.room.update`、`kizuna.room.access`、`kizuna.member.join`、`kizuna.member.leave`
 - 富消息与扩展：`kizuna.message.text`（可选 `reply_to`）、`kizuna.message.media`、`kizuna.message.edit`、`kizuna.message.redact`、`kizuna.ext.reaction.set`、`kizuna.ext.sticker`、`kizuna.ext.pat`、`kizuna.ext.poll.create` / `vote` / `close`、任意自定义 `x.<reverse-domain>.*`
 - 私聊与状态：`kizuna.dm.open`、`kizuna.read.advance`、`kizuna.ephemeral.typing`、`kizuna.ephemeral.presence`
 - 治理与身份：`kizuna.member.kick`、`kizuna.member.mute`、`kizuna.member.role`、`kizuna.user.profile`、`kizuna.user.deleted`
@@ -114,4 +116,4 @@ kizuna conformance \
   --format json
 ```
 
-可用分组：`auth`、`capabilities`、`shadow-users`、`mirror-rooms`、`write-idempotency`、`outbox`、`queries`、`compliance`、`membership`、`rebuild`、`rich-messages`、`dm`、`read-receipts`、`ephemeral`、`governance`。
+可用分组：`auth`、`capabilities`、`shadow-users`、`mirror-rooms`、`write-idempotency`、`outbox`、`queries`、`compliance`、`membership`、`rebuild`、`rich-messages`、`dm`、`read-receipts`、`ephemeral`、`governance`、`room-state`、`bots`。

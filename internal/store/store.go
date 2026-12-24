@@ -51,6 +51,20 @@ type Room struct {
 	Kind string
 	// Name 是房间名称。
 	Name string
+	// Topic 是群简介。
+	Topic string
+	// AvatarMediaID 是群头像的联邦媒体 ID（<id>@<origin_domain>）。
+	AvatarMediaID string
+	// ProfileSeq 是已生效的群资料快照最高序号，用于防旧事件回滚。
+	ProfileSeq int64
+	// JoinRule 是入群规则（invite 默认 / knock / public）。
+	JoinRule string
+	// Listed 表示房间是否列入房间目录。
+	Listed bool
+	// BotAdmission 表示房间是否允许机器人成员加入（默认 false）。
+	BotAdmission bool
+	// AccessSeq 是已生效的准入策略快照最高序号，用于防旧事件回滚。
+	AccessSeq int64
 	// State 是生命周期状态。
 	State RoomState
 	// LastSeq 对持有方是最后分配的序号，对镜像方是已连续存储的最高序号。
@@ -95,6 +109,7 @@ type Member struct {
 	// Domain 是成员所属服务器域名。
 	Domain     string
 	Role       string
+	IsBot      bool
 	Active     bool
 	Muted      bool
 	MutedUntil *time.Time
@@ -158,6 +173,8 @@ type UserMapping struct {
 	DisplayName   string
 	AvatarURL     string
 	AvatarMediaID string
+	// IsBot 标记该远端用户是否为机器人成员。
+	IsBot bool
 	// Anonymized 标记该远端账号已注销匿名化，定时与手动刷新均须跳过。
 	Anonymized bool
 	// ProfileStale 表示资料是回退值或被标记为立即重拉，需要后台重新拉取。

@@ -38,21 +38,28 @@ func (t *txn) MarkOutboxSeen(ctx context.Context, eventID string, now time.Time)
 
 // --- RoomRepo ---
 
-const roomColumns = `room_id, role, owner_domain, kind, name, state, last_seq, base_seq, applied_seq,
+const roomColumns = `room_id, role, owner_domain, kind, name, topic, avatar_media_id, profile_seq,
+	join_rule, listed, bot_admission, access_seq, state, last_seq, base_seq, applied_seq,
 	apply_attempts, apply_next_at, apply_error, backfill_needed, backfill_attempts, backfill_next_at, created_at, updated_at`
 
 func scanRoom(row interface{ Scan(...any) error }) (store.Room, error) {
 	var (
 		r                                        store.Room
 		role, state                              string
+		listed, botAdmission, backfillNeeded     int
 		applyNext, backfillNext, created, update int64
-		backfillNeeded                           int
 	)
-	err := row.Scan(&r.ID, &role, &r.OwnerDomain, &r.Kind, &r.Name, &state, &r.LastSeq, &r.BaseSeq, &r.AppliedSeq,
+	err := row.Scan(&r.ID, &role, &r.OwnerDomain, &r.Kind, &r.Name, &r.Topic, &r.AvatarMediaID, &r.ProfileSeq,
+		&r.JoinRule, &listed, &botAdmission, &r.AccessSeq, &state, &r.LastSeq, &r.BaseSeq, &r.AppliedSeq,
 		&r.ApplyAttempts, &applyNext, &r.ApplyError, &backfillNeeded, &r.BackfillAttempts, &backfillNext, &created, &update)
 	if err != nil {
 		return store.Room{}, notFound(err)
 	}
+	if r.JoinRule == "" {
+		r.JoinRule = "invite"
+	}
+	r.Listed = listed == 1
+	r.BotAdmission = botAdmission == 1
 	r.Role = store.Role(role)
 	r.State = store.RoomState(state)
 	r.ApplyNextAt = fromMillis(applyNext)
@@ -68,8 +75,13 @@ func (t *txn) GetRoom(ctx context.Context, roomID string) (store.Room, error) {
 }
 
 func (t *txn) InsertRoom(ctx context.Context, r store.Room) error {
-	_, err := t.tx.ExecContext(ctx, `INSERT INTO rooms (`+roomColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.ID, string(r.Role), r.OwnerDomain, r.Kind, r.Name, string(r.State), r.LastSeq, r.BaseSeq, r.AppliedSeq,
+	joinRule := r.JoinRule
+	if joinRule == "" {
+		joinRule = "invite"
+	}
+	_, err := t.tx.ExecContext(ctx, `INSERT INTO rooms (`+roomColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, string(r.Role), r.OwnerDomain, r.Kind, r.Name, r.Topic, r.AvatarMediaID, r.ProfileSeq,
+		joinRule, boolInt(r.Listed), boolInt(r.BotAdmission), r.AccessSeq, string(r.State), r.LastSeq, r.BaseSeq, r.AppliedSeq,
 		r.ApplyAttempts, millis(r.ApplyNextAt), r.ApplyError, boolInt(r.BackfillNeeded), r.BackfillAttempts, millis(r.BackfillNextAt),
 		millis(r.CreatedAt), millis(r.UpdatedAt))
 	if isUniqueViolation(err) {
@@ -79,10 +91,17 @@ func (t *txn) InsertRoom(ctx context.Context, r store.Room) error {
 }
 
 func (t *txn) UpdateRoom(ctx context.Context, r store.Room) error {
-	res, err := t.tx.ExecContext(ctx, `UPDATE rooms SET role = ?, owner_domain = ?, kind = ?, name = ?, state = ?,
-		last_seq = ?, base_seq = ?, applied_seq = ?, apply_attempts = ?, apply_next_at = ?, apply_error = ?,
+	joinRule := r.JoinRule
+	if joinRule == "" {
+		joinRule = "invite"
+	}
+	res, err := t.tx.ExecContext(ctx, `UPDATE rooms SET role = ?, owner_domain = ?, kind = ?, name = ?,
+		topic = ?, avatar_media_id = ?, profile_seq = ?, join_rule = ?, listed = ?, bot_admission = ?, access_seq = ?,
+		state = ?, last_seq = ?, base_seq = ?, applied_seq = ?, apply_attempts = ?, apply_next_at = ?, apply_error = ?,
 		backfill_needed = ?, backfill_attempts = ?, backfill_next_at = ?, updated_at = ? WHERE room_id = ?`,
-		string(r.Role), r.OwnerDomain, r.Kind, r.Name, string(r.State), r.LastSeq, r.BaseSeq, r.AppliedSeq,
+		string(r.Role), r.OwnerDomain, r.Kind, r.Name,
+		r.Topic, r.AvatarMediaID, r.ProfileSeq, joinRule, boolInt(r.Listed), boolInt(r.BotAdmission), r.AccessSeq,
+		string(r.State), r.LastSeq, r.BaseSeq, r.AppliedSeq,
 		r.ApplyAttempts, millis(r.ApplyNextAt), r.ApplyError, boolInt(r.BackfillNeeded), r.BackfillAttempts,
 		millis(r.BackfillNextAt), millis(r.UpdatedAt), r.ID)
 	if err != nil {
@@ -203,17 +222,18 @@ func (t *txn) MaxStoredSeq(ctx context.Context, roomID string) (int64, error) {
 
 // --- MemberRepo ---
 
-const memberColumns = `room_id, user_id, user_domain, role, active, muted, muted_until, since_seq, updated_seq`
+const memberColumns = `room_id, user_id, user_domain, role, is_bot, active, muted, muted_until, since_seq, updated_seq`
 
 func scanMember(row interface{ Scan(...any) error }) (store.Member, error) {
 	var (
-		m             store.Member
-		active, muted int
-		mutedUntil    sql.NullInt64
+		m                    store.Member
+		isBot, active, muted int
+		mutedUntil           sql.NullInt64
 	)
-	if err := row.Scan(&m.RoomID, &m.UserID, &m.Domain, &m.Role, &active, &muted, &mutedUntil, &m.SinceSeq, &m.UpdatedSeq); err != nil {
+	if err := row.Scan(&m.RoomID, &m.UserID, &m.Domain, &m.Role, &isBot, &active, &muted, &mutedUntil, &m.SinceSeq, &m.UpdatedSeq); err != nil {
 		return store.Member{}, notFound(err)
 	}
+	m.IsBot = isBot == 1
 	m.Active = active == 1
 	m.Muted = muted == 1
 	if mutedUntil.Valid {
@@ -228,11 +248,11 @@ func (t *txn) UpsertMember(ctx context.Context, m store.Member) error {
 	if m.MutedUntil != nil {
 		mutedUntil = millis(*m.MutedUntil)
 	}
-	_, err := t.tx.ExecContext(ctx, `INSERT INTO members (`+memberColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	_, err := t.tx.ExecContext(ctx, `INSERT INTO members (`+memberColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (room_id, user_id) DO UPDATE SET user_domain = excluded.user_domain, role = excluded.role,
-			active = excluded.active, muted = excluded.muted, muted_until = excluded.muted_until,
+			is_bot = excluded.is_bot, active = excluded.active, muted = excluded.muted, muted_until = excluded.muted_until,
 			since_seq = excluded.since_seq, updated_seq = excluded.updated_seq`,
-		m.RoomID, m.UserID, m.Domain, m.Role, boolInt(m.Active), boolInt(m.Muted), mutedUntil, m.SinceSeq, m.UpdatedSeq)
+		m.RoomID, m.UserID, m.Domain, m.Role, boolInt(m.IsBot), boolInt(m.Active), boolInt(m.Muted), mutedUntil, m.SinceSeq, m.UpdatedSeq)
 	return err
 }
 
@@ -448,16 +468,17 @@ func (t *txn) GetRoomIDByLocal(ctx context.Context, localRoomID string) (string,
 
 func (t *txn) GetUserMapping(ctx context.Context, federationID string) (store.UserMapping, error) {
 	var (
-		u                 store.UserMapping
-		stale, anonymized int
-		next, updateAt    int64
+		u                        store.UserMapping
+		isBot, stale, anonymized int
+		next, updateAt           int64
 	)
-	err := t.tx.QueryRowContext(ctx, `SELECT federation_id, local_user_id, display_name, avatar_url, avatar_media_id, anonymized, profile_stale, refresh_attempts, next_refresh_at, updated_at
+	err := t.tx.QueryRowContext(ctx, `SELECT federation_id, local_user_id, display_name, avatar_url, avatar_media_id, is_bot, anonymized, profile_stale, refresh_attempts, next_refresh_at, updated_at
 		FROM user_map WHERE federation_id = ?`, federationID).
-		Scan(&u.FederationID, &u.LocalUserID, &u.DisplayName, &u.AvatarURL, &u.AvatarMediaID, &anonymized, &stale, &u.RefreshAttempts, &next, &updateAt)
+		Scan(&u.FederationID, &u.LocalUserID, &u.DisplayName, &u.AvatarURL, &u.AvatarMediaID, &isBot, &anonymized, &stale, &u.RefreshAttempts, &next, &updateAt)
 	if err != nil {
 		return store.UserMapping{}, notFound(err)
 	}
+	u.IsBot = isBot == 1
 	u.Anonymized = anonymized == 1
 	u.ProfileStale = stale == 1
 	u.NextRefreshAt = fromMillis(next)
@@ -466,13 +487,13 @@ func (t *txn) GetUserMapping(ctx context.Context, federationID string) (store.Us
 }
 
 func (t *txn) UpsertUserMapping(ctx context.Context, u store.UserMapping) error {
-	_, err := t.tx.ExecContext(ctx, `INSERT INTO user_map (federation_id, local_user_id, display_name, avatar_url, avatar_media_id, anonymized, profile_stale, refresh_attempts, next_refresh_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	_, err := t.tx.ExecContext(ctx, `INSERT INTO user_map (federation_id, local_user_id, display_name, avatar_url, avatar_media_id, is_bot, anonymized, profile_stale, refresh_attempts, next_refresh_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (federation_id) DO UPDATE SET local_user_id = excluded.local_user_id, display_name = excluded.display_name,
-			avatar_url = excluded.avatar_url, avatar_media_id = excluded.avatar_media_id, anonymized = excluded.anonymized,
+			avatar_url = excluded.avatar_url, avatar_media_id = excluded.avatar_media_id, is_bot = excluded.is_bot, anonymized = excluded.anonymized,
 			profile_stale = excluded.profile_stale, refresh_attempts = excluded.refresh_attempts,
 			next_refresh_at = excluded.next_refresh_at, updated_at = excluded.updated_at`,
-		u.FederationID, u.LocalUserID, u.DisplayName, u.AvatarURL, u.AvatarMediaID, boolInt(u.Anonymized), boolInt(u.ProfileStale), u.RefreshAttempts, millis(u.NextRefreshAt), millis(u.UpdatedAt))
+		u.FederationID, u.LocalUserID, u.DisplayName, u.AvatarURL, u.AvatarMediaID, boolInt(u.IsBot), boolInt(u.Anonymized), boolInt(u.ProfileStale), u.RefreshAttempts, millis(u.NextRefreshAt), millis(u.UpdatedAt))
 	return err
 }
 

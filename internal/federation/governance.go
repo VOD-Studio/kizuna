@@ -447,6 +447,11 @@ func (e *Engine) localUserLifecycle(ctx context.Context, ev adapterv1.OutboxEven
 			}
 			p.AvatarMediaID = id
 		}
+		if !p.IsBot {
+			if u, uerr := e.site.GetLocalUser(ctx, ev.ActorLocalUserID); uerr == nil && !u.IsShadow {
+				p.IsBot = u.IsBot
+			}
+		}
 		content = mustJSON(p)
 		if strings.TrimSpace(fb) == "" {
 			fb = p.DisplayName + " 更新了个人资料"
@@ -539,6 +544,7 @@ func (e *Engine) handleRemoteUserEvent(ctx context.Context, origin string, ev pr
 			AvatarURL:     avatarURL,
 			AvatarMediaID: p.AvatarMediaID,
 			Bio:           p.Bio,
+			IsBot:         p.IsBot,
 		})
 		if err != nil {
 			if site.IsRetryable(err) {
@@ -553,6 +559,7 @@ func (e *Engine) handleRemoteUserEvent(ctx context.Context, origin string, ev pr
 				DisplayName:   p.DisplayName,
 				AvatarURL:     avatarURL,
 				AvatarMediaID: p.AvatarMediaID,
+				IsBot:         p.IsBot,
 				Anonymized:    false,
 				ProfileStale:  false,
 				NextRefreshAt: e.nextProfileRefresh(now),

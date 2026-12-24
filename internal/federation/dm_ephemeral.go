@@ -88,6 +88,7 @@ func (e *Engine) setupOwnerDMRoom(ctx context.Context, localRoomID, fedRoomID, n
 	if strings.TrimSpace(name) == "" {
 		name = "DM with " + targetFedID
 	}
+	targetIsBot := e.resolveIsBot(ctx, targetFedID)
 	var servers []store.RoomServer
 	var created bool
 	err := e.store.Update(ctx, func(tx store.Tx) error {
@@ -124,7 +125,7 @@ func (e *Engine) setupOwnerDMRoom(ctx context.Context, localRoomID, fedRoomID, n
 			Sender:       initiatorFedID,
 			OriginTS:     now.UnixMilli(),
 			TxnID:        txnID,
-			Content:      mustJSON(protocol.InviteContent{Target: targetFedID, Role: string(adapterv1.MemberRoleMember)}),
+			Content:      mustJSON(protocol.InviteContent{Target: targetFedID, TargetIsBot: targetIsBot, Role: string(adapterv1.MemberRoleMember)}),
 			FallbackText: initiatorFedID + " 发起了跨站私聊",
 		}
 		if _, created, err = e.sequence(ctx, tx, room, inviteEv, now); err != nil {

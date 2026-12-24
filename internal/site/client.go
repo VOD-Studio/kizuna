@@ -202,6 +202,12 @@ func (c *Client) ListRoomMessages(ctx context.Context, localRoomID, after string
 	return out, c.do(ctx, http.MethodGet, roomPath(localRoomID, "/messages")+pageQuery(after, limit, nil), nil, &out)
 }
 
+// UpdateRoomState 代写同步房间状态全量快照（群资料、准入策略等）。
+func (c *Client) UpdateRoomState(ctx context.Context, localRoomID string, req adapterv1.UpdateRoomStateRequest) (adapterv1.Room, error) {
+	var out adapterv1.Room
+	return out, c.do(ctx, http.MethodPut, roomPath(localRoomID, "/state"), req, &out)
+}
+
 // ApplyMemberChange 代写成员变更。
 func (c *Client) ApplyMemberChange(ctx context.Context, localRoomID, target string, req adapterv1.MemberChangeRequest) (adapterv1.RoomMember, error) {
 	var out adapterv1.RoomMember

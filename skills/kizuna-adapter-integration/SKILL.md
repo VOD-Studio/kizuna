@@ -61,7 +61,11 @@ description: Use when integrating an existing chat site backend (any language) w
 - **阶段 D — 治理、注销与退联邦**（追加 `core.governance`）
   - 成员变更支持 `kick`、`mute`（含 `muted_until`）、`unmute`、`role`，且在站点发言入口拦截 `!active` 或有效禁言中的成员
   - `POST /shadow-users/{federation_id}/anonymize`（昵称置「已注销用户」、清空头像与简介，历史消息保留）
-  - `DELETE /rooms/{room_id}/federation`（带 `actor_local_user_id` 写 `kizuna.room.unfederate` 发件箱；不带则视为边车代执行归档，镜像房间置 `read_only: true` 且不写发件箱）
+  - `DELETE /rooms/{room_id}/federation`（带 `actor_local_user_id` 写发件箱；不带则视为边车代执行归档，镜像房间置 `read_only: true` 且不写发件箱）
+- **阶段 E — 房间状态快照与机器人准入**（按实现追加 `core.room.profile`、`core.room.access`、`core.bot`）
+  - `PUT /rooms/{room_id}/state`（按 `seq` 单调应用群资料 `profile` 与准入策略 `access` 全量快照，重放旧 `seq` 绝不回滚，严禁回流发件箱）
+  - `PUT /mirror-rooms` 与 `GET /rooms/{room_id}` 支持持久化 `topic`、`avatar_url`、`avatar_media_id` 与 `access`
+  - `GET /users/{local_user_id}`、`PUT /shadow-users` 与房间成员支持 `is_bot` 机器人标识往返
 
 ### 第 4 步：对接边车本地接口（站点 → 边车 `8449`）
 

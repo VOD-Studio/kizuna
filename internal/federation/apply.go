@@ -133,8 +133,16 @@ func (e *Engine) ensureLocalRoom(ctx context.Context, room store.Room) (string, 
 	if room.Role == store.RoleOwner {
 		return "", errors.New("owner room has no local mapping; run mapping rebuild")
 	}
+	access := roomAccessPolicy(room)
 	mr, err := e.site.UpsertMirrorRoom(ctx, adapterv1.UpsertMirrorRoomRequest{
-		FederationRoomID: room.ID, OwnerDomain: room.OwnerDomain, Name: room.Name, Kind: adapterv1.RoomKind(room.Kind),
+		FederationRoomID: room.ID,
+		OwnerDomain:      room.OwnerDomain,
+		Name:             room.Name,
+		Kind:             adapterv1.RoomKind(room.Kind),
+		Topic:            room.Topic,
+		AvatarURL:        e.signMediaURL(room.AvatarMediaID),
+		AvatarMediaID:    room.AvatarMediaID,
+		Access:           &access,
 	})
 	if err != nil {
 		return "", err
@@ -165,6 +173,8 @@ func (e *Engine) applyEvent(ctx context.Context, room store.Room, local string, 
 	switch ev.Type {
 	case adapterv1.EventRoomInvite:
 		return e.applyInvite(ctx, room, local, ev)
+	case adapterv1.EventRoomUpdate, adapterv1.EventRoomAccess:
+		return e.applyRoomSnapshotToSite(ctx, room, local, ev)
 	case adapterv1.EventMemberJoin, adapterv1.EventMemberLeave:
 		var c protocol.MemberContent
 		if err := json.Unmarshal(ev.Content, &c); err != nil {
@@ -177,7 +187,7 @@ func (e *Engine) applyEvent(ctx context.Context, room store.Room, local string, 
 		if ev.Type == adapterv1.EventMemberLeave {
 			action = adapterv1.MemberActionLeave
 		}
-		return e.applyMember(ctx, local, c.Target, action, adapterv1.MemberRole(c.Role), ev.ID, ev.Sender, ev.Seq)
+		return e.applyMember(ctx, local, c.Target, action, adapterv1.MemberRole(c.Role), c.IsBot, ev.ID, ev.Sender, ev.Seq)
 	case adapterv1.EventMemberKick,
 		adapterv1.EventMemberMute,
 		adapterv1.EventMemberRole,
@@ -217,7 +227,7 @@ func (e *Engine) applyInvite(ctx context.Context, room store.Room, local string,
 			}
 			// 快照成员没有各自的事件，用确定性派生 ID 作为幂等键。
 			id := fedid.DeterministicULID(ev.ID+"|"+m.User) + "@" + room.OwnerDomain
-			if err := e.applyMember(ctx, local, m.User, adapterv1.MemberActionJoin, adapterv1.MemberRole(m.Role), id, ev.Sender, ev.Seq); err != nil {
+			if err := e.applyMember(ctx, local, m.User, adapterv1.MemberActionJoin, adapterv1.MemberRole(m.Role), m.IsBot, id, ev.Sender, ev.Seq); err != nil {
 				return err
 			}
 		}
@@ -225,13 +235,13 @@ func (e *Engine) applyInvite(ctx context.Context, room store.Room, local string,
 	if e.originatedLocally(ev, c.Target) {
 		return nil
 	}
-	return e.applyMember(ctx, local, c.Target, adapterv1.MemberActionJoin, adapterv1.MemberRole(c.Role), ev.ID, ev.Sender, ev.Seq)
+	return e.applyMember(ctx, local, c.Target, adapterv1.MemberActionJoin, adapterv1.MemberRole(c.Role), c.TargetIsBot, ev.ID, ev.Sender, ev.Seq)
 }
 
-func (e *Engine) applyMember(ctx context.Context, local, user string, action adapterv1.MemberChangeAction, role adapterv1.MemberRole, eventID, actor string, seq int64) error {
+func (e *Engine) applyMember(ctx context.Context, local, user string, action adapterv1.MemberChangeAction, role adapterv1.MemberRole, isBot bool, eventID, actor string, seq int64) error {
 	remote := fedid.Domain(user) != e.domain
 	if remote {
-		if err := e.ensureShadow(ctx, user); err != nil {
+		if err := e.ensureShadowWithBot(ctx, user, isBot); err != nil {
 			return err
 		}
 	}
@@ -239,7 +249,7 @@ func (e *Engine) applyMember(ctx context.Context, local, user string, action ada
 		role = adapterv1.MemberRoleMember
 	}
 	_, err := e.site.ApplyMemberChange(ctx, local, user, adapterv1.MemberChangeRequest{
-		EventFederationID: eventID, Action: action, ActorFederationID: actor, Role: role, Seq: seq,
+		EventFederationID: eventID, Action: action, ActorFederationID: actor, Role: role, IsBot: isBot, Seq: seq,
 	})
 	return e.classifyWriteError(ctx, err, user, remote)
 }
@@ -326,6 +336,10 @@ func (e *Engine) nextProfileRefresh(now time.Time) time.Time {
 
 // ensureShadow 保证远端用户在本地站点有影子用户：首次出现时拉取真实资料并按 TTL 排程定时刷新，失败时用地址名回退并安排后台重试。
 func (e *Engine) ensureShadow(ctx context.Context, user string) error {
+	return e.ensureShadowWithBot(ctx, user, false)
+}
+
+func (e *Engine) ensureShadowWithBot(ctx context.Context, user string, hintIsBot bool) error {
 	var cached store.UserMapping
 	err := e.store.View(ctx, func(tx store.Tx) error {
 		var err error
@@ -333,6 +347,21 @@ func (e *Engine) ensureShadow(ctx context.Context, user string) error {
 		return err
 	})
 	if err == nil && cached.LocalUserID != "" {
+		if hintIsBot && !cached.IsBot && !cached.Anonymized {
+			// 事件快照确认其为机器人时补写影子用户的机器人标识。
+			if shadow, uerr := e.site.UpsertShadowUser(ctx, adapterv1.UpsertShadowUserRequest{
+				FederationID:  user,
+				DisplayName:   cached.DisplayName,
+				AvatarURL:     cached.AvatarURL,
+				AvatarMediaID: cached.AvatarMediaID,
+				IsBot:         true,
+			}); uerr == nil {
+				cached.LocalUserID = shadow.LocalUserID
+				cached.IsBot = true
+				cached.UpdatedAt = e.now()
+				_ = e.store.Update(ctx, func(tx store.Tx) error { return tx.UpsertUserMapping(ctx, cached) })
+			}
+		}
 		return nil
 	}
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -342,14 +371,14 @@ func (e *Engine) ensureShadow(ctx context.Context, user string) error {
 	if perr != nil {
 		return permanent("INVALID_EVENT", "invalid user %q", user)
 	}
-	display, bio, avatarMediaID, avatarURL, stale := name, "", "", "", true
+	display, bio, avatarMediaID, avatarURL, isBot, stale := name, "", "", "", hintIsBot, true
 	stopRefresh := false
 	pctx, cancel := context.WithTimeout(ctx, profileTimeout)
 	p, err := e.remote.Profile(pctx, user)
 	cancel()
 	switch {
 	case err == nil && p.DisplayName != "":
-		display, bio, avatarMediaID, avatarURL, stale = p.DisplayName, p.Bio, p.AvatarMediaID, e.signMediaURL(p.AvatarMediaID), false
+		display, bio, avatarMediaID, avatarURL, isBot, stale = p.DisplayName, p.Bio, p.AvatarMediaID, e.signMediaURL(p.AvatarMediaID), p.IsBot || hintIsBot, false
 	case err != nil && s2s.AsError(err).Code == protocol.CodePeerNotAllowed:
 		stale, stopRefresh = false, true
 	case err != nil:
@@ -361,6 +390,7 @@ func (e *Engine) ensureShadow(ctx context.Context, user string) error {
 		AvatarURL:     avatarURL,
 		AvatarMediaID: avatarMediaID,
 		Bio:           bio,
+		IsBot:         isBot,
 	})
 	if err != nil {
 		if site.IsRetryable(err) {
@@ -375,6 +405,7 @@ func (e *Engine) ensureShadow(ctx context.Context, user string) error {
 		DisplayName:   display,
 		AvatarURL:     avatarURL,
 		AvatarMediaID: avatarMediaID,
+		IsBot:         isBot,
 		ProfileStale:  stale,
 		UpdatedAt:     now,
 	}
@@ -442,6 +473,7 @@ func (e *Engine) RefreshProfiles(ctx context.Context, federationID string) (Prof
 			AvatarURL:     avatarURL,
 			AvatarMediaID: p.AvatarMediaID,
 			Bio:           p.Bio,
+			IsBot:         p.IsBot,
 		})
 		if err != nil {
 			return ProfileRefreshReport{Requested: 1, Failed: 1}, err
@@ -454,6 +486,7 @@ func (e *Engine) RefreshProfiles(ctx context.Context, federationID string) (Prof
 				DisplayName:     p.DisplayName,
 				AvatarURL:       avatarURL,
 				AvatarMediaID:   p.AvatarMediaID,
+				IsBot:           p.IsBot,
 				Anonymized:      false,
 				ProfileStale:    false,
 				RefreshAttempts: 0,
@@ -540,12 +573,14 @@ func (e *Engine) refreshOneProfile(ctx context.Context, u store.UserMapping) boo
 			AvatarURL:     avatarURL,
 			AvatarMediaID: p.AvatarMediaID,
 			Bio:           p.Bio,
+			IsBot:         p.IsBot,
 		})
 		if err == nil {
 			u.LocalUserID = shadow.LocalUserID
 			u.DisplayName = p.DisplayName
 			u.AvatarURL = avatarURL
 			u.AvatarMediaID = p.AvatarMediaID
+			u.IsBot = p.IsBot
 			u.ProfileStale = false
 			u.RefreshAttempts = 0
 			u.NextRefreshAt = e.nextProfileRefresh(now)

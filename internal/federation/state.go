@@ -103,6 +103,10 @@ func (e *Engine) completeOwnerContent(ctx context.Context, tx store.Tx, room sto
 		if targetDomain != e.domain && !e.isPeerAllowed(targetDomain) {
 			return reject(protocol.CodePermissionDenied, "server %s is not an allowed peer of the owning server", targetDomain)
 		}
+		// 群房间在机器人准入关闭时拒绝邀请机器人成员；私聊不受房间开关约束（ADR-0010）。
+		if room.Kind != string(adapterv1.RoomKindDirect) && !room.BotAdmission && c.TargetIsBot {
+			return reject(protocol.CodePermissionDenied, "room %s does not admit bot members", room.ID)
+		}
 		if m, err := tx.GetMember(ctx, room.ID, c.Target); err == nil && m.Active {
 			return reject(protocol.CodePermissionDenied, "%s is already a member", c.Target)
 		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -112,13 +116,20 @@ func (e *Engine) completeOwnerContent(ctx context.Context, tx store.Tx, room sto
 		if err != nil {
 			return err
 		}
+		access := roomAccessPolicy(room)
 		c.Role = string(adapterv1.MemberRoleMember)
-		c.Room = protocol.RoomInfo{Name: room.Name, Kind: room.Kind}
+		c.Room = protocol.RoomInfo{
+			Name:          room.Name,
+			Kind:          room.Kind,
+			Topic:         room.Topic,
+			AvatarMediaID: room.AvatarMediaID,
+			Access:        &access,
+		}
 		c.Members = make([]protocol.MemberEntry, 0, len(members)+1)
 		for _, m := range members {
-			c.Members = append(c.Members, protocol.MemberEntry{User: m.UserID, Role: m.Role})
+			c.Members = append(c.Members, protocol.MemberEntry{User: m.UserID, Role: m.Role, IsBot: m.IsBot})
 		}
-		c.Members = append(c.Members, protocol.MemberEntry{User: c.Target, Role: c.Role})
+		c.Members = append(c.Members, protocol.MemberEntry{User: c.Target, Role: c.Role, IsBot: c.TargetIsBot})
 		slices.SortFunc(c.Members, func(a, b protocol.MemberEntry) int { return strings.Compare(a.User, b.User) })
 		ev.Content = mustJSON(c)
 	case adapterv1.EventMemberJoin:
@@ -129,6 +140,9 @@ func (e *Engine) completeOwnerContent(ctx context.Context, tx store.Tx, room sto
 		if fedid.Domain(ev.Sender) != e.domain {
 			return reject(protocol.CodePermissionDenied, "remote users join through invitations")
 		}
+		if room.Kind != string(adapterv1.RoomKindDirect) && !room.BotAdmission && c.IsBot {
+			return reject(protocol.CodePermissionDenied, "room %s does not admit bot members", room.ID)
+		}
 		if m, err := tx.GetMember(ctx, room.ID, c.Target); err == nil && m.Active {
 			return reject(protocol.CodePermissionDenied, "%s is already a member", c.Target)
 		}
@@ -136,6 +150,8 @@ func (e *Engine) completeOwnerContent(ctx context.Context, tx store.Tx, room sto
 			c.Role = string(adapterv1.MemberRoleMember)
 		}
 		ev.Content = mustJSON(c)
+	case adapterv1.EventRoomUpdate, adapterv1.EventRoomAccess:
+		return e.validateRoomSnapshotOwner(ctx, tx, room, ev)
 	case adapterv1.EventMemberLeave:
 		c, err := memberContent(*ev)
 		if err != nil {
@@ -191,8 +207,24 @@ func (e *Engine) applyStateEffects(ctx context.Context, tx store.Tx, room *store
 		}
 		// 镜像方在加入点导入成员快照：加入前的历史不可见，成员列表只能来自快照。
 		if room.Role == store.RoleMirror && ev.Seq == room.BaseSeq+1 {
+			if ev.Seq > room.ProfileSeq {
+				if c.Room.Name != "" {
+					room.Name = c.Room.Name
+				}
+				room.Topic = c.Room.Topic
+				room.AvatarMediaID = c.Room.AvatarMediaID
+				room.ProfileSeq = ev.Seq
+			}
+			if c.Room.Access != nil && ev.Seq > room.AccessSeq {
+				if validJoinRule(c.Room.Access.JoinRule) {
+					room.JoinRule = string(c.Room.Access.JoinRule)
+				}
+				room.Listed = c.Room.Access.Listed
+				room.BotAdmission = c.Room.Access.BotAdmission
+				room.AccessSeq = ev.Seq
+			}
 			for _, m := range c.Members {
-				if err := upsertActiveMember(ctx, tx, room.ID, m.User, m.Role, ev.Seq); err != nil {
+				if err := upsertActiveMember(ctx, tx, room.ID, m.User, m.Role, m.IsBot, ev.Seq); err != nil {
 					return err
 				}
 			}
@@ -201,7 +233,7 @@ func (e *Engine) applyStateEffects(ctx context.Context, tx store.Tx, room *store
 		if role == "" {
 			role = string(adapterv1.MemberRoleMember)
 		}
-		if err := upsertActiveMember(ctx, tx, room.ID, c.Target, role, ev.Seq); err != nil {
+		if err := upsertActiveMember(ctx, tx, room.ID, c.Target, role, c.TargetIsBot, ev.Seq); err != nil {
 			return err
 		}
 		if room.Role == store.RoleOwner {
@@ -215,7 +247,10 @@ func (e *Engine) applyStateEffects(ctx context.Context, tx store.Tx, room *store
 		if c.Role == "" {
 			c.Role = string(adapterv1.MemberRoleMember)
 		}
-		return upsertActiveMember(ctx, tx, room.ID, c.Target, c.Role, ev.Seq)
+		return upsertActiveMember(ctx, tx, room.ID, c.Target, c.Role, c.IsBot, ev.Seq)
+	case adapterv1.EventRoomUpdate, adapterv1.EventRoomAccess:
+		applyRoomSnapshotStateEffect(room, ev)
+		return nil
 	case adapterv1.EventMemberLeave:
 		c, ok := decodeContent[protocol.MemberContent](ev)
 		if !ok || c.Target == "" {
@@ -262,7 +297,7 @@ func decodeContent[T any](ev protocol.Event) (T, bool) {
 	return c, json.Unmarshal(ev.Content, &c) == nil
 }
 
-func upsertActiveMember(ctx context.Context, tx store.Tx, roomID, user, role string, seq int64) error {
+func upsertActiveMember(ctx context.Context, tx store.Tx, roomID, user, role string, isBot bool, seq int64) error {
 	m, err := tx.GetMember(ctx, roomID, user)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -276,7 +311,7 @@ func upsertActiveMember(ctx context.Context, tx store.Tx, roomID, user, role str
 	if role == "" {
 		role = string(adapterv1.MemberRoleMember)
 	}
-	m.Active, m.Role, m.UpdatedSeq = true, role, seq
+	m.Active, m.Role, m.IsBot, m.UpdatedSeq = true, role, isBot || m.IsBot, seq
 	return tx.UpsertMember(ctx, m)
 }
 
@@ -339,8 +374,19 @@ func (e *Engine) storeRemoteEvent(ctx context.Context, tx store.Tx, owner string
 		if !ok {
 			return protocol.Errorf(http.StatusNotFound, protocol.CodeRoomNotFound, false, "unknown room %s", ev.Room), nil
 		}
+		joinRule := string(adapterv1.JoinRuleInvite)
+		listed, botAdmission := false, false
+		if invite.Room.Access != nil {
+			if validJoinRule(invite.Room.Access.JoinRule) {
+				joinRule = string(invite.Room.Access.JoinRule)
+			}
+			listed = invite.Room.Access.Listed
+			botAdmission = invite.Room.Access.BotAdmission
+		}
 		room = store.Room{
 			ID: ev.Room, Role: store.RoleMirror, OwnerDomain: owner, Kind: invite.Room.Kind, Name: invite.Room.Name,
+			Topic: invite.Room.Topic, AvatarMediaID: invite.Room.AvatarMediaID, ProfileSeq: ev.Seq,
+			JoinRule: joinRule, Listed: listed, BotAdmission: botAdmission, AccessSeq: ev.Seq,
 			State: store.RoomActive, LastSeq: ev.Seq - 1, BaseSeq: ev.Seq - 1, AppliedSeq: ev.Seq - 1, CreatedAt: now, UpdatedAt: now,
 		}
 		if room.Kind == "" {

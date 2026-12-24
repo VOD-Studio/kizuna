@@ -124,28 +124,34 @@ type TextContent struct {
 
 // RoomInfo 是邀请事件携带的房间元信息。
 type RoomInfo struct {
-	Name string `json:"name"`
-	Kind string `json:"kind"`
+	Name          string                      `json:"name"`
+	Kind          string                      `json:"kind"`
+	Topic         string                      `json:"topic,omitempty"`
+	AvatarMediaID string                      `json:"avatar_media_id,omitempty"`
+	Access        *adapterv1.RoomAccessPolicy `json:"access,omitempty"`
 }
 
 // MemberEntry 是成员快照中的一项。
 type MemberEntry struct {
-	User string `json:"user"`
-	Role string `json:"role"`
+	User  string `json:"user"`
+	Role  string `json:"role"`
+	IsBot bool   `json:"is_bot,omitempty"`
 }
 
-// InviteContent 是 kizuna.room.invite 的内容（ADR-0007）。
+// InviteContent 是 kizuna.room.invite 的内容（ADR-0007、ADR-0010、ADR-0015）。
 type InviteContent struct {
-	Target  string        `json:"target"`
-	Role    string        `json:"role"`
-	Room    RoomInfo      `json:"room"`
-	Members []MemberEntry `json:"members"`
+	Target      string        `json:"target"`
+	TargetIsBot bool          `json:"target_is_bot,omitempty"`
+	Role        string        `json:"role"`
+	Room        RoomInfo      `json:"room"`
+	Members     []MemberEntry `json:"members"`
 }
 
 // MemberContent 是 kizuna.member.join 与 kizuna.member.leave 的内容。
 type MemberContent struct {
 	Target string `json:"target"`
 	Role   string `json:"role,omitempty"`
+	IsBot  bool   `json:"is_bot,omitempty"`
 }
 
 // WellKnown 是 GET /.well-known/kizuna 的响应。
@@ -202,6 +208,7 @@ type Profile struct {
 	DisplayName   string    `json:"display_name"`
 	AvatarMediaID string    `json:"avatar_media_id,omitempty"`
 	Bio           string    `json:"bio,omitempty"`
+	IsBot         bool      `json:"is_bot,omitempty"`
 	UpdatedAt     time.Time `json:"updated_at"`
 }
 
@@ -266,6 +273,8 @@ const (
 	ClassControl
 	// ClassUser 是不属于任何房间的用户级事件。
 	ClassUser
+	// ClassRoomState 是持有方定序的房间状态全量快照（群资料、准入策略、置顶等）。
+	ClassRoomState
 )
 
 // TypeInfo 描述一个已知事件类型。
@@ -283,6 +292,8 @@ var knownTypes = map[string]TypeInfo{
 	adapterv1.EventMessageRedact:    {adapterv1.CapabilityCoreRedact, ClassControl},
 	adapterv1.EventRoomInvite:       {adapterv1.CapabilityCoreText, ClassMembership},
 	adapterv1.EventRoomInviteRevoke: {adapterv1.CapabilityCoreGovernance, ClassMembership},
+	adapterv1.EventRoomUpdate:       {adapterv1.CapabilityCoreRoomProfile, ClassRoomState},
+	adapterv1.EventRoomAccess:       {adapterv1.CapabilityCoreRoomAccess, ClassRoomState},
 	adapterv1.EventMemberJoin:       {adapterv1.CapabilityCoreText, ClassMembership},
 	adapterv1.EventMemberLeave:      {adapterv1.CapabilityCoreText, ClassMembership},
 	adapterv1.EventMemberKick:       {adapterv1.CapabilityCoreGovernance, ClassMembership},
@@ -318,6 +329,9 @@ var Implemented = []string{
 	adapterv1.CapabilityCoreEphemeral,
 	adapterv1.CapabilityCoreDM,
 	adapterv1.CapabilityCoreGovernance,
+	adapterv1.CapabilityCoreRoomProfile,
+	adapterv1.CapabilityCoreRoomAccess,
+	adapterv1.CapabilityCoreBot,
 	adapterv1.CapabilityExtReaction,
 	adapterv1.CapabilityExtSticker,
 	adapterv1.CapabilityExtPat,

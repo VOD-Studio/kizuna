@@ -22,6 +22,8 @@ func submittable(eventType string) bool {
 	}
 	switch eventType {
 	case adapterv1.EventRoomInvite,
+		adapterv1.EventRoomUpdate,
+		adapterv1.EventRoomAccess,
 		adapterv1.EventMemberJoin,
 		adapterv1.EventMemberLeave,
 		adapterv1.EventMessageEdit,
@@ -60,6 +62,9 @@ func (e *Engine) Submit(ctx context.Context, origin, roomID string, ev protocol.
 		e.log.Info("rejected submit from blocked sender", "kind", kind, "sender", ev.Sender, "origin", origin, "room", roomID)
 		return protocol.Event{}, protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "sender is blocked")
 	}
+
+	// 进入写事务前解析邀请/加入目标的机器人标识，避免事务内发起网络请求。
+	e.enrichInboundMemberBotFlag(ctx, &ev)
 
 	now := e.now()
 	var (
@@ -249,7 +254,21 @@ func (e *Engine) Profile(ctx context.Context, origin, user string) (protocol.Pro
 		return protocol.Profile{}, protocol.Internal()
 	}
 	if !shares {
-		return protocol.Profile{}, protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "%s shares no federated room with %s", user, origin)
+		// 机器人账号允许白名单对端在邀请前核验机器人标识；非机器人人类用户严格保持 403 隐私边界。
+		u, uerr := e.site.GetLocalUser(ctx, name)
+		if uerr != nil || u.IsShadow || !u.IsBot {
+			return protocol.Profile{}, protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "%s shares no federated room with %s", user, origin)
+		}
+		var avatarMediaID string
+		if u.AvatarMediaID != "" {
+			if qualified, qerr := e.qualifyMediaID(u.AvatarMediaID); qerr == nil {
+				avatarMediaID = qualified
+			}
+		}
+		return protocol.Profile{
+			FederationID: user, DisplayName: u.DisplayName, AvatarMediaID: avatarMediaID,
+			Bio: u.Bio, IsBot: true, UpdatedAt: e.now().Truncate(time.Second),
+		}, nil
 	}
 	u, err := e.site.GetLocalUser(ctx, name)
 	switch {
@@ -269,7 +288,7 @@ func (e *Engine) Profile(ctx context.Context, origin, user string) (protocol.Pro
 			avatarMediaID = qualified
 		}
 	}
-	return protocol.Profile{FederationID: user, DisplayName: u.DisplayName, AvatarMediaID: avatarMediaID, Bio: u.Bio, UpdatedAt: e.now().Truncate(time.Second)}, nil
+	return protocol.Profile{FederationID: user, DisplayName: u.DisplayName, AvatarMediaID: avatarMediaID, Bio: u.Bio, IsBot: u.IsBot, UpdatedAt: e.now().Truncate(time.Second)}, nil
 }
 
 // protocolError 把事务中的错误转换为协议错误；非协议错误记录日志并返回不暴露细节的内部错误。
