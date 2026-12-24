@@ -2,8 +2,10 @@ package federation
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"mime"
 	"net/http"
 	"slices"
 	"strings"
@@ -47,6 +49,16 @@ func (e *Engine) prepareOutboundContent(eventType string, raw json.RawMessage) (
 		if err := json.Unmarshal(raw, &c); err != nil || strings.TrimSpace(c.Body) == "" {
 			return nil, permanent(string(adapterv1.ErrorCodeInvalidRequest), "text message requires a non-empty body")
 		}
+		if c.Mentions != nil {
+			sanitized, err := sanitizeMentions(c.Mentions)
+			if err != nil {
+				return nil, err
+			}
+			c.Mentions = sanitized
+		}
+		if err := validateForwardedOutbound(c.Forwarded); err != nil {
+			return nil, err
+		}
 		return mustJSON(c), nil
 	case adapterv1.EventMessageMedia:
 		var c adapterv1.MediaMessageContent
@@ -54,13 +66,54 @@ func (e *Engine) prepareOutboundContent(eventType string, raw json.RawMessage) (
 			return nil, permanent(string(adapterv1.ErrorCodeInvalidRequest), "media message requires at least one item")
 		}
 		for i := range c.Items {
-			id, err := e.qualifyMediaID(c.Items[i].MediaID)
+			item := &c.Items[i]
+			if item.Kind != "" && !validMediaKind(item.Kind) {
+				return nil, permanent(string(adapterv1.ErrorCodeInvalidRequest), "invalid media kind %q", item.Kind)
+			}
+			id, err := e.qualifyMediaID(item.MediaID)
 			if err != nil {
 				return nil, permanent(string(adapterv1.ErrorCodeInvalidRequest), "invalid media_id: %v", err)
 			}
-			c.Items[i].MediaID = id
-			// 不向对端暴露本站内网或明文媒体链接，由接收方边车经媒体代理签名访问。
-			c.Items[i].URL = ""
+			item.MediaID = id
+			// 不向对端暴露本站内网或明文媒体链接，由接收方边车经媒体代理签名访问；接收占位字段仅由接收方生成。
+			item.URL = ""
+			item.Unavailable = false
+			item.UnavailableReason = ""
+			if item.SHA256 != "" {
+				norm, ok := normalizeSHA256Hex(item.SHA256)
+				if !ok {
+					return nil, permanent(string(adapterv1.ErrorCodeInvalidRequest), "invalid media sha256 %q", item.SHA256)
+				}
+				item.SHA256 = norm
+			}
+			if item.Thumbnail != nil {
+				if strings.TrimSpace(item.Thumbnail.MediaID) == "" || strings.TrimSpace(item.Thumbnail.MimeType) == "" {
+					return nil, permanent(string(adapterv1.ErrorCodeInvalidRequest), "media thumbnail requires media_id and mime_type")
+				}
+				tid, err := e.qualifyMediaID(item.Thumbnail.MediaID)
+				if err != nil {
+					return nil, permanent(string(adapterv1.ErrorCodeInvalidRequest), "invalid thumbnail media_id: %v", err)
+				}
+				item.Thumbnail.MediaID = tid
+				item.Thumbnail.URL = ""
+				if item.Thumbnail.SHA256 != "" {
+					norm, ok := normalizeSHA256Hex(item.Thumbnail.SHA256)
+					if !ok {
+						return nil, permanent(string(adapterv1.ErrorCodeInvalidRequest), "invalid thumbnail sha256 %q", item.Thumbnail.SHA256)
+					}
+					item.Thumbnail.SHA256 = norm
+				}
+			}
+		}
+		if c.Mentions != nil {
+			sanitized, err := sanitizeMentions(c.Mentions)
+			if err != nil {
+				return nil, err
+			}
+			c.Mentions = sanitized
+		}
+		if err := validateForwardedOutbound(c.Forwarded); err != nil {
+			return nil, err
 		}
 		return mustJSON(c), nil
 	case adapterv1.EventExtSticker:
@@ -74,11 +127,19 @@ func (e *Engine) prepareOutboundContent(eventType string, raw json.RawMessage) (
 		}
 		c.MediaID = id
 		c.URL = ""
+		if err := validateForwardedOutbound(c.Forwarded); err != nil {
+			return nil, err
+		}
 		return mustJSON(c), nil
 	case adapterv1.EventMessageEdit:
 		var c adapterv1.MessageEditPayload
 		if err := json.Unmarshal(raw, &c); err != nil || strings.TrimSpace(c.TargetFederationID) == "" || len(c.Content) == 0 {
 			return nil, permanent(string(adapterv1.ErrorCodeInvalidRequest), "edit requires target and content")
+		}
+		if m := extractMentions(c.Content); m != nil {
+			if _, err := sanitizeMentions(m); err != nil {
+				return nil, err
+			}
 		}
 		return mustJSON(c), nil
 	case adapterv1.EventMessageRedact:
@@ -143,7 +204,74 @@ func (e *Engine) prepareOutboundContent(eventType string, raw json.RawMessage) (
 	}
 }
 
-// rewriteInboundMediaContent 为入站图片和贴纸内容注入本机签名媒体代理 URL。
+// InferMediaKind 按 ADR-0012 规则推断媒体条目类型：显式填写合法 kind 时沿用，缺省时按 MIME 前缀推断。
+func InferMediaKind(kind adapterv1.MediaKind, mimeType string) adapterv1.MediaKind {
+	if validMediaKind(kind) {
+		return kind
+	}
+	mt, _, err := mime.ParseMediaType(mimeType)
+	if err != nil {
+		mt = strings.ToLower(strings.TrimSpace(mimeType))
+	} else {
+		mt = strings.ToLower(mt)
+	}
+	switch {
+	case strings.HasPrefix(mt, "image/"):
+		return adapterv1.MediaKindImage
+	case strings.HasPrefix(mt, "video/"):
+		return adapterv1.MediaKindVideo
+	case strings.HasPrefix(mt, "audio/"):
+		return adapterv1.MediaKindAudio
+	default:
+		return adapterv1.MediaKindFile
+	}
+}
+
+func validMediaKind(k adapterv1.MediaKind) bool {
+	switch k {
+	case adapterv1.MediaKindImage, adapterv1.MediaKindVideo, adapterv1.MediaKindAudio, adapterv1.MediaKindVoice, adapterv1.MediaKindFile:
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizeSHA256Hex(raw string) (string, bool) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if len(s) != 64 {
+		return "", false
+	}
+	if _, err := hex.DecodeString(s); err != nil {
+		return "", false
+	}
+	return s, true
+}
+
+// capableForMediaItems 检查接收站点是否具备处理媒体消息内所有条目（如文件或语音）所需的能力（ADR-0012）。
+func (e *Engine) capableForMediaItems(eventType string, raw json.RawMessage) bool {
+	if eventType != adapterv1.EventMessageMedia {
+		return true
+	}
+	var c adapterv1.MediaMessageContent
+	if json.Unmarshal(raw, &c) != nil {
+		return true
+	}
+	for _, item := range c.Items {
+		switch InferMediaKind(item.Kind, item.MimeType) {
+		case adapterv1.MediaKindFile:
+			if !e.capable(adapterv1.CapabilityCoreMediaFile) {
+				return false
+			}
+		case adapterv1.MediaKindVoice:
+			if !e.capable(adapterv1.CapabilityCoreMediaVoice) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// rewriteInboundMediaContent 为入站媒体、缩略图与贴纸按接收策略注入本机签名代理 URL，或将超限条目降级为占位（ADR-0012）。
 func (e *Engine) rewriteInboundMediaContent(eventType string, raw json.RawMessage) json.RawMessage {
 	switch eventType {
 	case adapterv1.EventMessageMedia:
@@ -152,8 +280,38 @@ func (e *Engine) rewriteInboundMediaContent(eventType string, raw json.RawMessag
 			return raw
 		}
 		for i := range c.Items {
-			if c.Items[i].MediaID != "" {
-				c.Items[i].URL = e.signMediaURL(c.Items[i].MediaID)
+			item := &c.Items[i]
+			effectiveKind := InferMediaKind(item.Kind, item.MimeType)
+			if e.media != nil {
+				if ok, reason := e.media.AcceptsPolicy(item.MimeType, item.Size); !ok {
+					item.Unavailable = true
+					item.UnavailableReason = reason
+					item.URL = ""
+				} else {
+					item.Unavailable = false
+					item.UnavailableReason = ""
+					if item.MediaID != "" {
+						opts := media.SignOptions{
+							Kind:   effectiveKind,
+							Name:   item.Name,
+							SHA256: item.SHA256,
+						}
+						e.media.RegisterMetadata(item.MediaID, opts)
+						item.URL = e.media.SignURLWithOptions(item.MediaID, opts)
+					}
+				}
+				if item.Thumbnail != nil && item.Thumbnail.MediaID != "" {
+					if ok, _ := e.media.AcceptsPolicy(item.Thumbnail.MimeType, item.Thumbnail.Size); ok {
+						topts := media.SignOptions{
+							Kind:   adapterv1.MediaKindImage,
+							SHA256: item.Thumbnail.SHA256,
+						}
+						e.media.RegisterMetadata(item.Thumbnail.MediaID, topts)
+						item.Thumbnail.URL = e.media.SignURLWithOptions(item.Thumbnail.MediaID, topts)
+					} else {
+						item.Thumbnail.URL = ""
+					}
+				}
 			}
 		}
 		return mustJSON(c)
@@ -171,6 +329,24 @@ func (e *Engine) rewriteInboundMediaContent(eventType string, raw json.RawMessag
 	}
 }
 
+func validateMessageBodyLimit(raw json.RawMessage, maxBytes int) error {
+	if maxBytes <= 0 {
+		return nil
+	}
+	var obj struct {
+		Body    string `json:"body"`
+		Caption string `json:"caption"`
+	}
+	_ = json.Unmarshal(raw, &obj)
+	if len(obj.Body) > maxBytes {
+		return protocol.Errorf(http.StatusUnprocessableEntity, protocol.CodeContentTooLarge, false, "message body exceeds max %d bytes", maxBytes)
+	}
+	if len(obj.Caption) > maxBytes {
+		return protocol.Errorf(http.StatusUnprocessableEntity, protocol.CodeContentTooLarge, false, "media caption exceeds max %d bytes", maxBytes)
+	}
+	return nil
+}
+
 // extractReplyTo 从消息负载 JSON 对象中提取可选的 reply_to 联邦消息 ID。
 func extractReplyTo(raw json.RawMessage) string {
 	var envelope struct {
@@ -185,10 +361,28 @@ func extractReplyTo(raw json.RawMessage) string {
 // validateAndCompleteRichOwner 由持有方在定序前校验编辑、撤回、反应、拍一拍与投票事件并补全权威计票。
 func (e *Engine) validateAndCompleteRichOwner(ctx context.Context, tx store.Tx, room store.Room, ev *protocol.Event, now time.Time) error {
 	switch ev.Type {
+	case adapterv1.EventMessageText, adapterv1.EventMessageMedia, adapterv1.EventExtSticker:
+		if err := validateMessageBodyLimit(ev.Content, e.limits.MaxMessageBodyBytes); err != nil {
+			return err
+		}
+		if err := validateMentionsOwner(ctx, tx, room, ev.Sender, ev.Content); err != nil {
+			return err
+		}
+		if err := validateForwardedOwner(ev.Content); err != nil {
+			return err
+		}
+		return validateThreadRootOwner(ctx, tx, room, ev.Content)
+
 	case adapterv1.EventMessageEdit:
 		var c adapterv1.MessageEditPayload
 		if err := json.Unmarshal(ev.Content, &c); err != nil || strings.TrimSpace(c.TargetFederationID) == "" || len(c.Content) == 0 {
 			return protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "invalid edit content")
+		}
+		if err := validateMessageBodyLimit(c.Content, e.limits.MaxMessageBodyBytes); err != nil {
+			return err
+		}
+		if err := validateMentionsOwner(ctx, tx, room, ev.Sender, c.Content); err != nil {
+			return err
 		}
 		target, err := tx.GetEventByID(ctx, c.TargetFederationID)
 		if errors.Is(err, store.ErrNotFound) || (err == nil && target.RoomID != room.ID) {
@@ -492,12 +686,27 @@ func (e *Engine) applyRichControlEvent(ctx context.Context, room store.Room, loc
 		if strings.TrimSpace(fb) == "" {
 			fb = ev.FallbackText
 		}
+		editContent := c.Content
+		var resolvedMentions *adapterv1.ResolvedMentions
+		if e.capable(adapterv1.CapabilityCoreMention) {
+			if m := extractMentions(editContent); m != nil {
+				prev := e.previousMentionsForMessage(ctx, room.ID, c.TargetFederationID, ev.Seq)
+				var rerr error
+				resolvedMentions, rerr = e.resolveMentions(ctx, m, prev)
+				if rerr != nil {
+					return rerr
+				}
+			}
+		} else {
+			editContent = stripJSONFields(editContent, "mentions")
+		}
 		_, err := e.site.EditMessage(ctx, local, c.TargetFederationID, adapterv1.EditMessageRequest{
 			EditFederationID:   ev.ID,
 			SenderFederationID: ev.Sender,
 			Seq:                ev.Seq,
-			Content:            c.Content,
+			Content:            editContent,
 			FallbackText:       fb,
+			ResolvedMentions:   resolvedMentions,
 		})
 		if site.IsStatus(err, http.StatusNotFound) {
 			// 目标消息可能在镜像方加入点之前，安全跳过不阻塞后续序号。

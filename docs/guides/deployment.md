@@ -64,9 +64,9 @@ location /_kizuna/           { proxy_pass http://kizuna:8448; client_max_body_si
 | 站点 → 边车 | `POST http://kizuna:8449/local/v1/rooms/{local_room_id}/federate` | 为本地群开启联邦，请求体 `{"actor_local_user_id": "..."}` |
 | 站点 → 边车 | `POST http://kizuna:8449/local/v1/rooms/{local_room_id}/unfederate` | 退出房间联邦，镜像房间转为只读归档并停止投递 |
 | 站点 → 边车 | `POST http://kizuna:8449/local/v1/direct-messages` | 发起跨站私聊（校验共同联邦房间与接收方 `allow_federated_dm` 开关） |
-| 站点 → 边车 | `POST http://kizuna:8449/local/v1/ephemeral` | 低延迟推送正在输入/在线状态（瞬态通道，不重试不补发，遵守 `share_presence`） |
+| 站点 → 边车 | `POST http://kizuna:8449/local/v1/ephemeral` | 低延迟推送正在输入/在线状态/流式草稿（瞬态通道，不重试不补发；草稿受 `tuning.draft_max_fps` 节流与 `tuning.draft_max_bytes` 上限约束） |
 | 站点 → 边车 | `POST http://kizuna:8449/local/v1/profiles/refresh` | 手动立即重拉指定（`{"federation_id": "..."}`）或全部未匿名影子用户资料与头像链接 |
-| 客户端/站点 → 边车 | `GET`/`HEAD http://kizuna:8449/local/v1/media/{media_id}` | 流式媒体代理（支持 `Range` 206 与磁盘 LRU 缓存）；支持 `?exp=...&sig=...` 或站点后端同源代理直带 `Authorization: Bearer <secret>`（永不过期） |
+| 客户端/站点 → 边车 | `GET`/`HEAD http://kizuna:8449/local/v1/media/{media_id}` | 流式媒体代理（支持 `Range` 206、按 SHA-256 去重的磁盘 LRU 缓存与安全下载头）；支持 `?exp=...&sig=...` 或站点后端同源代理直带 `Authorization: Bearer <secret>`（永不过期）；配置 `media.public_url` 与 `media.listen` 后可经独立对外媒体域名 `/media/{media_id}` 提供纯签名访问 |
 
 开启联邦以后，站点在发件箱写入消息（文字、图片、贴纸、引用、编辑、撤回、反应、拍一拍、投票）、已读水位、资料变更、账号注销、治理与退出联邦事件，边车自动完成签名、定序、投递与补发。
 
@@ -112,7 +112,45 @@ scrape_configs:
 核心指标：
 - 队列深度：`kizuna_submit_queue_depth`、`kizuna_undelivered_events`、`kizuna_unapplied_events`、`kizuna_dead_letters_total`
 - 投递延迟与失败率：`kizuna_delivery_duration_seconds`（Histogram）、`kizuna_deliveries_total{result="success|error"}`、`kizuna_submits_total{result="success|error"}`
-- 治理与媒体代理：`kizuna_blocked_events_total{kind="user|server"}`、`kizuna_media_proxy_requests_total{result="hit|miss|rejected|error"}`
+- 治理、限流与媒体代理：`kizuna_blocked_events_total{kind="user|server"}`、`kizuna_rate_limited_total{group="submit|deliver|backfill|ephemeral|media|profile|user_submit"}`、`kizuna_media_proxy_requests_total{result="hit|miss|rejected|error"}`
+
+### 内容上限、限流与独立媒体域名配置
+
+- `limits`（`max_room_name_bytes`、`max_room_topic_bytes`、`max_message_body_bytes`）：默认 `0`（不设限），配置后在 `/.well-known/kizuna` 的 `limits` 中公开，持有方定序时拒绝超限提交（`422 CONTENT_TOO_LARGE`），发送方边车经 `POST /rooms/{room_id}/messages/reject` 将错误带回站点。
+- `rate_limit`：按对端 × 端点分组（`submit`、`deliver`、`backfill`、`ephemeral`、`media`、`profile`）与持有方单用户（`user_submit`）执行进程内令牌桶限流；持久化通道超限返回 `429 RATE_LIMITED` 与精确 `Retry-After`，瞬态通道静默丢弃返回 `204`。
+- 独立媒体域名：设置 `media.public_url`（如 `https://media.site-a.example`）与可选 `media.listen`（如 `0.0.0.0:8450`）后，独立监听仅服务签名媒体下载（附带 `nosniff`、沙箱 CSP 及附件下载头），与主站 Cookie 与管理端口完全隔离。
+
+### 放行语音、视频与文件
+
+`media.allowed_mime` 默认只含图片。要收发语音，在配置中追加站点实际产生的类型（完整示例见 [deploy/config.example.yaml](../../deploy/config.example.yaml)）：
+
+```yaml
+media:
+  allowed_mime: [image/jpeg, image/png, image/gif, image/webp, image/avif, audio/mpeg, audio/mp4, audio/ogg, audio/webm, audio/wav]
+```
+
+- 发送方与接收方边车都会校验。任一侧未放行，媒体拉取就返回 `415`，因此双方都要更新配置并重启。
+- 站点还须在适配接口 `/capabilities` 中声明 `core.media.voice`（`kind: voice`）与 `core.media.file`（`kind: file`），否则对应消息按 `fallback_text` 降级为纯文本。
+
+用 `/.well-known/kizuna` 核对双方**运行中**的边车，而不是磁盘上的配置文件：
+
+```bash
+for d in site-a.example site-b.example; do
+  curl -s "https://$d/.well-known/kizuna" | jq '{server, capabilities, media: .limits.allowed_media_mime}'
+done
+```
+
+### 修改配置后生效
+
+边车只在启动时读取 `config.yaml`，不支持热加载；修改后必须重启：
+
+```bash
+docker compose restart kizuna
+```
+
+- 镜像与 compose 定义都没变时，`docker compose up -d` 不会重启或重建容器，新配置不会生效。
+- 单文件挂载在容器启动时绑定。部署脚本若用「写临时文件再改名」的方式替换配置，运行中的容器看到的仍是旧文件，重启后才会挂上新文件；因此核对磁盘文件不能证明配置已生效。
+- 部署脚本应在配置内容变化时自动重启边车，例如把配置文件的 SHA-256 写进容器标签，让 `docker compose up -d` 识别变化并重建；升级时把新增配置项合并进既有配置，不要只在首次安装时生成。
 
 ### 密钥轮换
 

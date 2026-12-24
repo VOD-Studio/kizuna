@@ -518,6 +518,147 @@ func (s *Site) Reactions(localRoomID string) map[string]bool {
 	return out
 }
 
+// LocalUpdateRoomProfile 模拟本地用户修改群资料并写入 kizuna.room.update 发件箱事件。
+func (s *Site) LocalUpdateRoomProfile(roomID, actorLocalUserID, name, topic, avatarMediaID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rs, ok := s.rooms[roomID]
+	if !ok {
+		return errors.New("room not found")
+	}
+	if rs.room.ReadOnly {
+		return errors.New("room is read-only archive")
+	}
+	if u, ok := s.users[actorLocalUserID]; !ok || u.user.IsShadow {
+		return errors.New("actor must be a local user")
+	}
+	if !rs.room.Federated {
+		rs.room.Name = name
+		rs.room.Topic = topic
+		rs.room.AvatarMediaID = avatarMediaID
+		rs.updatedAt = time.Now().UTC()
+		return nil
+	}
+	now := time.Now().UTC()
+	payload, _ := json.Marshal(adapterv1.RoomUpdatePayload{
+		Name:          name,
+		Topic:         topic,
+		AvatarMediaID: avatarMediaID,
+	})
+	s.appendOutboxLocked(context.Background(), adapterv1.OutboxEvent{
+		EventType:        adapterv1.EventRoomUpdate,
+		LocalRoomID:      roomID,
+		FederationRoomID: rs.room.FederationRoomID,
+		ActorLocalUserID: actorLocalUserID,
+		OccurredAt:       now,
+		Payload:          payload,
+		FallbackText:     actorLocalUserID + " 将群名改为 " + name,
+	})
+	return nil
+}
+
+// LocalUpdateRoomAccess 模拟本地用户修改房间准入策略并写入 kizuna.room.access 发件箱事件。
+func (s *Site) LocalUpdateRoomAccess(roomID, actorLocalUserID string, policy adapterv1.RoomAccessPolicy) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rs, ok := s.rooms[roomID]
+	if !ok {
+		return errors.New("room not found")
+	}
+	if rs.room.ReadOnly {
+		return errors.New("room is read-only archive")
+	}
+	if u, ok := s.users[actorLocalUserID]; !ok || u.user.IsShadow {
+		return errors.New("actor must be a local user")
+	}
+	if policy.JoinRule == "" {
+		policy.JoinRule = adapterv1.JoinRuleInvite
+	}
+	if !rs.room.Federated {
+		rs.room.Access = cloneAccessPolicy(&policy)
+		rs.updatedAt = time.Now().UTC()
+		return nil
+	}
+	now := time.Now().UTC()
+	payload, _ := json.Marshal(adapterv1.RoomAccessPayload(policy))
+	s.appendOutboxLocked(context.Background(), adapterv1.OutboxEvent{
+		EventType:        adapterv1.EventRoomAccess,
+		LocalRoomID:      roomID,
+		FederationRoomID: rs.room.FederationRoomID,
+		ActorLocalUserID: actorLocalUserID,
+		OccurredAt:       now,
+		Payload:          payload,
+		FallbackText:     actorLocalUserID + " 更新了房间准入策略",
+	})
+	return nil
+}
+
+// ActiveDrafts 返回房间中在 at 时刻尚未过期的活跃流式草稿列表。
+func (s *Site) ActiveDrafts(localRoomID string, at time.Time) []ActiveDraft {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rs, ok := s.rooms[localRoomID]
+	if !ok {
+		return nil
+	}
+	out := make([]ActiveDraft, 0, len(rs.drafts))
+	for k, d := range rs.drafts {
+		if !d.ExpiresAt.IsZero() && !at.Before(d.ExpiresAt) {
+			delete(rs.drafts, k)
+			continue
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
+// MessageMentions 返回房间中指定消息落盘时解析到的结构化提及。
+func (s *Site) MessageMentions(localRoomID, msgFedID string) (adapterv1.ResolvedMentions, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rs, ok := s.rooms[localRoomID]
+	if !ok {
+		return adapterv1.ResolvedMentions{}, false
+	}
+	m, ok := rs.messageMentions[msgFedID]
+	if !ok {
+		return adapterv1.ResolvedMentions{}, false
+	}
+	return cloneResolvedMentions(m), true
+}
+
+// EditMentions 返回房间中指定编辑事件解析到的提及（含新增被提及者）。
+func (s *Site) EditMentions(localRoomID, editFedID string) (adapterv1.ResolvedMentions, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rs, ok := s.rooms[localRoomID]
+	if !ok {
+		return adapterv1.ResolvedMentions{}, false
+	}
+	m, ok := rs.editMentions[editFedID]
+	if !ok {
+		return adapterv1.ResolvedMentions{}, false
+	}
+	return cloneResolvedMentions(m), true
+}
+
+// AllEditMentions 返回房间内所有已记录编辑事件的提及映射副本。
+func (s *Site) AllEditMentions(localRoomID string) map[string]adapterv1.ResolvedMentions {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rs, ok := s.rooms[localRoomID]
+	if !ok {
+		return nil
+	}
+	out := make(map[string]adapterv1.ResolvedMentions, len(rs.editMentions))
+	for k, v := range rs.editMentions {
+		out[k] = cloneResolvedMentions(v)
+	}
+	return out
+}
+
 // ReactionMedia 返回某房间当前激活的自定义图片表情反应媒体元数据（msgFedID|senderFedID|emoji -> *ReactionMedia）。
 func (s *Site) ReactionMedia(localRoomID string) map[string]*adapterv1.ReactionMedia {
 	s.mu.Lock()
@@ -534,4 +675,16 @@ func (s *Site) ReactionMedia(localRoomID string) map[string]*adapterv1.ReactionM
 		}
 	}
 	return out
+}
+
+// RejectedMessage 返回参考站点记录的指定 txn_id 提交拒绝通知（供端到端测试断言）。
+func (s *Site) RejectedMessage(localRoomID, txnID string) (adapterv1.RejectMessageRequest, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rs, ok := s.rooms[localRoomID]
+	if !ok {
+		return adapterv1.RejectMessageRequest{}, false
+	}
+	req, ok := rs.rejectedTxns[txnID]
+	return req, ok
 }

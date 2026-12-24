@@ -124,28 +124,52 @@ type TextContent struct {
 
 // RoomInfo 是邀请事件携带的房间元信息。
 type RoomInfo struct {
-	Name string `json:"name"`
-	Kind string `json:"kind"`
+	Name          string                      `json:"name"`
+	Kind          string                      `json:"kind"`
+	Topic         string                      `json:"topic,omitempty"`
+	AvatarMediaID string                      `json:"avatar_media_id,omitempty"`
+	Access        *adapterv1.RoomAccessPolicy `json:"access,omitempty"`
 }
 
 // MemberEntry 是成员快照中的一项。
 type MemberEntry struct {
-	User string `json:"user"`
-	Role string `json:"role"`
+	User  string `json:"user"`
+	Role  string `json:"role"`
+	IsBot bool   `json:"is_bot,omitempty"`
 }
 
-// InviteContent 是 kizuna.room.invite 的内容（ADR-0007）。
+// InviteContent 是 kizuna.room.invite 的内容（ADR-0007、ADR-0010、ADR-0015）。
 type InviteContent struct {
-	Target  string        `json:"target"`
-	Role    string        `json:"role"`
-	Room    RoomInfo      `json:"room"`
-	Members []MemberEntry `json:"members"`
+	Target      string        `json:"target"`
+	TargetIsBot bool          `json:"target_is_bot,omitempty"`
+	Role        string        `json:"role"`
+	Room        RoomInfo      `json:"room"`
+	Members     []MemberEntry `json:"members"`
 }
 
 // MemberContent 是 kizuna.member.join 与 kizuna.member.leave 的内容。
 type MemberContent struct {
 	Target string `json:"target"`
 	Role   string `json:"role,omitempty"`
+	IsBot  bool   `json:"is_bot,omitempty"`
+}
+
+// WellKnownLimits 公开本服务器的内容上限、媒体接收策略与单用户提交频率（ADR-0011、ADR-0012）。
+type WellKnownLimits struct {
+	// MaxRoomNameBytes 是群名称最大 UTF-8 字节数；0 表示不设限（省略）。
+	MaxRoomNameBytes int `json:"max_room_name_bytes,omitempty"`
+	// MaxRoomTopicBytes 是群简介最大 UTF-8 字节数；0 表示不设限（省略）。
+	MaxRoomTopicBytes int `json:"max_room_topic_bytes,omitempty"`
+	// MaxMessageBodyBytes 是文本正文或媒体说明最大 UTF-8 字节数；0 表示不设限（省略）。
+	MaxMessageBodyBytes int `json:"max_message_body_bytes,omitempty"`
+	// MaxMediaFileBytes 是本服务器媒体代理允许接收的单个媒体最大字节数。
+	MaxMediaFileBytes int64 `json:"max_media_file_bytes,omitempty"`
+	// AllowedMediaMIME 是本服务器媒体代理允许接收的 MIME 白名单。
+	AllowedMediaMIME []string `json:"allowed_media_mime,omitempty"`
+	// UserSubmitRate 是持有方对单用户提交事件的令牌桶速率（次/秒）。
+	UserSubmitRate float64 `json:"user_submit_rate,omitempty"`
+	// UserSubmitBurst 是持有方对单用户提交事件的突发容量上限。
+	UserSubmitBurst int `json:"user_submit_burst,omitempty"`
 }
 
 // WellKnown 是 GET /.well-known/kizuna 的响应。
@@ -154,6 +178,7 @@ type WellKnown struct {
 	ProtocolVersions []string          `json:"protocol_versions"`
 	Endpoints        map[string]string `json:"endpoints"`
 	Capabilities     []string          `json:"capabilities"`
+	Limits           *WellKnownLimits  `json:"limits,omitempty"`
 	Keys             []WellKnownKey    `json:"keys"`
 }
 
@@ -202,6 +227,7 @@ type Profile struct {
 	DisplayName   string    `json:"display_name"`
 	AvatarMediaID string    `json:"avatar_media_id,omitempty"`
 	Bio           string    `json:"bio,omitempty"`
+	IsBot         bool      `json:"is_bot,omitempty"`
 	UpdatedAt     time.Time `json:"updated_at"`
 }
 
@@ -235,6 +261,20 @@ type PresenceContent struct {
 	TTLMS int64 `json:"ttl_ms,omitempty"`
 }
 
+// DraftContent 是 kizuna.ephemeral.draft 的强类型内容（流式草稿，ADR-0010）。
+type DraftContent struct {
+	// TxnID 是流式草稿关联的事务 ID，最终消息凭该值取代草稿；必填，由发送方生成。
+	TxnID string `json:"txn_id"`
+	// Rev 是按 txn_id 单调递增的修订号（>= 1）；必填，由发送方生成。
+	Rev int64 `json:"rev"`
+	// Body 是累计全文；取消时可为空，由发送方生成。
+	Body string `json:"body,omitempty"`
+	// TTLMS 是草稿建议有效期（单位：毫秒，> 0）；可选，由发送方生成。
+	TTLMS int64 `json:"ttl_ms,omitempty"`
+	// Cancelled 表示显式取消并清除该流式草稿；可选，由发送方生成。
+	Cancelled bool `json:"cancelled,omitempty"`
+}
+
 // DMOpenRequest 是跨站私聊前置鉴权端点（POST /_kizuna/v1/dm/open）的请求体。
 type DMOpenRequest struct {
 	// Room 是发起方分配的私聊联邦房间 ID（<ulid>@<origin_domain>）；必填，由发起方生成。
@@ -266,6 +306,8 @@ const (
 	ClassControl
 	// ClassUser 是不属于任何房间的用户级事件。
 	ClassUser
+	// ClassRoomState 是持有方定序的房间状态全量快照（群资料、准入策略、置顶等）。
+	ClassRoomState
 )
 
 // TypeInfo 描述一个已知事件类型。
@@ -283,6 +325,8 @@ var knownTypes = map[string]TypeInfo{
 	adapterv1.EventMessageRedact:    {adapterv1.CapabilityCoreRedact, ClassControl},
 	adapterv1.EventRoomInvite:       {adapterv1.CapabilityCoreText, ClassMembership},
 	adapterv1.EventRoomInviteRevoke: {adapterv1.CapabilityCoreGovernance, ClassMembership},
+	adapterv1.EventRoomUpdate:       {adapterv1.CapabilityCoreRoomProfile, ClassRoomState},
+	adapterv1.EventRoomAccess:       {adapterv1.CapabilityCoreRoomAccess, ClassRoomState},
 	adapterv1.EventMemberJoin:       {adapterv1.CapabilityCoreText, ClassMembership},
 	adapterv1.EventMemberLeave:      {adapterv1.CapabilityCoreText, ClassMembership},
 	adapterv1.EventMemberKick:       {adapterv1.CapabilityCoreGovernance, ClassMembership},
@@ -311,6 +355,8 @@ func Lookup(eventType string) (TypeInfo, bool) {
 var Implemented = []string{
 	adapterv1.CapabilityCoreText,
 	adapterv1.CapabilityCoreMedia,
+	adapterv1.CapabilityCoreMediaFile,
+	adapterv1.CapabilityCoreMediaVoice,
 	adapterv1.CapabilityCoreReply,
 	adapterv1.CapabilityCoreEdit,
 	adapterv1.CapabilityCoreRedact,
@@ -318,8 +364,15 @@ var Implemented = []string{
 	adapterv1.CapabilityCoreEphemeral,
 	adapterv1.CapabilityCoreDM,
 	adapterv1.CapabilityCoreGovernance,
+	adapterv1.CapabilityCoreRoomProfile,
+	adapterv1.CapabilityCoreRoomAccess,
+	adapterv1.CapabilityCoreBot,
+	adapterv1.CapabilityCoreMention,
+	adapterv1.CapabilityCoreDraft,
 	adapterv1.CapabilityExtReaction,
 	adapterv1.CapabilityExtSticker,
 	adapterv1.CapabilityExtPat,
 	adapterv1.CapabilityExtPoll,
+	adapterv1.CapabilityExtForward,
+	adapterv1.CapabilityExtThread,
 }

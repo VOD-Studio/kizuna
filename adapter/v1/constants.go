@@ -14,19 +14,28 @@ const (
 
 // 标准联邦能力标识，用于 GET /capabilities 与 /.well-known/kizuna 能力协商。
 const (
-	CapabilityCoreText       = "core.text"
-	CapabilityCoreMedia      = "core.media"
-	CapabilityCoreReply      = "core.reply"
-	CapabilityCoreEdit       = "core.edit"
-	CapabilityCoreRedact     = "core.redact"
-	CapabilityCoreRead       = "core.read"
-	CapabilityCoreEphemeral  = "core.ephemeral"
-	CapabilityCoreDM         = "core.dm"
-	CapabilityCoreGovernance = "core.governance"
-	CapabilityExtReaction    = "ext.reaction"
-	CapabilityExtSticker     = "ext.sticker"
-	CapabilityExtPat         = "ext.pat"
-	CapabilityExtPoll        = "ext.poll"
+	CapabilityCoreText        = "core.text"
+	CapabilityCoreMedia       = "core.media"
+	CapabilityCoreMediaFile   = "core.media.file"
+	CapabilityCoreMediaVoice  = "core.media.voice"
+	CapabilityCoreReply       = "core.reply"
+	CapabilityCoreEdit        = "core.edit"
+	CapabilityCoreRedact      = "core.redact"
+	CapabilityCoreRead        = "core.read"
+	CapabilityCoreEphemeral   = "core.ephemeral"
+	CapabilityCoreDM          = "core.dm"
+	CapabilityCoreGovernance  = "core.governance"
+	CapabilityCoreRoomProfile = "core.room.profile"
+	CapabilityCoreRoomAccess  = "core.room.access"
+	CapabilityCoreBot         = "core.bot"
+	CapabilityCoreMention     = "core.mention"
+	CapabilityCoreDraft       = "core.draft"
+	CapabilityExtReaction     = "ext.reaction"
+	CapabilityExtSticker      = "ext.sticker"
+	CapabilityExtPat          = "ext.pat"
+	CapabilityExtPoll         = "ext.poll"
+	CapabilityExtForward      = "ext.forward"
+	CapabilityExtThread       = "ext.thread"
 )
 
 // v1 命名空间事件类型常量。
@@ -40,6 +49,8 @@ const (
 	EventRoomUnfederated   = "kizuna.room.unfederate"
 	EventRoomInvite        = "kizuna.room.invite"
 	EventRoomInviteRevoke  = "kizuna.room.invite.revoke"
+	EventRoomUpdate        = "kizuna.room.update"
+	EventRoomAccess        = "kizuna.room.access"
 	EventMemberJoin        = "kizuna.member.join"
 	EventMemberLeave       = "kizuna.member.leave"
 	EventMemberKick        = "kizuna.member.kick"
@@ -57,6 +68,7 @@ const (
 	EventExtPollClose      = "kizuna.ext.poll.close"
 	EventEphemeralTyping   = "kizuna.ephemeral.typing"
 	EventEphemeralPresence = "kizuna.ephemeral.presence"
+	EventEphemeralDraft    = "kizuna.ephemeral.draft"
 )
 
 // RoomKind 表示房间类别。
@@ -65,6 +77,15 @@ type RoomKind string
 const (
 	RoomKindGroup  RoomKind = "group"
 	RoomKindDirect RoomKind = "direct"
+)
+
+// JoinRule 表示联邦群房间的入群规则。
+type JoinRule string
+
+const (
+	JoinRuleInvite JoinRule = "invite"
+	JoinRuleKnock  JoinRule = "knock"
+	JoinRulePublic JoinRule = "public"
 )
 
 // FederationRole 表示站点对某个房间的联邦归属角色。
@@ -111,6 +132,18 @@ type EphemeralKind string
 const (
 	EphemeralKindTyping   EphemeralKind = "typing"
 	EphemeralKindPresence EphemeralKind = "presence"
+	EphemeralKindDraft    EphemeralKind = "draft"
+)
+
+// MediaKind 表示媒体条目的展示与交互类型。
+type MediaKind string
+
+const (
+	MediaKindImage MediaKind = "image"
+	MediaKindVideo MediaKind = "video"
+	MediaKindAudio MediaKind = "audio"
+	MediaKindVoice MediaKind = "voice"
+	MediaKindFile  MediaKind = "file"
 )
 
 // ErrorCode 是适配接口统一机器可读错误码。

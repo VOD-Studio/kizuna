@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"time"
 
+	adapterv1 "github.com/VOD-Studio/kizuna/adapter/v1"
 	"github.com/VOD-Studio/kizuna/internal/protocol"
 	"github.com/VOD-Studio/kizuna/internal/s2s"
+	"github.com/VOD-Studio/kizuna/internal/site"
 	"github.com/VOD-Studio/kizuna/internal/store"
 )
 
@@ -61,7 +64,7 @@ func (e *Engine) deliverRoom(ctx context.Context, peer string, d store.Delivery)
 		pe := s2s.AsError(err)
 		e.updateRoomServer(ctx, d.RoomID, peer, func(rs *store.RoomServer) {
 			rs.Attempts++
-			rs.NextAttemptAt, rs.LastError = now.Add(e.backoff(rs.Attempts)), pe.Error()
+			rs.NextAttemptAt, rs.LastError = now.Add(e.retryDelay(rs.Attempts, pe.RetryAfter)), pe.Error()
 		})
 		e.log.Warn("delivery failed, will retry", "peer", peer, "room", d.RoomID, "code", pe.Code, "error", pe.Message)
 		return false
@@ -155,7 +158,7 @@ func (e *Engine) submitStep(ctx context.Context, owner string) bool {
 		pe := s2s.AsError(err)
 		if pe.Retryable {
 			item.Attempts++
-			item.NextAttemptAt, item.LastError = now.Add(e.backoff(item.Attempts)), pe.Error()
+			item.NextAttemptAt, item.LastError = now.Add(e.retryDelay(item.Attempts, pe.RetryAfter)), pe.Error()
 			if uerr := e.store.Update(ctx, func(tx store.Tx) error { return tx.UpdateSubmit(ctx, item) }); uerr != nil {
 				e.log.Error("persist submit retry", "error", uerr)
 			}
@@ -163,6 +166,7 @@ func (e *Engine) submitStep(ctx context.Context, owner string) bool {
 			return false
 		}
 		e.log.Warn("submit rejected by owner, moved to dead letters", "owner", owner, "event", item.EventID, "code", pe.Code, "reason", pe.Message)
+		e.notifySiteRejection(ctx, item.RoomID, "", ev.TxnID, item.EventID, pe.Code, pe.Message)
 		if uerr := e.store.Update(ctx, func(tx store.Tx) error {
 			if err := deadLetter(ctx, tx, now, store.DeadLetter{Kind: "submit", RoomID: item.RoomID, EventID: item.EventID, Peer: owner, Code: pe.Code, Message: pe.Message, Body: item.Body}); err != nil {
 				return err
@@ -238,7 +242,7 @@ func (e *Engine) backfillRoom(ctx context.Context, owner string, room store.Room
 		pe := s2s.AsError(err)
 		e.updateRoom(ctx, room.ID, func(r *store.Room) {
 			r.BackfillAttempts++
-			r.BackfillNextAt = now.Add(e.backoff(r.BackfillAttempts))
+			r.BackfillNextAt = now.Add(e.retryDelay(r.BackfillAttempts, pe.RetryAfter))
 		})
 		e.log.Warn("backfill failed, will retry", "owner", owner, "room", room.ID, "code", pe.Code, "error", pe.Message)
 		return false
@@ -304,5 +308,34 @@ func (e *Engine) updateRoom(ctx context.Context, roomID string, mutate func(*sto
 	})
 	if err != nil {
 		e.log.Error("update room", "room", roomID, "error", err)
+	}
+}
+
+// notifySiteRejection 将持有方永久性拒绝提交的错误码与原因通过适配接口回传给发送方站点（ADR-0011）。
+// 若站点尚未实现该可选端点（404/405），仅记录调试日志，不阻塞死信清理与后续队列。
+func (e *Engine) notifySiteRejection(ctx context.Context, fedRoomID, localRoomID, txnID, eventID, code, message string) {
+	if txnID == "" || e.site == nil {
+		return
+	}
+	if localRoomID == "" && fedRoomID != "" {
+		_ = e.store.View(ctx, func(tx store.Tx) error {
+			localRoomID, _ = tx.GetLocalRoomID(ctx, fedRoomID)
+			return nil
+		})
+	}
+	if localRoomID == "" {
+		return
+	}
+	if err := e.site.RejectMessage(ctx, localRoomID, adapterv1.RejectMessageRequest{
+		TxnID:             txnID,
+		EventFederationID: eventID,
+		Code:              code,
+		Message:           message,
+	}); err != nil {
+		if site.IsStatus(err, http.StatusNotFound) || site.IsStatus(err, http.StatusMethodNotAllowed) {
+			e.log.Debug("site does not implement reject message callback", "room", localRoomID, "txn_id", txnID)
+			return
+		}
+		e.log.Warn("notify site of rejected message failed", "room", localRoomID, "txn_id", txnID, "code", code, "error", err)
 	}
 }

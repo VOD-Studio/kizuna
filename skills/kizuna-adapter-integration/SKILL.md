@@ -12,7 +12,7 @@ description: Use when integrating an existing chat site backend (any language) w
 - 精简全局手册：Kizuna 仓库根目录 `llms.txt`
 - 完整 HTTP 契约：`api/adapter/v1/openapi.yaml`
 - Go 站点直接引用零依赖类型包：`go get github.com/VOD-Studio/kizuna/adapter/v1`
-- 参考实现（全套 29 项用例全绿）：`conformance/refsite/`
+- 参考实现（全套 38 项用例全绿）：`conformance/refsite/`
 
 ## 实施步骤
 
@@ -61,7 +61,19 @@ description: Use when integrating an existing chat site backend (any language) w
 - **阶段 D — 治理、注销与退联邦**（追加 `core.governance`）
   - 成员变更支持 `kick`、`mute`（含 `muted_until`）、`unmute`、`role`，且在站点发言入口拦截 `!active` 或有效禁言中的成员
   - `POST /shadow-users/{federation_id}/anonymize`（昵称置「已注销用户」、清空头像与简介，历史消息保留）
-  - `DELETE /rooms/{room_id}/federation`（带 `actor_local_user_id` 写 `kizuna.room.unfederate` 发件箱；不带则视为边车代执行归档，镜像房间置 `read_only: true` 且不写发件箱）
+  - `DELETE /rooms/{room_id}/federation`（带 `actor_local_user_id` 写发件箱；不带则视为边车代执行归档，镜像房间置 `read_only: true` 且不写发件箱）
+- **阶段 E — 房间状态快照与机器人准入**（按实现追加 `core.room.profile`、`core.room.access`、`core.bot`）
+  - `PUT /rooms/{room_id}/state`（按 `seq` 单调应用群资料 `profile` 与准入策略 `access` 全量快照，重放旧 `seq` 绝不回滚，严禁回流发件箱）
+  - `PUT /mirror-rooms` 与 `GET /rooms/{room_id}` 支持持久化 `topic`、`avatar_url`、`avatar_media_id` 与 `access`
+  - `GET /users/{local_user_id}`、`PUT /shadow-users` 与房间成员支持 `is_bot` 机器人标识往返
+- **阶段 F — 提及、流式草稿、转发与话题线程**（按实现追加 `core.mention`、`core.draft`、`ext.forward`、`ext.thread`）
+  - `POST /rooms/{room_id}/messages` 与 `PATCH /rooms/{room_id}/messages/{federation_id}` 支持读取边车解析后的 `resolved_mentions`（编辑时按 `added_users` / `added_room` 决定通知，避免重复打扰）
+  - `POST /rooms/{room_id}/ephemeral` 支持 `kind: "draft"`（按 `rev` 单调保留最大帧，`cancelled` 或 `ttl_ms` 到期清除）；`POST /rooms/{room_id}/messages` 按 `txn_id` 取代同发送者的草稿
+  - `POST /rooms/{room_id}/messages` 持久化 `thread_root_federation_id` 与 `forwarded`（转发消息不含联邦地址，媒体由转发方重新托管）
+
+- **阶段 G — 内容上限拒绝回调与文件/语音媒体扩展**（按实现追加 `core.media.file`、`core.media.voice`）
+  - `POST /rooms/{room_id}/messages/reject`（可选，接收持有方永久拒绝如 `CONTENT_TOO_LARGE` 的错误码与原因，按 `txn_id` 幂等返回 `204`，不回流发件箱）
+  - `kizuna.message.media` 的 `items[]` 支持 `kind`（`image`/`video`/`audio`/`voice`/`file`）、`name`、`duration_ms`、`waveform`、`sha256`、`thumbnail` 及超限拒收占位 `unavailable` / `unavailable_reason`（保留文件名与大小展示占位卡片，不影响同消息其他合规条目）
 
 ### 第 4 步：对接边车本地接口（站点 → 边车 `8449`）
 

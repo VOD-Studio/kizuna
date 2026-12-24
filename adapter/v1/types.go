@@ -89,6 +89,8 @@ type UpsertShadowUserRequest struct {
 	AvatarMediaID string `json:"avatar_media_id,omitempty"`
 	// Bio 是用户简介；可选，由边车提供。
 	Bio string `json:"bio,omitempty"`
+	// IsBot 指示该远端用户是否为机器人成员；可选，由边车提供。
+	IsBot bool `json:"is_bot,omitempty"`
 }
 
 // ShadowUser 表示站点持久化的不可登录远端影子用户。
@@ -105,6 +107,8 @@ type ShadowUser struct {
 	AvatarMediaID string `json:"avatar_media_id,omitempty"`
 	// Bio 是当前简介；可选，由站点返回。
 	Bio string `json:"bio,omitempty"`
+	// IsBot 指示该影子用户是否为机器人成员；可选，由站点维护。
+	IsBot bool `json:"is_bot,omitempty"`
 	// CanLogin 表示是否允许登录；必填，影子用户必须恒为 false。
 	CanLogin bool `json:"can_login"`
 	// Anonymized 表示该影子用户是否已执行注销匿名化；必填，由站点维护。
@@ -131,6 +135,43 @@ type AnonymizeShadowUserRequest struct {
 	PlaceholderName string `json:"placeholder_name,omitempty"`
 }
 
+// RoomAccessPolicy 描述联邦群房间的准入策略全量快照。
+type RoomAccessPolicy struct {
+	// JoinRule 是入群规则（invite 默认 / knock / public）；必填，由持有方维护。
+	JoinRule JoinRule `json:"join_rule"`
+	// Listed 表示房间是否列入对白名单对端公开的房间目录；必填，由持有方维护。
+	Listed bool `json:"listed"`
+	// BotAdmission 表示房间是否允许机器人成员加入（默认 false）；必填，由持有方维护。
+	BotAdmission bool `json:"bot_admission"`
+}
+
+// RoomProfileState 描述房间群资料全量快照（用于边车向站点同步房间状态）。
+type RoomProfileState struct {
+	// Name 是群名称；必填且非空，由边车提供。
+	Name string `json:"name"`
+	// Topic 是群简介；可选，由边车提供。
+	Topic string `json:"topic,omitempty"`
+	// AvatarURL 是经本机边车签名的群头像媒体代理访问地址；可选，由边车提供。
+	AvatarURL string `json:"avatar_url,omitempty"`
+	// AvatarMediaID 是群头像的联邦媒体 ID（<id>@<origin_domain>）；可选，由边车提供。
+	AvatarMediaID string `json:"avatar_media_id,omitempty"`
+}
+
+// UpdateRoomStateRequest 是边车向站点推送房间状态全量快照（群资料、准入策略等）的请求体。
+// 站点须按快照类型单调比较 seq，重放旧事件绝不回滚新状态，且严禁回流发件箱。
+type UpdateRoomStateRequest struct {
+	// EventFederationID 是触发本次状态更新的事件联邦 ID（幂等键）；必填，由边车提供。
+	EventFederationID string `json:"event_federation_id"`
+	// Seq 是持有方分配的房间序号（>= 1）；必填，由边车提供。
+	Seq int64 `json:"seq"`
+	// ActorFederationID 是执行该变更的操作者联邦地址；必填，由边车提供。
+	ActorFederationID string `json:"actor_federation_id"`
+	// Profile 是本次变更的群资料全量快照；可选，仅 kizuna.room.update 时填充。
+	Profile *RoomProfileState `json:"profile,omitempty"`
+	// Access 是本次变更的准入策略全量快照；可选，仅 kizuna.room.access 时填充。
+	Access *RoomAccessPolicy `json:"access,omitempty"`
+}
+
 // UpsertMirrorRoomRequest 是边车请求站点幂等创建或更新本地镜像房间的载荷。
 type UpsertMirrorRoomRequest struct {
 	// FederationRoomID 是持有方分配的联邦房间 ID（<ulid>@<owner_domain>）；必填，站点必须持久化并按其幂等。
@@ -141,6 +182,14 @@ type UpsertMirrorRoomRequest struct {
 	Name string `json:"name"`
 	// Kind 是房间类别（group 或 direct）；必填，由边车提供。
 	Kind RoomKind `json:"kind"`
+	// Topic 是群简介；可选，由边车提供。
+	Topic string `json:"topic,omitempty"`
+	// AvatarURL 是经边车代理后的群头像 URL；可选，由边车提供。
+	AvatarURL string `json:"avatar_url,omitempty"`
+	// AvatarMediaID 是群头像的联邦媒体 ID（<id>@<origin_domain>）；可选，由边车提供。
+	AvatarMediaID string `json:"avatar_media_id,omitempty"`
+	// Access 是房间的当前准入策略快照；可选，由边车提供。
+	Access *RoomAccessPolicy `json:"access,omitempty"`
 }
 
 // MirrorRoom 表示站点持久化的本地镜像房间映射。
@@ -155,6 +204,14 @@ type MirrorRoom struct {
 	Name string `json:"name"`
 	// Kind 是房间类别（group 或 direct）；必填，由站点返回。
 	Kind RoomKind `json:"kind"`
+	// Topic 是群简介；可选，由站点返回。
+	Topic string `json:"topic,omitempty"`
+	// AvatarURL 是群头像代理 URL；可选，由站点返回。
+	AvatarURL string `json:"avatar_url,omitempty"`
+	// AvatarMediaID 是群头像的联邦媒体 ID；可选，由站点返回。
+	AvatarMediaID string `json:"avatar_media_id,omitempty"`
+	// Access 是房间的当前准入策略快照；可选，由站点返回。
+	Access *RoomAccessPolicy `json:"access,omitempty"`
 	// ReadOnly 指示该镜像房间是否因退出联邦已转为只读归档；必填，由站点维护。
 	ReadOnly bool `json:"read_only"`
 	// UpdatedAt 是最近更新时间（RFC 3339 UTC）；必填，由站点维护。
@@ -169,6 +226,44 @@ type MirrorRoomListResponse struct {
 	NextCursor string `json:"next_cursor"`
 	// HasMore 指示是否存在下一页；必填，由站点返回。
 	HasMore bool `json:"has_more"`
+}
+
+// Mentions 描述消息中的结构化提及目标（不依赖正文偏移，ADR-0010）。
+type Mentions struct {
+	// Users 是被提及用户的联邦地址列表（name@domain）；可选，由发送方提供。
+	Users []string `json:"users,omitempty"`
+	// Room 表示是否 @全体成员；仅房间管理员或群主允许置为 true，由持有方校验。
+	Room bool `json:"room,omitempty"`
+}
+
+// ResolvedMentionUser 表示接收方边车解析为本地用户或影子用户后的单个提及目标。
+type ResolvedMentionUser struct {
+	// FederationID 是被提及用户的联邦地址；必填，由边车提供。
+	FederationID string `json:"federation_id"`
+	// LocalUserID 是被提及用户在接收方站点的本地用户 ID（本地用户或影子用户）；必填，由边车解析。
+	LocalUserID string `json:"local_user_id"`
+	// IsShadow 表示该目标在接收方站点是否为影子用户；必填，由边车提供。
+	IsShadow bool `json:"is_shadow"`
+}
+
+// ResolvedMentions 是接收方边车解析后交给站点的提及信息；编辑消息时额外区分新增被提及者。
+type ResolvedMentions struct {
+	// Users 是当前版本消息的全部已解析被提及成员；可选，由边车提供。
+	Users []ResolvedMentionUser `json:"users,omitempty"`
+	// Room 表示当前版本消息是否包含 @全体；可选，由边车提供。
+	Room bool `json:"room,omitempty"`
+	// AddedUsers 是相较于上一版本新增的被提及成员（首次发送时与 Users 一致）；可选，由边车计算。
+	AddedUsers []ResolvedMentionUser `json:"added_users,omitempty"`
+	// AddedRoom 表示本次编辑是否新触发了 @全体（首次发送时与 Room 一致）；可选，由边车计算。
+	AddedRoom bool `json:"added_room,omitempty"`
+}
+
+// ForwardedInfo 描述消息转发来源摘要；严禁包含原发送者的联邦地址（ADR-0013）。
+type ForwardedInfo struct {
+	// OriginalSenderName 是原消息发送者的展示昵称（不得包含联邦地址）；必填，由转发方提供。
+	OriginalSenderName string `json:"original_sender_name"`
+	// OriginalSentAt 是原消息的发送时间（RFC 3339 UTC）；必填，由转发方提供。
+	OriginalSentAt time.Time `json:"original_sent_at"`
 }
 
 // WriteMessageRequest 是边车以影子用户身份向房间代写消息的请求。
@@ -187,6 +282,12 @@ type WriteMessageRequest struct {
 	FallbackText string `json:"fallback_text"`
 	// ReplyToFederationID 是被引用消息的联邦 ID；可选，由边车提供。
 	ReplyToFederationID string `json:"reply_to_federation_id,omitempty"`
+	// ThreadRootFederationID 是所属话题线程的根消息联邦 ID；可选，启用 ext.thread 时由边车提供。
+	ThreadRootFederationID string `json:"thread_root_federation_id,omitempty"`
+	// TxnID 是发送方原始事务 ID；可选，用于以最终消息取代同发送者的流式草稿（ADR-0010）。
+	TxnID string `json:"txn_id,omitempty"`
+	// ResolvedMentions 是经接收方边车解析为本地/影子用户 ID 后的结构化提及；可选，启用 core.mention 时由边车提供。
+	ResolvedMentions *ResolvedMentions `json:"resolved_mentions,omitempty"`
 	// OriginTS 是事件产生时的 UTC 毫秒时间戳；必填，由边车提供。
 	OriginTS int64 `json:"origin_ts"`
 }
@@ -199,6 +300,18 @@ type AckMessageRequest struct {
 	FederationID string `json:"federation_id"`
 	// Seq 是持有方分配的房间序号（>= 1）；必填，由边车提供。
 	Seq int64 `json:"seq"`
+}
+
+// RejectMessageRequest 是边车将持有方永久性拒绝提交（如内容超限）的结果回传给发送方站点的请求体（ADR-0011）。
+type RejectMessageRequest struct {
+	// TxnID 是被拒绝的本地待确认消息事务幂等键；必填，由边车回传。
+	TxnID string `json:"txn_id"`
+	// EventFederationID 是被拒绝事件的联邦 ID；可选，由边车提供。
+	EventFederationID string `json:"event_federation_id,omitempty"`
+	// Code 是持有方返回的机器可读错误码（如 CONTENT_TOO_LARGE、PERMISSION_DENIED）；必填，由边车提供。
+	Code string `json:"code"`
+	// Message 是面向排障与展示的拒绝原因说明；必填，由边车提供。
+	Message string `json:"message"`
 }
 
 // MessageRecord 表示站点已持久化的联邦消息映射记录。
@@ -223,6 +336,8 @@ type MessageRecord struct {
 	FallbackText string `json:"fallback_text"`
 	// ReplyToFederationID 是被引用消息的联邦 ID；可选，由站点返回。
 	ReplyToFederationID string `json:"reply_to_federation_id,omitempty"`
+	// ThreadRootFederationID 是所属话题线程的根消息联邦 ID；可选，由站点返回。
+	ThreadRootFederationID string `json:"thread_root_federation_id,omitempty"`
 	// TxnID 是回声确认关联的本地事务 ID；可选，本地发出的消息落定后保留。
 	TxnID string `json:"txn_id,omitempty"`
 	// Edited 表示消息是否已执行过编辑；必填，由站点维护。
@@ -255,6 +370,8 @@ type EditMessageRequest struct {
 	Content json.RawMessage `json:"content"`
 	// FallbackText 是编辑后的新回退文本；必填，由边车提供。
 	FallbackText string `json:"fallback_text"`
+	// ResolvedMentions 是编辑后的已解析提及与相较旧版新增的被提及者；可选，启用 core.mention 时由边车提供。
+	ResolvedMentions *ResolvedMentions `json:"resolved_mentions,omitempty"`
 }
 
 // RedactMessageRequest 是代写撤回消息的请求体。
@@ -329,6 +446,8 @@ type MemberChangeRequest struct {
 	MutedUntil *time.Time `json:"muted_until,omitempty"`
 	// Reason 是踢出或禁言的原因说明；可选，由边车提供。
 	Reason string `json:"reason,omitempty"`
+	// IsBot 指示目标成员是否为机器人成员；可选，由边车提供。
+	IsBot bool `json:"is_bot,omitempty"`
 	// Seq 是持有方分配的房间序号（>= 1）；必填，由边车提供。
 	Seq int64 `json:"seq"`
 }
@@ -341,6 +460,8 @@ type RoomMember struct {
 	FederationID string `json:"federation_id,omitempty"`
 	// IsShadow 指示该成员是否为影子用户；必填，由站点返回。
 	IsShadow bool `json:"is_shadow"`
+	// IsBot 指示该成员是否为机器人成员；可选，由站点返回。
+	IsBot bool `json:"is_bot,omitempty"`
 	// Role 是成员在房间内的当前角色；必填，由站点返回。
 	Role MemberRole `json:"role"`
 	// Active 指示成员当前是否仍在房间内；必填，由站点返回。
@@ -379,16 +500,24 @@ type ReadReceipt struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// EphemeralEventRequest 是向站点推送瞬态事件（正在输入或在线状态）的请求体。
+// EphemeralEventRequest 是向站点推送瞬态事件（正在输入、在线状态或流式草稿）的请求体。
 type EphemeralEventRequest struct {
-	// Kind 指定瞬态事件类别（typing 或 presence）；必填，由边车提供。
+	// Kind 指定瞬态事件类别（typing、presence 或 draft）；必填，由边车提供。
 	Kind EphemeralKind `json:"kind"`
 	// SenderFederationID 是事件来源远端用户地址；必填，由边车提供。
 	SenderFederationID string `json:"sender_federation_id"`
-	// Active 表示是否正在输入或是否在线；必填，由边车提供。
+	// Active 表示是否正在输入、是否在线或草稿是否活跃；必填，由边车提供。
 	Active bool `json:"active"`
 	// TTLMS 是瞬态状态建议有效期（单位：毫秒，> 0）；可选，由边车提供。
 	TTLMS int64 `json:"ttl_ms,omitempty"`
+	// TxnID 是流式草稿关联的事务 ID（用于与最终消息关联替换）；可选，仅 kind=draft 时必填。
+	TxnID string `json:"txn_id,omitempty"`
+	// Rev 是流式草稿按 txn_id 单调递增的修订号（>= 1）；可选，仅 kind=draft 时必填。
+	Rev int64 `json:"rev,omitempty"`
+	// Body 是流式草稿当前的累计全文；可选，仅 kind=draft 使用。
+	Body string `json:"body,omitempty"`
+	// Cancelled 表示发送方显式取消并清除该流式草稿；可选，仅 kind=draft 使用。
+	Cancelled bool `json:"cancelled,omitempty"`
 }
 
 // UserPrivacySettings 表示本地用户的联邦隐私偏好设置。
@@ -415,6 +544,8 @@ type LocalUser struct {
 	Bio string `json:"bio,omitempty"`
 	// IsShadow 指示该用户是否为影子用户；必填，由站点返回。
 	IsShadow bool `json:"is_shadow"`
+	// IsBot 指示该用户是否为机器人成员；可选，由站点返回。
+	IsBot bool `json:"is_bot,omitempty"`
 	// CanLogin 指示该用户是否允许登录；必填，当 IsShadow 为 true 时必须恒为 false。
 	CanLogin bool `json:"can_login"`
 	// FederationID 是影子用户绑定的远端联邦地址；可选，影子用户必填。
@@ -431,6 +562,14 @@ type Room struct {
 	Name string `json:"name"`
 	// Kind 是房间类别（group 或 direct）；必填，由站点返回。
 	Kind RoomKind `json:"kind"`
+	// Topic 是群简介；可选，由站点返回。
+	Topic string `json:"topic,omitempty"`
+	// AvatarURL 是群头像访问 URL；可选，由站点返回。
+	AvatarURL string `json:"avatar_url,omitempty"`
+	// AvatarMediaID 是站点托管的群头像媒体 ID（本地或联邦格式）；可选，由站点返回。
+	AvatarMediaID string `json:"avatar_media_id,omitempty"`
+	// Access 是房间的当前准入策略快照；可选，由站点返回。
+	Access *RoomAccessPolicy `json:"access,omitempty"`
 	// Federated 表示房间当前是否开启联邦；必填，由站点返回。
 	Federated bool `json:"federated"`
 	// FederationRoomID 是绑定的联邦房间 ID；可选，开启联邦或历史归档房间必填。
@@ -510,6 +649,12 @@ type TextMessageContent struct {
 	Body string `json:"body"`
 	// ReplyTo 是被引用消息的联邦 ID；可选，使用 core.reply 能力时填写。
 	ReplyTo string `json:"reply_to,omitempty"`
+	// ThreadRoot 是所属话题线程的根消息联邦 ID；可选，使用 ext.thread 能力时填写。
+	ThreadRoot string `json:"thread_root,omitempty"`
+	// Mentions 是结构化提及列表；可选，使用 core.mention 能力时填写。
+	Mentions *Mentions `json:"mentions,omitempty"`
+	// Forwarded 是转发来源摘要（不含联邦地址）；可选，使用 ext.forward 能力时填写。
+	Forwarded *ForwardedInfo `json:"forwarded,omitempty"`
 }
 
 // RoomFederatedPayload 是 kizuna.room.federated 发件箱事件的 payload。
@@ -545,22 +690,56 @@ type MemberChangePayload struct {
 	Role MemberRole `json:"role,omitempty"`
 }
 
+// MediaThumbnail 描述视频封面或文件预览引用的独立缩略图媒体元数据（ADR-0012）。
+type MediaThumbnail struct {
+	// MediaID 是缩略图媒体标识（本地站点媒体 ID 或 <id>@<origin_domain> 联邦媒体 ID）；必填，由发送方提供。
+	MediaID string `json:"media_id"`
+	// URL 是经接收方边车签名的本地媒体代理访问地址；可选，出站时清除，入站时由接收方边车填充。
+	URL string `json:"url,omitempty"`
+	// MimeType 是缩略图 MIME 类型（如 image/jpeg、image/webp）；必填，由发送方提供。
+	MimeType string `json:"mime_type"`
+	// Size 是缩略图字节大小；可选（> 0），由发送方提供。
+	Size int64 `json:"size,omitempty"`
+	// Width 是缩略图像素宽度；可选，由发送方提供。
+	Width int64 `json:"width,omitempty"`
+	// Height 是缩略图像素高度；可选，由发送方提供。
+	Height int64 `json:"height,omitempty"`
+	// SHA256 是缩略图原始字节的 64 位小写十六进制 SHA-256 摘要；可选，由发送方提供。
+	SHA256 string `json:"sha256,omitempty"`
+}
+
 // MediaItem 描述消息或贴纸中的单个媒体附件元数据。
 type MediaItem struct {
 	// MediaID 是媒体标识（本地站点媒体 ID 或 <id>@<origin_domain> 联邦媒体 ID）；必填，由发送方生成。
 	MediaID string `json:"media_id"`
-	// URL 是经接收方边车签名的本地媒体代理访问地址；可选，由接收方边车填充。
+	// URL 是经接收方边车签名的本地媒体代理访问地址；可选，由接收方边车填充，被拒收占位时置空。
 	URL string `json:"url,omitempty"`
-	// MimeType 是媒体 MIME 类型（如 image/png）；必填，由发送方提供。
+	// Kind 是媒体条目类型（image/video/audio/voice/file）；可选，缺省按 mime_type 推断（ADR-0012）。
+	Kind MediaKind `json:"kind,omitempty"`
+	// Name 是文件原始名称（如 report.pdf、voice.ogg）；可选，由发送方提供。
+	Name string `json:"name,omitempty"`
+	// MimeType 是媒体 MIME 类型（如 image/png、audio/ogg、application/pdf）；必填，由发送方提供。
 	MimeType string `json:"mime_type"`
 	// Size 是媒体字节大小；必填（>= 1），由发送方提供。
 	Size int64 `json:"size"`
-	// Width 是图片像素宽度；可选，由发送方提供。
+	// Width 是图片或视频像素宽度；可选，由发送方提供。
 	Width int64 `json:"width,omitempty"`
-	// Height 是图片像素高度；可选，由发送方提供。
+	// Height 是图片或视频像素高度；可选，由发送方提供。
 	Height int64 `json:"height,omitempty"`
-	// Alt 是图片替代文本说明；可选，由发送方提供。
+	// DurationMS 是语音、音频或视频时长（单位：毫秒）；可选，由发送方提供。
+	DurationMS int64 `json:"duration_ms,omitempty"`
+	// Waveform 是语音波形振幅采样数组（使用指针以保持 MediaItem 可比较性）；可选，由发送方提供。
+	Waveform *[]int64 `json:"waveform,omitempty"`
+	// SHA256 是媒体原始字节的 64 位小写十六进制 SHA-256 摘要；可选，由发送方提供，接收方边车落盘校验（ADR-0012）。
+	SHA256 string `json:"sha256,omitempty"`
+	// Thumbnail 是视频封面或文件预览引用的独立缩略图；可选，由发送方提供（ADR-0012）。
+	Thumbnail *MediaThumbnail `json:"thumbnail,omitempty"`
+	// Alt 是媒体替代文本说明；可选，由发送方提供。
 	Alt string `json:"alt,omitempty"`
+	// Unavailable 表示该条目因超出接收方边车媒体策略而降级为占位，整条消息照常写入；可选，仅由接收方边车设置。
+	Unavailable bool `json:"unavailable,omitempty"`
+	// UnavailableReason 说明条目被接收方策略拒收的原因（如 size_exceeded、mime_not_allowed）；可选，仅由接收方边车设置。
+	UnavailableReason string `json:"unavailable_reason,omitempty"`
 }
 
 // MediaMessageContent 是 kizuna.message.media 的负载。
@@ -571,6 +750,12 @@ type MediaMessageContent struct {
 	Caption string `json:"caption,omitempty"`
 	// ReplyTo 是被引用消息的联邦 ID；可选，由发送方提供。
 	ReplyTo string `json:"reply_to,omitempty"`
+	// ThreadRoot 是所属话题线程的根消息联邦 ID；可选，使用 ext.thread 能力时填写。
+	ThreadRoot string `json:"thread_root,omitempty"`
+	// Mentions 是结构化提及列表；可选，使用 core.mention 能力时填写。
+	Mentions *Mentions `json:"mentions,omitempty"`
+	// Forwarded 是转发来源摘要（不含联邦地址）；可选，使用 ext.forward 能力时填写。
+	Forwarded *ForwardedInfo `json:"forwarded,omitempty"`
 }
 
 // StickerContent 是 kizuna.ext.sticker 的负载。
@@ -593,6 +778,10 @@ type StickerContent struct {
 	Alt string `json:"alt,omitempty"`
 	// ReplyTo 是被引用消息的联邦 ID；可选，由发送方提供。
 	ReplyTo string `json:"reply_to,omitempty"`
+	// ThreadRoot 是所属话题线程的根消息联邦 ID；可选，使用 ext.thread 能力时填写。
+	ThreadRoot string `json:"thread_root,omitempty"`
+	// Forwarded 是转发来源摘要（不含联邦地址）；可选，使用 ext.forward 能力时填写。
+	Forwarded *ForwardedInfo `json:"forwarded,omitempty"`
 }
 
 // MessageEditPayload 是 kizuna.message.edit 的负载。
@@ -703,6 +892,28 @@ type UserProfilePayload struct {
 	AvatarMediaID string `json:"avatar_media_id,omitempty"`
 	// Bio 是用户最新个人简介；可选，由来源方提供。
 	Bio string `json:"bio,omitempty"`
+	// IsBot 指示该用户是否为机器人成员；可选，由来源方提供。
+	IsBot bool `json:"is_bot,omitempty"`
+}
+
+// RoomUpdatePayload 是 kizuna.room.update 的负载，携带群资料全量快照。
+type RoomUpdatePayload struct {
+	// Name 是群名称；必填且非空，由发起方提供。
+	Name string `json:"name"`
+	// Topic 是群简介；可选，由发起方提供。
+	Topic string `json:"topic,omitempty"`
+	// AvatarMediaID 是群头像媒体标识（本地媒体 ID 或 <id>@<origin_domain>）；可选，由发起方提供。
+	AvatarMediaID string `json:"avatar_media_id,omitempty"`
+}
+
+// RoomAccessPayload 是 kizuna.room.access 的负载，携带房间准入策略全量快照。
+type RoomAccessPayload struct {
+	// JoinRule 是入群规则（invite 默认 / knock / public）；必填，由发起方提供。
+	JoinRule JoinRule `json:"join_rule"`
+	// Listed 表示房间是否列入房间目录；必填，由发起方提供。
+	Listed bool `json:"listed"`
+	// BotAdmission 表示是否允许机器人成员加入该房间；必填，由发起方提供。
+	BotAdmission bool `json:"bot_admission"`
 }
 
 // UserDeletedPayload 是 kizuna.user.deleted 用户级事件的负载。
@@ -743,10 +954,18 @@ type DMOpenPayload struct {
 	FederationRoomID string `json:"federation_room_id"`
 }
 
-// EphemeralOutboxPayload 是 kizuna.ephemeral.typing 与 kizuna.ephemeral.presence 发件箱事件的 payload。
+// EphemeralOutboxPayload 是 kizuna.ephemeral.typing、kizuna.ephemeral.presence 与 kizuna.ephemeral.draft 发件箱事件的 payload。
 type EphemeralOutboxPayload struct {
-	// Active 表示是否正在输入或是否在线；必填，由发送方提供。
+	// Active 表示是否正在输入、是否在线或草稿是否活跃；必填，由发送方提供。
 	Active bool `json:"active"`
 	// TTLMS 是瞬态状态建议有效期（单位：毫秒）；可选，由发送方提供。
 	TTLMS int64 `json:"ttl_ms,omitempty"`
+	// TxnID 是流式草稿关联的事务 ID；可选，仅 kizuna.ephemeral.draft 必填。
+	TxnID string `json:"txn_id,omitempty"`
+	// Rev 是流式草稿单调递增的修订号；可选，仅 kizuna.ephemeral.draft 必填。
+	Rev int64 `json:"rev,omitempty"`
+	// Body 是流式草稿的累计全文；可选，仅 kizuna.ephemeral.draft 使用。
+	Body string `json:"body,omitempty"`
+	// Cancelled 表示显式取消并清除该流式草稿；可选，仅 kizuna.ephemeral.draft 使用。
+	Cancelled bool `json:"cancelled,omitempty"`
 }

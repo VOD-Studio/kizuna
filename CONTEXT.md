@@ -28,3 +28,5 @@ Kizuna 代码、协议文档、OpenAPI 契约、议题与测试一律采用下�
 | 能力协商 | Capability Negotiation | 两台边车通过 `/.well-known/kizuna` 声明各自支持的能力列表，通信时仅启用双方交集。 | 特性开关、版本降级 |
 | 一致性测试套件 | Conformance Suite | 面向适配接口的黑盒验收工具与用例集，用于验证任一站点实现是否符合契约。 | 集成测试、冒烟脚本 |
 | 参考站点 | Reference Site | 仓库内置的完整内存站点适配实现，用于套件自检与双边车端到端测试。 | Mock 服务、测试桩 |
+| 机器人成员 | Bot Member | 站点标记为 `is_bot: true` 的本地或影子用户成员；能否进入群房间由持有方 `bot_admission` 准入开关控制。 | AI 代理、系统号 |
+| 房间准入策略 | Room Access Policy | 持有方维护的群房间全量准入快照（`join_rule`、`listed`、`bot_admission`），通过 `kizuna.room.access` 同步。 | 进群配置、权限策略 |

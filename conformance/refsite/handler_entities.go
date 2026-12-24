@@ -31,6 +31,7 @@ func (s *Site) handleUpsertShadowUser(w http.ResponseWriter, r *http.Request) {
 			st.user.AvatarURL = req.AvatarURL
 			st.user.AvatarMediaID = req.AvatarMediaID
 			st.user.Bio = req.Bio
+			st.user.IsBot = req.IsBot
 		}
 		st.updatedAt = now
 		writeJSON(w, http.StatusOK, s.shadowUserViewLocked(st))
@@ -46,6 +47,7 @@ func (s *Site) handleUpsertShadowUser(w http.ResponseWriter, r *http.Request) {
 			AvatarMediaID: req.AvatarMediaID,
 			Bio:           req.Bio,
 			IsShadow:      true,
+			IsBot:         req.IsBot,
 			CanLogin:      false,
 			FederationID:  req.FederationID,
 			Privacy: adapterv1.UserPrivacySettings{
@@ -160,6 +162,12 @@ func (s *Site) handleUpsertMirrorRoom(w http.ResponseWriter, r *http.Request) {
 		rs := s.rooms[localID]
 		rs.room.Name = req.Name
 		rs.room.OwnerDomain = req.OwnerDomain
+		rs.room.Topic = req.Topic
+		rs.room.AvatarURL = req.AvatarURL
+		rs.room.AvatarMediaID = req.AvatarMediaID
+		if req.Access != nil {
+			rs.room.Access = cloneAccessPolicy(req.Access)
+		}
 		rs.updatedAt = now
 		writeJSON(w, http.StatusOK, s.mirrorRoomViewLocked(rs))
 		return
@@ -170,6 +178,10 @@ func (s *Site) handleUpsertMirrorRoom(w http.ResponseWriter, r *http.Request) {
 		LocalRoomID:      localID,
 		Name:             req.Name,
 		Kind:             req.Kind,
+		Topic:            req.Topic,
+		AvatarURL:        req.AvatarURL,
+		AvatarMediaID:    req.AvatarMediaID,
+		Access:           cloneAccessPolicy(req.Access),
 		Federated:        true,
 		FederationRoomID: req.FederationRoomID,
 		Role:             adapterv1.FederationRoleMirror,
@@ -303,4 +315,60 @@ func (s *Site) handleListRoomMembers(w http.ResponseWriter, r *http.Request) {
 		return strings.Compare(a.LocalUserID, b.LocalUserID)
 	})
 	writeJSON(w, http.StatusOK, adapterv1.RoomMemberListResponse{Items: items})
+}
+
+func (s *Site) handleUpdateRoomState(w http.ResponseWriter, r *http.Request) {
+	roomID := r.PathValue("room_id")
+	var req adapterv1.UpdateRoomStateRequest
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, err.Error(), false)
+		return
+	}
+	if strings.TrimSpace(req.EventFederationID) == "" || req.Seq < 1 || !validateFedID(req.ActorFederationID) {
+		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, "event_federation_id, seq>=1 and actor_federation_id are required", false)
+		return
+	}
+	if req.Profile != nil && strings.TrimSpace(req.Profile.Name) == "" {
+		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, "profile.name is required", false)
+		return
+	}
+	if req.Access != nil && req.Access.JoinRule != adapterv1.JoinRuleInvite && req.Access.JoinRule != adapterv1.JoinRuleKnock && req.Access.JoinRule != adapterv1.JoinRulePublic {
+		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, "invalid access.join_rule", false)
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rs, ok := s.rooms[roomID]
+	if !ok {
+		writeError(w, http.StatusNotFound, adapterv1.ErrorCodeNotFound, "room not found", false)
+		return
+	}
+	if rs.room.ReadOnly {
+		writeError(w, http.StatusConflict, adapterv1.ErrorCodeRoomArchived, "room is read-only archive", false)
+		return
+	}
+
+	if !rs.stateEvents[req.EventFederationID] {
+		now := time.Now().UTC()
+		if req.Profile != nil && req.Seq >= rs.profileSeq {
+			rs.room.Name = req.Profile.Name
+			rs.room.Topic = req.Profile.Topic
+			rs.room.AvatarURL = req.Profile.AvatarURL
+			rs.room.AvatarMediaID = req.Profile.AvatarMediaID
+			rs.profileSeq = req.Seq
+			rs.updatedAt = now
+		}
+		if req.Access != nil && req.Seq >= rs.accessSeq {
+			rs.room.Access = cloneAccessPolicy(req.Access)
+			rs.accessSeq = req.Seq
+			rs.updatedAt = now
+		}
+		rs.stateEvents[req.EventFederationID] = true
+	}
+
+	out := rs.room
+	out.Access = cloneAccessPolicy(rs.room.Access)
+	writeJSON(w, http.StatusOK, out)
 }

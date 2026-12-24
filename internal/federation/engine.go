@@ -31,11 +31,13 @@ type Site interface {
 	UpsertMirrorRoom(ctx context.Context, req adapterv1.UpsertMirrorRoomRequest) (adapterv1.MirrorRoom, error)
 	WriteMessage(ctx context.Context, localRoomID string, req adapterv1.WriteMessageRequest) (adapterv1.MessageRecord, error)
 	AckMessage(ctx context.Context, localRoomID string, req adapterv1.AckMessageRequest) (adapterv1.MessageRecord, error)
+	RejectMessage(ctx context.Context, localRoomID string, req adapterv1.RejectMessageRequest) error
 	EditMessage(ctx context.Context, localRoomID, federationID string, req adapterv1.EditMessageRequest) (adapterv1.MessageRecord, error)
 	RedactMessage(ctx context.Context, localRoomID, federationID string, req adapterv1.RedactMessageRequest) (adapterv1.MessageRecord, error)
 	SetReaction(ctx context.Context, localRoomID, federationID string, req adapterv1.SetReactionRequest) (adapterv1.ReactionRecord, error)
 	ListRoomMessages(ctx context.Context, localRoomID, after string, limit int) (adapterv1.MessageListResponse, error)
 	ApplyMemberChange(ctx context.Context, localRoomID, target string, req adapterv1.MemberChangeRequest) (adapterv1.RoomMember, error)
+	UpdateRoomState(ctx context.Context, localRoomID string, req adapterv1.UpdateRoomStateRequest) (adapterv1.Room, error)
 	UpdateReadReceipt(ctx context.Context, localRoomID string, req adapterv1.UpdateReadReceiptRequest) (adapterv1.ReadReceipt, error)
 	PushEphemeral(ctx context.Context, localRoomID string, req adapterv1.EphemeralEventRequest) error
 	GetLocalUser(ctx context.Context, localUserID string) (adapterv1.LocalUser, error)
@@ -79,6 +81,15 @@ type Options struct {
 	RetryMax  time.Duration
 	// ProfileRefreshTTL 是远端影子用户资料的定期重拉周期，默认 6h。
 	ProfileRefreshTTL time.Duration
+	// DraftMaxFPS 是流式草稿出站节流上限（帧/秒），默认 4。
+	DraftMaxFPS float64
+	// DraftMaxBytes 是流式草稿累计全文上限（字节），默认 16 KiB。
+	DraftMaxBytes int
+	// Limits 是持有方内容字节上限配置（默认 0 不设限，ADR-0011）。
+	Limits config.Limits
+	// UserSubmitRate 与 UserSubmitBurst 是持有方单用户提交令牌桶参数（0 表示不限流，ADR-0011）。
+	UserSubmitRate  float64
+	UserSubmitBurst int
 }
 
 // Engine 是联邦引擎。
@@ -98,6 +109,9 @@ type Engine struct {
 	base              time.Duration
 	max               time.Duration
 	profileRefreshTTL time.Duration
+	drafts            *draftManager
+	limits            config.Limits
+	userSubmitLimiter *s2s.TokenBucketLimiter
 
 	applyWake    chan struct{}
 	refreshWake  chan struct{}
@@ -129,11 +143,23 @@ func New(o Options) *Engine {
 	if profileTTL <= 0 {
 		profileTTL = 6 * time.Hour
 	}
+	draftFPS := o.DraftMaxFPS
+	if draftFPS <= 0 {
+		draftFPS = 4
+	}
+	draftMaxBytes := o.DraftMaxBytes
+	if draftMaxBytes <= 0 {
+		draftMaxBytes = 16 << 10
+	}
+	nowFn := func() time.Time { return o.Now().UTC() }
 	e := &Engine{
 		domain: o.Domain, peers: slices.Clone(o.Peers), peerSet: o.PeerSet, media: o.Media, metrics: o.Metrics,
 		store: o.Store, site: o.Site, remote: o.Remote,
-		log: o.Log, now: func() time.Time { return o.Now().UTC() }, wait: o.OutboxWait, base: o.RetryBase, max: o.RetryMax,
+		log: o.Log, now: nowFn, wait: o.OutboxWait, base: o.RetryBase, max: o.RetryMax,
 		profileRefreshTTL: profileTTL,
+		drafts:            newDraftManager(draftFPS, draftMaxBytes),
+		limits:            o.Limits,
+		userSubmitLimiter: s2s.NewTokenBucketLimiter(o.UserSubmitRate, o.UserSubmitBurst, nowFn),
 		applyWake:         make(chan struct{}, 1), refreshWake: make(chan struct{}, 1),
 		deliverWake: map[string]chan struct{}{}, submitWake: map[string]chan struct{}{},
 		backfillWake: map[string]chan struct{}{}, peerCancel: map[string]context.CancelFunc{},
@@ -179,6 +205,7 @@ func (e *Engine) Run(ctx context.Context) error {
 		e.ensurePeerWorkers(ctx, p)
 	}
 	<-ctx.Done()
+	e.drafts.stopAll()
 	e.peersMu.Lock()
 	for p, cancel := range e.peerCancel {
 		cancel()
@@ -354,6 +381,11 @@ func (e *Engine) backoff(attempts int) time.Duration {
 	d = min(d, e.max)
 	jitter := time.Duration(float64(d) * (rand.Float64()*0.4 - 0.2)) //nolint:gosec // 抖动不需要密码学随机数。
 	return d + jitter
+}
+
+// retryDelay 计算下一次重试等待时长：取指数退避与对端 Retry-After 的较大者（ADR-0011）。
+func (e *Engine) retryDelay(attempts int, retryAfter time.Duration) time.Duration {
+	return max(e.backoff(attempts), retryAfter)
 }
 
 // refreshCapabilities 查询站点能力；失败时保留上次结果。

@@ -3,7 +3,11 @@ package protocol
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
+	"strconv"
+	"strings"
+	"time"
 )
 
 // 服务器间协议标准错误码（docs/protocol/v1.md 第 6 节）。
@@ -25,6 +29,7 @@ const (
 	CodeMediaNotFound       = "MEDIA_NOT_FOUND"
 	CodeRoomArchived        = "ROOM_ARCHIVED"
 	CodePayloadTooLarge     = "PAYLOAD_TOO_LARGE"
+	CodeContentTooLarge     = "CONTENT_TOO_LARGE"
 	CodeRateLimited         = "RATE_LIMITED"
 	CodeInternalError       = "INTERNAL_ERROR"
 	CodeServiceUnavailable  = "SERVICE_UNAVAILABLE"
@@ -42,6 +47,8 @@ type Error struct {
 	Message string
 	// Retryable 指示是否应按退避重试。
 	Retryable bool
+	// RetryAfter 是对端通过 Retry-After 响应头建议的最小等待时长（可选，非零时优先于更短的指数退避）。
+	RetryAfter time.Duration
 }
 
 func (e *Error) Error() string {
@@ -70,10 +77,34 @@ type errorBody struct {
 func WriteError(w http.ResponseWriter, e *Error) {
 	var body errorBody
 	body.Error.Code, body.Error.Message, body.Error.Retryable = e.Code, e.Message, e.Retryable
-	if e.Code == CodeRateLimited {
-		w.Header().Set("Retry-After", "30")
+	if e.Code == CodeRateLimited || e.RetryAfter > 0 {
+		secs := 30
+		if e.RetryAfter > 0 {
+			secs = max(1, int(math.Ceil(e.RetryAfter.Seconds())))
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
 	}
 	WriteJSON(w, e.Status, body)
+}
+
+// ParseRetryAfter 解析 HTTP Retry-After 响应头（支持整数秒或 HTTP-date）；无法解析或已过期时返回 0。
+func ParseRetryAfter(raw string, now time.Time) time.Duration {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(raw); err == nil {
+		if secs <= 0 {
+			return 0
+		}
+		return time.Duration(secs) * time.Second
+	}
+	if t, err := http.ParseTime(raw); err == nil {
+		if d := t.Sub(now); d > 0 {
+			return d
+		}
+	}
+	return 0
 }
 
 // DecodeError 从非 2xx 响应体解析协议错误；解析失败时按状态码推断是否可重试。

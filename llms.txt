@@ -10,7 +10,7 @@
 
 - [适配接口 OpenAPI 3.1 规范](api/adapter/v1/openapi.yaml): 全部内网 HTTP 端点、请求/响应体与错误码定义（权威契约）
 - [Go 零依赖类型包](adapter/v1/types.go): Go 站点可直接 `go get github.com/VOD-Studio/kizuna/adapter/v1`；常量见 [adapter/v1/constants.go](adapter/v1/constants.go)
-- [内存参考站点实现](conformance/refsite/handler.go): 完整通过全部 29 项一致性用例的参考实现
+- [内存参考站点实现](conformance/refsite/handler.go): 完整通过全部 38 项一致性用例的参考实现
 - [服务器间协议 v1](docs/protocol/v1.md): S2S 端点、事件信封、事件类型与 `content` 负载格式
 - [领域术语表](CONTEXT.md): 全仓库统一术语与架构边界
 - [部署指南](docs/guides/deployment.md): 配置、密钥初始化、nginx 反代、Prometheus `/metrics` 与运维 CLI
@@ -43,6 +43,7 @@
 | `POST /rooms/{room_id}/messages` | 代写远端消息 | 按 `federation_id` 幂等，支持 `reply_to_federation_id` 与未知类型回退 |
 | `GET /rooms/{room_id}/messages` | 分页列出消息映射 | 支持 `federation_id` 精确查与 `after`/`limit` 分页重建 |
 | `POST /rooms/{room_id}/messages/ack` | 回声确认本地消息 | 凭 `txn_id` 落定并持久化 `federation_id` 与 `seq` |
+| `POST /rooms/{room_id}/messages/reject` | 回传提交拒绝通知（可选） | 持有方永久拒绝提交（如 `CONTENT_TOO_LARGE`）后边车凭 `txn_id` 通知发送方站点返回 `204` |
 | `PUT /rooms/{room_id}/members/{federation_user_id}` | 代写成员变更 | 按 `event_federation_id` 幂等；支持 `join`/`leave`/`kick`/`mute`/`unmute`/`role` |
 | `GET /users/{local_user_id}` | 查询本地用户资料与隐私 | 返回 `display_name`、`avatar_media_id`、`privacy`（`allow_federated_dm`/`share_read_receipts`/`share_presence`） |
 | `GET /rooms` / `GET /rooms/{room_id}` / `GET /rooms/{room_id}/members` | 查询房间与成员 | `GET /rooms` 支持 `role` 过滤与分页重建 |
@@ -53,7 +54,13 @@
 
 | 能力 | 方法与路径 | 说明 |
 |---|---|---|
-| `core.media` / `ext.sticker` | `GET /media/{media_id}` | 内网返回本地图片/视频/贴纸/自定义表情/头像字节流与 `Content-Type`；可选支持 `Range`（206）与 `HEAD` 以加速大视频流式播放 |
+| `core.room.profile` / `core.room.access` | `PUT /rooms/{room_id}/state` | 代写房间全量快照（群资料、准入策略），按 `seq` 单调防回滚且不回流发件箱 |
+| `core.bot` | `PUT /shadow-users` / `GET /users/{local_user_id}` | 持久化并往返机器人标识 `is_bot`；群房间默认 `bot_admission: false` 时拒绝机器人加入 |
+| `core.mention` | `POST /rooms/{room_id}/messages` / `PATCH .../messages/{id}` | 接收经边车解析后的 `resolved_mentions`（含本地/影子用户 ID 与编辑新增被提及者）；`@全体` 由持有方按管理员角色校验 |
+| `core.draft` | `POST /rooms/{room_id}/ephemeral` | 接收 `kind: "draft"` 流式草稿帧（按 `txn_id` + `rev` 收敛、支持 `cancelled` 与 TTL 过期）；最终消息经 `WriteMessageRequest.txn_id` 取代草稿 |
+| `ext.forward` | `POST /rooms/{room_id}/messages` | 保留 `forwarded` 转发摘要（仅原发送者显示名与时间，不含联邦地址）；媒体由转发方重新托管 |
+| `ext.thread` | `POST /rooms/{room_id}/messages` | 持久化 `thread_root_federation_id`；未协商该能力时自动按 `reply_to` 降级为引用回复 |
+| `core.media` / `core.media.file` / `core.media.voice` / `ext.sticker` | `GET /media/{media_id}` | 内网返回本地图片/视频/音频/语音/文件/缩略图/贴纸/自定义表情/头像字节流与 `Content-Type`；`MediaItem` 支持 `kind`/`name`/`duration_ms`/`waveform`/`sha256`/`thumbnail` 及接收策略拒收占位 `unavailable` |
 | `core.edit` | `PATCH /rooms/{room_id}/messages/{federation_id}` | 按 `edit_federation_id` 幂等更新正文，已撤回消息返回 `409 CONFLICT` |
 | `core.redact` | `POST /rooms/{room_id}/messages/{federation_id}/redact` | 强制执行：清空 `content`/`fallback_text`，置 `redacted: true` |
 | `ext.reaction` | `PUT /rooms/{room_id}/messages/{federation_id}/reactions` | 按 `event_federation_id` 幂等执行 `add`/`remove`；支持可选嵌套 `media` 对象承载自定义图片表情 |
@@ -79,9 +86,9 @@
 
 站点在本地业务事务中写入 `OutboxEvent`（必填 `cursor`、`event_id`、`event_type`、`actor_local_user_id`、`occurred_at`、`payload`、`fallback_text`）：
 
-- 房间生命周期：`kizuna.room.federated`、`kizuna.room.unfederate`、`kizuna.room.invite`、`kizuna.room.invite.revoke`、`kizuna.member.join`、`kizuna.member.leave`
+- 房间生命周期：`kizuna.room.federated`、`kizuna.room.unfederate`、`kizuna.room.invite`、`kizuna.room.invite.revoke`、`kizuna.room.update`、`kizuna.room.access`、`kizuna.member.join`、`kizuna.member.leave`
 - 富消息与扩展：`kizuna.message.text`（可选 `reply_to`）、`kizuna.message.media`、`kizuna.message.edit`、`kizuna.message.redact`、`kizuna.ext.reaction.set`、`kizuna.ext.sticker`、`kizuna.ext.pat`、`kizuna.ext.poll.create` / `vote` / `close`、任意自定义 `x.<reverse-domain>.*`
-- 私聊与状态：`kizuna.dm.open`、`kizuna.read.advance`、`kizuna.ephemeral.typing`、`kizuna.ephemeral.presence`
+- 私聊与状态：`kizuna.dm.open`、`kizuna.read.advance`、`kizuna.ephemeral.typing`、`kizuna.ephemeral.presence`、`kizuna.ephemeral.draft`
 - 治理与身份：`kizuna.member.kick`、`kizuna.member.mute`、`kizuna.member.role`、`kizuna.user.profile`、`kizuna.user.deleted`
 
 ## AI 闭环验收命令（`kizuna conformance`）
@@ -89,7 +96,7 @@
 无需手写集成脚本，直接用黑盒套件输出机器可读 JSON 报告逐组验证与修复：
 
 ```bash
-# 查看全部 15 个分组与 29 条用例
+# 查看全部 23 个分组与 38 条用例
 kizuna conformance --list
 
 # 逐组调试（推荐顺序）
@@ -114,4 +121,4 @@ kizuna conformance \
   --format json
 ```
 
-可用分组：`auth`、`capabilities`、`shadow-users`、`mirror-rooms`、`write-idempotency`、`outbox`、`queries`、`compliance`、`membership`、`rebuild`、`rich-messages`、`dm`、`read-receipts`、`ephemeral`、`governance`。
+可用分组：`auth`、`capabilities`、`shadow-users`、`mirror-rooms`、`write-idempotency`、`outbox`、`queries`、`compliance`、`membership`、`rebuild`、`rich-messages`、`dm`、`read-receipts`、`ephemeral`、`governance`、`room-state`、`bots`、`mentions`、`drafts`、`forward`、`threads`、`limits`、`media-ext`。

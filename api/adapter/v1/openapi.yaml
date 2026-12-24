@@ -366,6 +366,30 @@ paths:
         "409":
           $ref: "#/components/responses/Conflict"
 
+  /rooms/{room_id}/messages/reject:
+    post:
+      operationId: rejectRoomMessage
+      tags: [write-on-behalf]
+      summary: 凭事务 ID 回传持有方永久性拒绝提交的错误（如内容超限）
+      description: 发送方边车收到持有方定序拒绝（如 `CONTENT_TOO_LARGE`）后调用，通知发送方站点将对应 `txn_id` 标记失败并呈现错误码与原因；站点按 `txn_id` 幂等处理且严禁回流发件箱。
+      parameters:
+        - $ref: "#/components/parameters/RoomID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RejectMessageRequest"
+      responses:
+        "204":
+          description: 站点已记录提交拒绝通知
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /rooms/{room_id}/messages/{federation_id}:
     patch:
       operationId: editRoomMessage
@@ -452,6 +476,36 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+
+  /rooms/{room_id}/state:
+    put:
+      operationId: updateRoomState
+      tags: [write-on-behalf]
+      summary: 代写同步房间状态全量快照（群资料、准入策略等）
+      description: 持有方定序 `kizuna.room.update` 或 `kizuna.room.access` 后由边车调用；站点须按状态类别单调比较 `seq`（重放旧事件绝不回滚新状态），按 `event_federation_id` 幂等，且严禁回流发件箱。
+      parameters:
+        - $ref: "#/components/parameters/RoomID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateRoomStateRequest"
+      responses:
+        "200":
+          description: 更新后的房间状态
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Room"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
 
   /rooms/{room_id}/members/{federation_user_id}:
     put:
@@ -913,6 +967,11 @@ components:
       description: 房间类型：`group` 群房间，`direct` 跨站私聊房间。
       enum: [group, direct]
 
+    JoinRule:
+      type: string
+      description: 联邦群房间的入群规则：`invite` 仅邀请（默认）、`knock` 入群申请审批、`public` 公开加入。
+      enum: [invite, knock, public]
+
     FederationRole:
       type: string
       description: 站点对该联邦房间的归属角色：`none` 未开启联邦，`owner` 持有方，`mirror` 镜像方。
@@ -936,7 +995,12 @@ components:
     EphemeralKind:
       type: string
       description: 瞬态通道事件种类。
-      enum: [typing, presence]
+      enum: [typing, presence, draft]
+
+    MediaKind:
+      type: string
+      description: 媒体条目展示与交互类型；缺省时按 `mime_type` 推断。
+      enum: [image, video, audio, voice, file]
 
     ErrorCode:
       type: string
@@ -1112,6 +1176,9 @@ components:
         bio:
           type: string
           description: 用户简介。
+        is_bot:
+          type: boolean
+          description: 指示该远端用户是否为机器人成员。
 
     ShadowUser:
       type: object
@@ -1142,6 +1209,9 @@ components:
         bio:
           type: string
           description: 当前简介。
+        is_bot:
+          type: boolean
+          description: 指示该影子用户是否为机器人成员。
         can_login:
           type: boolean
           description: 是否允许登录；影子用户必须恒为 `false`。
@@ -1181,6 +1251,59 @@ components:
           type: string
           description: 可选匿名展示名，缺省时由站点使用「已注销用户」。
 
+    RoomAccessPolicy:
+      type: object
+      description: 联邦群房间的准入策略全量快照。
+      required: [join_rule, listed, bot_admission]
+      properties:
+        join_rule:
+          $ref: "#/components/schemas/JoinRule"
+        listed:
+          type: boolean
+          description: 是否列入对白名单对端公开的房间目录。
+        bot_admission:
+          type: boolean
+          description: 是否允许机器人成员加入该房间（默认 `false`）。
+
+    RoomProfileState:
+      type: object
+      description: 房间群资料全量快照（供边车向站点同步房间状态）。
+      required: [name]
+      properties:
+        name:
+          type: string
+          description: 群名称。
+        topic:
+          type: string
+          description: 群简介。
+        avatar_url:
+          type: string
+          description: 经本机边车签名的群头像代理访问地址。
+        avatar_media_id:
+          type: string
+          description: 群头像的联邦媒体 ID（`<id>@<origin_domain>`）。
+
+    UpdateRoomStateRequest:
+      type: object
+      description: 边车向站点推送房间状态全量快照的请求（按 `seq` 单调推进，绝不回滚旧状态，严禁回流发件箱）。
+      required: [event_federation_id, seq, actor_federation_id]
+      properties:
+        event_federation_id:
+          type: string
+          description: 状态事件联邦 ID（幂等键）。
+        seq:
+          type: integer
+          format: int64
+          minimum: 1
+          description: 持有方分配的房间序号。
+        actor_federation_id:
+          type: string
+          description: 操作者联邦地址。
+        profile:
+          $ref: "#/components/schemas/RoomProfileState"
+        access:
+          $ref: "#/components/schemas/RoomAccessPolicy"
+
     UpsertMirrorRoomRequest:
       type: object
       description: 幂等创建或更新本地镜像房间的请求。
@@ -1197,6 +1320,17 @@ components:
           description: 房间显示名称。
         kind:
           $ref: "#/components/schemas/RoomKind"
+        topic:
+          type: string
+          description: 群简介。
+        avatar_url:
+          type: string
+          description: 经边车代理后的群头像 URL。
+        avatar_media_id:
+          type: string
+          description: 群头像的联邦媒体 ID（`<id>@<origin_domain>`）。
+        access:
+          $ref: "#/components/schemas/RoomAccessPolicy"
 
     MirrorRoom:
       type: object
@@ -1224,6 +1358,17 @@ components:
           description: 房间名称。
         kind:
           $ref: "#/components/schemas/RoomKind"
+        topic:
+          type: string
+          description: 群简介。
+        avatar_url:
+          type: string
+          description: 经边车代理后的群头像 URL。
+        avatar_media_id:
+          type: string
+          description: 群头像的联邦媒体 ID。
+        access:
+          $ref: "#/components/schemas/RoomAccessPolicy"
         read_only:
           type: boolean
           description: 退出联邦后为 `true`（只读归档）。
@@ -1247,6 +1392,68 @@ components:
         has_more:
           type: boolean
           description: 是否还有后续分页。
+
+    Mentions:
+      type: object
+      description: 消息中的结构化提及目标（不依赖正文字符偏移，ADR-0010）。
+      properties:
+        users:
+          type: array
+          items:
+            type: string
+          description: 被提及用户的联邦地址列表（`name@domain`）。
+        room:
+          type: boolean
+          description: 是否 `@全体成员`（仅管理员/群主允许，由持有方校验）。
+
+    ResolvedMentionUser:
+      type: object
+      description: 经接收方边车解析为本地用户或影子用户后的单个被提及成员。
+      required: [federation_id, local_user_id, is_shadow]
+      properties:
+        federation_id:
+          type: string
+          description: 被提及用户的联邦地址。
+        local_user_id:
+          type: string
+          description: 在接收方站点解析到的本地用户 ID（本地用户或影子用户）。
+        is_shadow:
+          type: boolean
+          description: 该目标在接收方站点是否为影子用户。
+
+    ResolvedMentions:
+      type: object
+      description: 经接收方边车解析后的结构化提及（编辑时额外给出新增被提及者）。
+      properties:
+        users:
+          type: array
+          items:
+            $ref: "#/components/schemas/ResolvedMentionUser"
+          description: 当前版本消息的全部已解析被提及成员。
+        room:
+          type: boolean
+          description: 当前版本是否包含 `@全体`。
+        added_users:
+          type: array
+          items:
+            $ref: "#/components/schemas/ResolvedMentionUser"
+          description: 相对上一版本新增的被提及成员（首次发送时与 `users` 相同）。
+        added_room:
+          type: boolean
+          description: 本次编辑是否新触发了 `@全体`。
+
+    ForwardedInfo:
+      type: object
+      description: 消息转发来源摘要（仅含原发送者显示名与原始时间，严禁携带联邦地址，ADR-0013）。
+      required: [original_sender_name, original_sent_at]
+      properties:
+        original_sender_name:
+          type: string
+          description: 原消息发送者的展示昵称（不得包含联邦地址）。
+        original_sent_at:
+          type: string
+          format: date-time
+          description: 原消息的发送时间（RFC 3339 UTC）。
 
     WriteMessageRequest:
       type: object
@@ -1284,6 +1491,14 @@ components:
         reply_to_federation_id:
           type: string
           description: 被引用消息的联邦 ID（可选）。
+        thread_root_federation_id:
+          type: string
+          description: 所属话题线程的根消息联邦 ID（可选，启用 `ext.thread` 时提供）。
+        txn_id:
+          type: string
+          description: 发送方原始事务 ID（可选，用于以最终消息取代同发送者的流式草稿）。
+        resolved_mentions:
+          $ref: "#/components/schemas/ResolvedMentions"
         origin_ts:
           type: integer
           format: int64
@@ -1305,6 +1520,24 @@ components:
           format: int64
           minimum: 1
           description: 持有方分配的房间序号。
+
+    RejectMessageRequest:
+      type: object
+      description: 持有方永久性拒绝提交后由边车回传给发送方站点的通知请求（ADR-0011）。
+      required: [txn_id, code, message]
+      properties:
+        txn_id:
+          type: string
+          description: 被拒绝的本地待确认消息事务幂等键。
+        event_federation_id:
+          type: string
+          description: 被拒绝提交的事件联邦 ID。
+        code:
+          type: string
+          description: 持有方返回的机器可读拒绝错误码（如 `CONTENT_TOO_LARGE`）。
+        message:
+          type: string
+          description: 面向排障与展示的拒绝原因说明。
 
     MessageRecord:
       type: object
@@ -1354,6 +1587,9 @@ components:
         reply_to_federation_id:
           type: string
           description: 被引用消息的联邦 ID。
+        thread_root_federation_id:
+          type: string
+          description: 所属话题线程的根消息联邦 ID。
         txn_id:
           type: string
           description: 回声确认关联的本地事务 ID。
@@ -1407,6 +1643,8 @@ components:
         fallback_text:
           type: string
           description: 编辑后的回退文本。
+        resolved_mentions:
+          $ref: "#/components/schemas/ResolvedMentions"
 
     RedactMessageRequest:
       type: object
@@ -1520,6 +1758,9 @@ components:
         reason:
           type: string
           description: 踢出或禁言原因说明。
+        is_bot:
+          type: boolean
+          description: 指示目标成员是否为机器人成员。
         seq:
           type: integer
           format: int64
@@ -1540,6 +1781,9 @@ components:
         is_shadow:
           type: boolean
           description: 是否为影子用户。
+        is_bot:
+          type: boolean
+          description: 是否为机器人成员。
         role:
           $ref: "#/components/schemas/MemberRole"
         active:
@@ -1602,7 +1846,7 @@ components:
 
     EphemeralEventRequest:
       type: object
-      description: 推送瞬态事件（正在输入或在线状态）的请求。
+      description: 推送瞬态事件（正在输入、在线状态或流式草稿）的请求。
       required: [kind, sender_federation_id, active]
       properties:
         kind:
@@ -1612,12 +1856,25 @@ components:
           description: 远端用户联邦地址。
         active:
           type: boolean
-          description: 正在输入或在线状态值。
+          description: 正在输入、在线状态或草稿活跃标记。
         ttl_ms:
           type: integer
           format: int64
           minimum: 1
           description: 瞬态状态建议有效期（毫秒）。
+        txn_id:
+          type: string
+          description: "流式草稿关联的事务 ID（`kind: draft` 必填）。"
+        rev:
+          type: integer
+          format: int64
+          description: 流式草稿按 `txn_id` 单调递增的修订号。
+        body:
+          type: string
+          description: 流式草稿当前的累计全文。
+        cancelled:
+          type: boolean
+          description: 是否显式取消并清除该流式草稿。
 
     UserPrivacySettings:
       type: object
@@ -1657,6 +1914,9 @@ components:
         is_shadow:
           type: boolean
           description: 是否为影子用户。
+        is_bot:
+          type: boolean
+          description: 是否为机器人成员。
         can_login:
           type: boolean
           description: 是否允许登录；当 `is_shadow` 为 `true` 时必须恒为 `false`。
@@ -1679,6 +1939,17 @@ components:
           description: 房间名称。
         kind:
           $ref: "#/components/schemas/RoomKind"
+        topic:
+          type: string
+          description: 群简介。
+        avatar_url:
+          type: string
+          description: 群头像访问地址。
+        avatar_media_id:
+          type: string
+          description: 群头像媒体标识。
+        access:
+          $ref: "#/components/schemas/RoomAccessPolicy"
         federated:
           type: boolean
           description: 当前是否处于联邦状态。
@@ -1798,6 +2069,13 @@ components:
         reply_to:
           type: string
           description: 被引用消息的联邦 ID；启用 `core.reply` 时可选填写。
+        thread_root:
+          type: string
+          description: 所属话题线程的根消息联邦 ID；启用 `ext.thread` 时可选填写。
+        mentions:
+          $ref: "#/components/schemas/Mentions"
+        forwarded:
+          $ref: "#/components/schemas/ForwardedInfo"
 
     RoomFederatedPayload:
       type: object
@@ -1854,6 +2132,36 @@ components:
         role:
           $ref: "#/components/schemas/MemberRole"
 
+    MediaThumbnail:
+      type: object
+      description: 视频封面或文件预览引用的独立缩略图媒体元数据（ADR-0012）。
+      required: [media_id, mime_type]
+      properties:
+        media_id:
+          type: string
+          description: 缩略图媒体标识（本地媒体 ID 或 `<id>@<origin_domain>`）。
+        url:
+          type: string
+          description: 经接收方边车签名的本地媒体代理访问地址。
+        mime_type:
+          type: string
+          description: 缩略图 MIME 类型。
+        size:
+          type: integer
+          format: int64
+          description: 缩略图字节大小。
+        width:
+          type: integer
+          format: int64
+          description: 缩略图像素宽度。
+        height:
+          type: integer
+          format: int64
+          description: 缩略图像素高度。
+        sha256:
+          type: string
+          description: 缩略图原始字节的 64 位小写十六进制 SHA-256 摘要。
+
     MediaItem:
       type: object
       description: 消息或贴纸中的单个媒体附件元数据。
@@ -1864,10 +2172,15 @@ components:
           description: 媒体标识（本地站点媒体 ID 或 `<id>@<origin_domain>` 联邦媒体 ID）。
         url:
           type: string
-          description: 经接收方边车签名的本地媒体代理访问地址。
+          description: 经接收方边车签名的本地媒体代理访问地址；条目被拒收占位时为空。
+        kind:
+          $ref: "#/components/schemas/MediaKind"
+        name:
+          type: string
+          description: 文件原始名称（如 `report.pdf`、`voice.ogg`）。
         mime_type:
           type: string
-          description: 媒体 MIME 类型（如 `image/png`）。
+          description: 媒体 MIME 类型（如 `image/png`、`audio/ogg`、`application/pdf`）。
         size:
           type: integer
           format: int64
@@ -1875,14 +2188,35 @@ components:
         width:
           type: integer
           format: int64
-          description: 图片像素宽度。
+          description: 图片或视频像素宽度。
         height:
           type: integer
           format: int64
-          description: 图片像素高度。
+          description: 图片或视频像素高度。
+        duration_ms:
+          type: integer
+          format: int64
+          description: 语音、音频或视频时长（单位：毫秒）。
+        waveform:
+          type: ["array", "null"]
+          items:
+            type: integer
+            format: int64
+          description: 语音波形振幅采样数组。
+        sha256:
+          type: string
+          description: 媒体原始字节的 64 位小写十六进制 SHA-256 摘要，由接收方边车落盘校验。
+        thumbnail:
+          $ref: "#/components/schemas/MediaThumbnail"
         alt:
           type: string
           description: 替代文本说明。
+        unavailable:
+          type: boolean
+          description: 条目因超出接收方策略降级为占位时为 `true`。
+        unavailable_reason:
+          type: string
+          description: 条目不可用原因（如 `size_exceeded`、`mime_not_allowed`）。
 
     MediaMessageContent:
       type: object
@@ -1900,6 +2234,13 @@ components:
         reply_to:
           type: string
           description: 被引用消息的联邦 ID。
+        thread_root:
+          type: string
+          description: 所属话题线程的根消息联邦 ID。
+        mentions:
+          $ref: "#/components/schemas/Mentions"
+        forwarded:
+          $ref: "#/components/schemas/ForwardedInfo"
 
     StickerContent:
       type: object
@@ -1935,6 +2276,11 @@ components:
         reply_to:
           type: string
           description: 被引用消息的联邦 ID。
+        thread_root:
+          type: string
+          description: 所属话题线程的根消息联邦 ID。
+        forwarded:
+          $ref: "#/components/schemas/ForwardedInfo"
 
     MessageEditPayload:
       type: object
@@ -2112,6 +2458,38 @@ components:
         bio:
           type: string
           description: 用户最新个人简介。
+        is_bot:
+          type: boolean
+          description: 指示该用户是否为机器人成员。
+
+    RoomUpdatePayload:
+      type: object
+      description: "`kizuna.room.update` 的负载，携带群资料全量快照。"
+      required: [name]
+      properties:
+        name:
+          type: string
+          description: 群名称。
+        topic:
+          type: string
+          description: 群简介。
+        avatar_media_id:
+          type: string
+          description: 群头像媒体标识（本地媒体 ID 或 `<id>@<origin_domain>`）。
+
+    RoomAccessPayload:
+      type: object
+      description: "`kizuna.room.access` 的负载，携带房间准入策略全量快照。"
+      required: [join_rule, listed, bot_admission]
+      properties:
+        join_rule:
+          $ref: "#/components/schemas/JoinRule"
+        listed:
+          type: boolean
+          description: 是否列入房间目录。
+        bot_admission:
+          type: boolean
+          description: 是否允许机器人成员加入。
 
     UserDeletedPayload:
       type: object
@@ -2171,13 +2549,26 @@ components:
 
     EphemeralOutboxPayload:
       type: object
-      description: "`kizuna.ephemeral.typing` 与 `kizuna.ephemeral.presence` 发件箱事件的 payload。"
+      description: "`kizuna.ephemeral.typing`、`kizuna.ephemeral.presence` 与 `kizuna.ephemeral.draft` 发件箱事件的 payload。"
       required: [active]
       properties:
         active:
           type: boolean
-          description: 是否正在输入或是否在线。
+          description: 是否正在输入、是否在线或草稿是否活跃。
         ttl_ms:
           type: integer
           format: int64
           description: 建议有效期（毫秒）。
+        txn_id:
+          type: string
+          description: 流式草稿关联的事务 ID。
+        rev:
+          type: integer
+          format: int64
+          description: 流式草稿修订号。
+        body:
+          type: string
+          description: 流式草稿累计全文。
+        cancelled:
+          type: boolean
+          description: 是否显式取消草稿。

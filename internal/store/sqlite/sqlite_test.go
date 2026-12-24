@@ -48,8 +48,8 @@ func TestMigrationsAreIdempotentAndPragmasApplied(t *testing.T) {
 	}
 	var versions int
 	must(t, db2.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&versions))
-	if versions != 3 {
-		t.Fatalf("schema_migrations rows = %d, want 3", versions)
+	if versions != 4 {
+		t.Fatalf("schema_migrations rows = %d, want 4", versions)
 	}
 }
 

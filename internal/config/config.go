@@ -41,6 +41,10 @@ type Config struct {
 	Tuning Tuning `yaml:"tuning"`
 	// Media 描述边车媒体代理的大小、类型与缓存上限。
 	Media Media `yaml:"media"`
+	// Limits 描述本服务器作为持有方对外声明并校验的内容上限（默认 0 表示不设限，ADR-0011）。
+	Limits Limits `yaml:"limits"`
+	// RateLimit 描述入站 S2S 分组限流与持有方单用户提交频率（ADR-0011）。
+	RateLimit RateLimit `yaml:"rate_limit"`
 }
 
 // Server 描述本服务器的联邦身份。
@@ -119,6 +123,10 @@ type Tuning struct {
 	RequestTimeout time.Duration `yaml:"request_timeout"`
 	// ProfileRefreshTTL 是影子用户远端资料的定期重拉与头像签名续签周期；默认 6h（且缺省不超过 media.url_ttl 的一半）。
 	ProfileRefreshTTL time.Duration `yaml:"profile_refresh_ttl"`
+	// DraftMaxFPS 是流式草稿出站节流帧率上限（帧/秒），默认 4；超频推送自动合并。
+	DraftMaxFPS float64 `yaml:"draft_max_fps"`
+	// DraftMaxBytes 是流式草稿累计全文上限（字节），默认 16384（16 KiB）；超出后停发草稿，最终消息仍正常发送。
+	DraftMaxBytes int `yaml:"draft_max_bytes"`
 }
 
 // Media 描述边车媒体代理配置。
@@ -135,8 +143,49 @@ type Media struct {
 	AllowedMIME []string `yaml:"allowed_mime"`
 	// ProxyBaseURL 是签发给本地站点访问代理媒体的基址（不含尾部斜杠）；为空时自动使用 http://<local_listen>。
 	ProxyBaseURL string `yaml:"proxy_base_url"`
+	// PublicURL 是可选的独立对外媒体域名 origin（如 https://media.site-a.example，ADR-0012）；
+	// 设置后边车签发的媒体链接指向该独立域名的 /media/{media_id}，与主站 Cookie 隔离。
+	PublicURL string `yaml:"public_url"`
+	// Listen 是可选的独立媒体代理 HTTP 监听地址（如 0.0.0.0:8450）；仅暴露签名媒体路由，不含本地管理接口。
+	Listen string `yaml:"listen"`
 	// URLTTL 是签名媒体访问地址的有效期，默认 24h。
 	URLTTL time.Duration `yaml:"url_ttl"`
+}
+
+// Limits 描述持有方对本站房间内容长度的字节上限（UTF-8 字节数，0 表示不设限，ADR-0011）。
+type Limits struct {
+	// MaxRoomNameBytes 是群名称最大 UTF-8 字节数；0 表示不设限。
+	MaxRoomNameBytes int `yaml:"max_room_name_bytes"`
+	// MaxRoomTopicBytes 是群简介最大 UTF-8 字节数；0 表示不设限。
+	MaxRoomTopicBytes int `yaml:"max_room_topic_bytes"`
+	// MaxMessageBodyBytes 是文本消息正文或媒体说明最大 UTF-8 字节数；0 表示不设限。
+	MaxMessageBodyBytes int `yaml:"max_message_body_bytes"`
+}
+
+// RateLimitGroup 描述单个令牌桶限流分组的填充速率与突发容量。
+type RateLimitGroup struct {
+	// Rate 是每秒补充的令牌数（> 0）。
+	Rate float64 `yaml:"rate"`
+	// Burst 是令牌桶容量上限（>= 1）。
+	Burst int `yaml:"burst"`
+}
+
+// RateLimit 描述入站 S2S 按对端 × 端点分组的令牌桶限流与持有方单用户提交频率（ADR-0011）。
+type RateLimit struct {
+	// Submit 限制每个对端向 submit / dm/open 端点的入站速率。
+	Submit RateLimitGroup `yaml:"submit"`
+	// Deliver 限制每个对端向 events/deliver 端点的入站速率。
+	Deliver RateLimitGroup `yaml:"deliver"`
+	// Backfill 限制每个对端向 backfill 端点的入站速率。
+	Backfill RateLimitGroup `yaml:"backfill"`
+	// Ephemeral 限制每个对端向 ephemeral 端点的入站速率（超限静默丢弃返回 204）。
+	Ephemeral RateLimitGroup `yaml:"ephemeral"`
+	// Media 限制每个对端向 media 端点的入站速率。
+	Media RateLimitGroup `yaml:"media"`
+	// Profile 限制每个对端向 profile 端点的入站速率。
+	Profile RateLimitGroup `yaml:"profile"`
+	// UserSubmit 限制持有方单个用户在房间内的提交频率（经 well-known.limits 公开）。
+	UserSubmit RateLimitGroup `yaml:"user_submit"`
 }
 
 // Load 读取并校验配置文件，同时加载共享密钥。
@@ -220,7 +269,21 @@ func (c *Config) applyDefaults() {
 		}
 		c.Tuning.ProfileRefreshTTL = ttl
 	}
+	if c.Tuning.DraftMaxFPS == 0 {
+		c.Tuning.DraftMaxFPS = 4
+	}
+	if c.Tuning.DraftMaxBytes == 0 {
+		c.Tuning.DraftMaxBytes = 16 << 10
+	}
+	setDefaultRate(&c.RateLimit.Submit, 2000, 4000)
+	setDefaultRate(&c.RateLimit.Deliver, 2000, 4000)
+	setDefaultRate(&c.RateLimit.Backfill, 500, 1000)
+	setDefaultRate(&c.RateLimit.Ephemeral, 2000, 4000)
+	setDefaultRate(&c.RateLimit.Media, 500, 1000)
+	setDefaultRate(&c.RateLimit.Profile, 500, 1000)
+	setDefaultRate(&c.RateLimit.UserSubmit, 500, 1000)
 	c.Media.ProxyBaseURL = strings.TrimRight(c.Media.ProxyBaseURL, "/")
+	c.Media.PublicURL = strings.TrimRight(c.Media.PublicURL, "/")
 	c.Server.PublicURL = strings.TrimRight(c.Server.PublicURL, "/")
 	c.Site.AdapterURL = strings.TrimRight(c.Site.AdapterURL, "/")
 	for i := range c.Peers {
@@ -231,6 +294,15 @@ func (c *Config) applyDefaults() {
 func setDefault(field *string, value string) {
 	if *field == "" {
 		*field = value
+	}
+}
+
+func setDefaultRate(g *RateLimitGroup, rate float64, burst int) {
+	if g.Rate == 0 {
+		g.Rate = rate
+	}
+	if g.Burst == 0 {
+		g.Burst = burst
 	}
 }
 
@@ -289,6 +361,12 @@ func (c *Config) Validate() error {
 	if c.Tuning.ProfileRefreshTTL <= 0 {
 		add("tuning.profile_refresh_ttl 必须为正")
 	}
+	if c.Tuning.DraftMaxFPS <= 0 {
+		add("tuning.draft_max_fps 必须为正")
+	}
+	if c.Tuning.DraftMaxBytes <= 0 {
+		add("tuning.draft_max_bytes 必须为正")
+	}
 	if c.Media.MaxFileBytes <= 0 {
 		add("media.max_file_bytes 必须为正")
 	}
@@ -304,6 +382,35 @@ func (c *Config) Validate() error {
 	if c.Media.ProxyBaseURL != "" {
 		if u, err := url.Parse(c.Media.ProxyBaseURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			add("media.proxy_base_url %q 必须是 http(s) 地址", c.Media.ProxyBaseURL)
+		}
+	}
+	if c.Media.PublicURL != "" {
+		if u, err := url.Parse(c.Media.PublicURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || !isOrigin(u) {
+			add("media.public_url %q 必须是不带路径的 http(s) origin", c.Media.PublicURL)
+		}
+	}
+	if c.Media.Listen != "" {
+		if _, _, err := net.SplitHostPort(c.Media.Listen); err != nil {
+			add("media.listen %q 不是 host:port", c.Media.Listen)
+		}
+		if c.Media.Listen == c.Server.Listen || c.Media.Listen == c.Server.LocalListen {
+			add("media.listen 不能与 server.listen 或 server.local_listen 共用端口")
+		}
+	}
+	if c.Limits.MaxRoomNameBytes < 0 || c.Limits.MaxRoomTopicBytes < 0 || c.Limits.MaxMessageBodyBytes < 0 {
+		add("limits 字节上限不能为负数")
+	}
+	for name, g := range map[string]RateLimitGroup{
+		"rate_limit.submit":      c.RateLimit.Submit,
+		"rate_limit.deliver":     c.RateLimit.Deliver,
+		"rate_limit.backfill":    c.RateLimit.Backfill,
+		"rate_limit.ephemeral":   c.RateLimit.Ephemeral,
+		"rate_limit.media":       c.RateLimit.Media,
+		"rate_limit.profile":     c.RateLimit.Profile,
+		"rate_limit.user_submit": c.RateLimit.UserSubmit,
+	} {
+		if g.Rate <= 0 || g.Burst < 1 {
+			add("%s 必须设置正的 rate 与至少为 1 的 burst", name)
 		}
 	}
 

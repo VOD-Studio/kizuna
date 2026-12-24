@@ -196,10 +196,21 @@ func (c *Client) AckMessage(ctx context.Context, localRoomID string, req adapter
 	return out, c.do(ctx, http.MethodPost, roomPath(localRoomID, "/messages/ack"), req, &out)
 }
 
+// RejectMessage 将持有方永久性拒绝提交的错误码与原因回传给发送方站点（ADR-0011）。
+func (c *Client) RejectMessage(ctx context.Context, localRoomID string, req adapterv1.RejectMessageRequest) error {
+	return c.do(ctx, http.MethodPost, roomPath(localRoomID, "/messages/reject"), req, nil, http.StatusNoContent)
+}
+
 // ListRoomMessages 分页列出房间内已持久化的联邦消息映射。
 func (c *Client) ListRoomMessages(ctx context.Context, localRoomID, after string, limit int) (adapterv1.MessageListResponse, error) {
 	var out adapterv1.MessageListResponse
 	return out, c.do(ctx, http.MethodGet, roomPath(localRoomID, "/messages")+pageQuery(after, limit, nil), nil, &out)
+}
+
+// UpdateRoomState 代写同步房间状态全量快照（群资料、准入策略等）。
+func (c *Client) UpdateRoomState(ctx context.Context, localRoomID string, req adapterv1.UpdateRoomStateRequest) (adapterv1.Room, error) {
+	var out adapterv1.Room
+	return out, c.do(ctx, http.MethodPut, roomPath(localRoomID, "/state"), req, &out)
 }
 
 // ApplyMemberChange 代写成员变更。

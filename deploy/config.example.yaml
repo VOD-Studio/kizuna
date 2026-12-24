@@ -41,6 +41,10 @@ log:
 tuning:
   # 远端影子用户资料自动重拉与头像签名续签周期（默认 6h，缺省不超过 media.url_ttl 的一半）。
   profile_refresh_ttl: 6h
+  # 流式草稿出站节流上限（帧/秒，默认 4；超频推送自动合并）。
+  draft_max_fps: 4
+  # 流式草稿累计全文上限（字节，默认 16384 = 16 KiB；超出后停发草稿，最终消息仍正常发送）。
+  draft_max_bytes: 16384
 
 # 流式媒体代理配置：拉取并磁盘缓存远端图片/视频/贴纸/自定义表情/头像，支持 HTTP Range 与 Bearer/签名双鉴权，禁止用作开放代理。
 media:
@@ -52,14 +56,61 @@ media:
   cache_dir: /var/lib/kizuna/media-cache
   # 单次流式媒体拉取与写入超时（默认 5m）。
   fetch_timeout: 5m
-  # 允许代理的 MIME 白名单（需支持视频时追加 video/mp4、video/webm）。
+  # 允许代理的 MIME 白名单，按类型精确匹配，不支持 audio/* 通配；配置后整体替换默认的 5 种图片类型。
+  # 发送方与接收方边车各自校验，双方都放行的类型才能互通；修改后须重启边车。
   allowed_mime:
     - image/jpeg
     - image/png
     - image/gif
     - image/webp
     - image/avif
+    # 语音与音频：
+    # - audio/mpeg
+    # - audio/mp4
+    # - audio/ogg
+    # - audio/webm
+    # - audio/wav
+    # 视频：
+    # - video/mp4
+    # - video/webm
+    # 文件（按需列出具体类型，下载时强制以附件返回）：
+    # - application/pdf
+    # - application/zip
   # 签发给站点访问本地代理媒体的基址；留空默认使用 http://<local_listen>。
   # proxy_base_url: http://kizuna:8449
+  # 可选独立对外媒体域名 origin（ADR-0012）：设置后签发指向 <public_url>/media/{media_id} 的链接，与主站 Cookie 隔离。
+  # public_url: https://media.site-a.example
+  # 可选独立媒体监听地址：仅挂载签名媒体路由（绝不暴露管理接口与共享密钥鉴权），供独立媒体域名反代转发。
+  # listen: 0.0.0.0:8450
   # 签名媒体访问链接的有效期（默认 24h；站点后端同源代理可直接改用 Bearer 鉴权避免过期）。
   url_ttl: 24h
+
+# 持有方内容上限（UTF-8 字节数，0 表示不设限，ADR-0011）；非零项经 /.well-known/kizuna 的 limits 公开。
+limits:
+  max_room_name_bytes: 0
+  max_room_topic_bytes: 0
+  max_message_body_bytes: 0
+
+# 入站 S2S 按对端 × 端点分组限流与持有方单用户提交频率（令牌桶，ADR-0011）；默认值在正常流量下不触发。
+rate_limit:
+  submit:
+    rate: 2000
+    burst: 4000
+  deliver:
+    rate: 2000
+    burst: 4000
+  backfill:
+    rate: 500
+    burst: 1000
+  ephemeral:
+    rate: 2000
+    burst: 4000
+  media:
+    rate: 500
+    burst: 1000
+  profile:
+    rate: 500
+    burst: 1000
+  user_submit:
+    rate: 500
+    burst: 1000

@@ -22,7 +22,7 @@ type OpenDMRequest struct {
 	TxnID                string `json:"txn_id,omitempty"`
 }
 
-// LocalEphemeralRequest 是站点低延迟推送瞬态事件（正在输入/在线状态）的请求体。
+// LocalEphemeralRequest 是站点低延迟推送瞬态事件（正在输入/在线状态/流式草稿）的请求体。
 type LocalEphemeralRequest struct {
 	LocalRoomID      string                  `json:"local_room_id,omitempty"`
 	FederationRoomID string                  `json:"federation_room_id,omitempty"`
@@ -30,6 +30,10 @@ type LocalEphemeralRequest struct {
 	Kind             adapterv1.EphemeralKind `json:"kind"`
 	Active           bool                    `json:"active"`
 	TTLMS            int64                   `json:"ttl_ms,omitempty"`
+	TxnID            string                  `json:"txn_id,omitempty"`
+	Rev              int64                   `json:"rev,omitempty"`
+	Body             string                  `json:"body,omitempty"`
+	Cancelled        bool                    `json:"cancelled,omitempty"`
 }
 
 // AddPeerRequest 是运行时新增白名单对端的请求体。
@@ -142,8 +146,17 @@ func (a *App) handleLocalEphemeral(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, "actor_local_user_id and kind are required", false)
 		return
 	}
-	if req.Kind != adapterv1.EphemeralKindTyping && req.Kind != adapterv1.EphemeralKindPresence {
-		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, "kind must be typing or presence", false)
+	if req.Kind != adapterv1.EphemeralKindTyping && req.Kind != adapterv1.EphemeralKindPresence && req.Kind != adapterv1.EphemeralKindDraft {
+		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, "kind must be typing, presence or draft", false)
+		return
+	}
+	if req.Kind == adapterv1.EphemeralKindDraft {
+		if req.TxnID == "" || req.Rev < 1 {
+			writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, "draft requires txn_id and rev >= 1", false)
+			return
+		}
+		_ = a.engine.SendLocalDraft(r.Context(), req.LocalRoomID, req.FederationRoomID, req.ActorLocalUserID, req.TxnID, req.Rev, req.Body, req.TTLMS, req.Cancelled)
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	_ = a.engine.SendLocalEphemeral(r.Context(), req.LocalRoomID, req.FederationRoomID, req.ActorLocalUserID, req.Kind, req.Active, req.TTLMS)

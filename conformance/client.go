@@ -195,6 +195,19 @@ func (c *Client) AckRoomMessage(ctx context.Context, roomID string, req adapterv
 	return doJSON[adapterv1.MessageRecord](ctx, c, http.MethodPost, path, req, http.StatusOK)
 }
 
+// RejectRoomMessage 将持有方永久性拒绝提交的错误码与原因回传给发送方站点（预期 204 No Content）。
+func (c *Client) RejectRoomMessage(ctx context.Context, roomID string, req adapterv1.RejectMessageRequest) (RawResponse, error) {
+	path := "/rooms/" + url.PathEscape(roomID) + "/messages/reject"
+	resp, err := c.Do(ctx, http.MethodPost, path, req)
+	if err != nil {
+		return resp, err
+	}
+	if resp.StatusCode != http.StatusNoContent {
+		return resp, fmt.Errorf("POST %s status = %d, body = %s", path, resp.StatusCode, string(resp.Body))
+	}
+	return resp, nil
+}
+
 // ListRoomMessages 查询指定房间内已持久化的联邦消息映射；federationID 非空时精确过滤。
 func (c *Client) ListRoomMessages(ctx context.Context, roomID, federationID string) (adapterv1.MessageListResponse, RawResponse, error) {
 	q := url.Values{}
@@ -209,6 +222,12 @@ func (c *Client) ListRoomMessages(ctx context.Context, roomID, federationID stri
 func (c *Client) ListRoomMessagesPage(ctx context.Context, roomID, after string, limit int) (adapterv1.MessageListResponse, RawResponse, error) {
 	path := paginatePath("/rooms/"+url.PathEscape(roomID)+"/messages", after, limit)
 	return doJSON[adapterv1.MessageListResponse](ctx, c, http.MethodGet, path, nil, http.StatusOK)
+}
+
+// UpdateRoomState 向站点推送房间状态全量快照（群资料、准入策略等），按 seq 单调推进且不回流发件箱。
+func (c *Client) UpdateRoomState(ctx context.Context, roomID string, req adapterv1.UpdateRoomStateRequest) (adapterv1.Room, RawResponse, error) {
+	path := "/rooms/" + url.PathEscape(roomID) + "/state"
+	return doJSON[adapterv1.Room](ctx, c, http.MethodPut, path, req, http.StatusOK)
 }
 
 // ApplyMemberChange 以持有方广播的成员事件代写房间成员变更（按 event_federation_id 幂等）。

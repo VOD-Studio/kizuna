@@ -53,21 +53,29 @@ func (s *Site) handleWriteRoomMessage(w http.ResponseWriter, r *http.Request) {
 
 	msgID := s.allocID("msg")
 	rec := &adapterv1.MessageRecord{
-		LocalMessageID:      msgID,
-		LocalRoomID:         roomID,
-		FederationID:        req.FederationID,
-		Seq:                 req.Seq,
-		SenderLocalUserID:   senderLocalID,
-		SenderFederationID:  req.SenderFederationID,
-		EventType:           req.EventType,
-		Content:             content,
-		FallbackText:        req.FallbackText,
-		ReplyToFederationID: req.ReplyToFederationID,
-		CreatedAt:           time.Now().UTC(),
+		LocalMessageID:         msgID,
+		LocalRoomID:            roomID,
+		FederationID:           req.FederationID,
+		Seq:                    req.Seq,
+		SenderLocalUserID:      senderLocalID,
+		SenderFederationID:     req.SenderFederationID,
+		EventType:              req.EventType,
+		Content:                content,
+		FallbackText:           req.FallbackText,
+		ReplyToFederationID:    req.ReplyToFederationID,
+		ThreadRootFederationID: req.ThreadRootFederationID,
+		TxnID:                  req.TxnID,
+		CreatedAt:              time.Now().UTC(),
 	}
 	rs.messages[msgID] = rec
 	rs.msgByFedID[req.FederationID] = msgID
 	rs.msgOrder = append(rs.msgOrder, msgID)
+	if req.TxnID != "" {
+		delete(rs.drafts, draftKey{senderFedID: req.SenderFederationID, txnID: req.TxnID})
+	}
+	if req.ResolvedMentions != nil {
+		rs.messageMentions[req.FederationID] = cloneResolvedMentions(*req.ResolvedMentions)
+	}
 
 	writeJSON(w, http.StatusCreated, *rec)
 }
@@ -162,6 +170,30 @@ func (s *Site) handleAckRoomMessage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, *rec)
 }
 
+func (s *Site) handleRejectRoomMessage(w http.ResponseWriter, r *http.Request) {
+	roomID := r.PathValue("room_id")
+	var req adapterv1.RejectMessageRequest
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, err.Error(), false)
+		return
+	}
+	if strings.TrimSpace(req.TxnID) == "" || strings.TrimSpace(req.Code) == "" || strings.TrimSpace(req.Message) == "" {
+		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, "txn_id, code and message are required", false)
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rs, ok := s.rooms[roomID]
+	if !ok {
+		writeError(w, http.StatusNotFound, adapterv1.ErrorCodeNotFound, "room not found", false)
+		return
+	}
+	rs.rejectedTxns[req.TxnID] = req
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *Site) handleEditRoomMessage(w http.ResponseWriter, r *http.Request) {
 	roomID := r.PathValue("room_id")
 	fedID := r.PathValue("federation_id")
@@ -207,6 +239,10 @@ func (s *Site) handleEditRoomMessage(w http.ResponseWriter, r *http.Request) {
 	rec.FallbackText = req.FallbackText
 	rec.Edited = true
 	rs.editEvents[req.EditFederationID] = true
+	if req.ResolvedMentions != nil {
+		rs.editMentions[req.EditFederationID] = cloneResolvedMentions(*req.ResolvedMentions)
+		rs.messageMentions[fedID] = cloneResolvedMentions(*req.ResolvedMentions)
+	}
 
 	writeJSON(w, http.StatusOK, *rec)
 }
@@ -354,7 +390,7 @@ func (s *Site) handleApplyMemberChange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	localUserID, isShadow, fedID, found := s.resolveMemberTargetLocked(targetID)
+	localUserID, isShadow, isBot, fedID, found := s.resolveMemberTargetLocked(targetID)
 	if !found {
 		writeError(w, http.StatusNotFound, adapterv1.ErrorCodeNotFound, "target user not found", false)
 		return
@@ -366,10 +402,13 @@ func (s *Site) handleApplyMemberChange(w http.ResponseWriter, r *http.Request) {
 			LocalUserID:  localUserID,
 			FederationID: fedID,
 			IsShadow:     isShadow,
+			IsBot:        isBot || req.IsBot,
 			Role:         adapterv1.MemberRoleMember,
 			Active:       true,
 		}
 		rs.members[localUserID] = member
+	} else if req.IsBot {
+		member.IsBot = true
 	}
 
 	if !rs.memberEvents[req.EventFederationID] {
@@ -415,20 +454,20 @@ func validateMemberChangeRequest(req adapterv1.MemberChangeRequest) string {
 }
 
 // resolveMemberTargetLocked 优先按影子用户联邦 ID 解析，其次支持匹配本地用户（便于持有方对镜像站本地用户下发禁言/踢人）。
-func (s *Site) resolveMemberTargetLocked(target string) (localUserID string, isShadow bool, fedID string, ok bool) {
+func (s *Site) resolveMemberTargetLocked(target string) (localUserID string, isShadow, isBot bool, fedID string, ok bool) {
 	if id, mapped := s.shadowByFedID[target]; mapped {
-		return id, true, target, true
+		return id, true, s.users[id].user.IsBot, target, true
 	}
 	if st, exists := s.users[target]; exists {
-		return st.user.LocalUserID, st.user.IsShadow, st.user.FederationID, true
+		return st.user.LocalUserID, st.user.IsShadow, st.user.IsBot, st.user.FederationID, true
 	}
 	// 允许用 <local_user_id>@<domain> 形式的联邦地址命中本站普通本地用户。
 	if name, _, hasAt := strings.Cut(target, "@"); hasAt {
 		if st, exists := s.users[name]; exists && !st.user.IsShadow {
-			return st.user.LocalUserID, false, target, true
+			return st.user.LocalUserID, false, st.user.IsBot, target, true
 		}
 	}
-	return "", false, "", false
+	return "", false, false, "", false
 }
 
 func (s *Site) handleUpdateReadReceipt(w http.ResponseWriter, r *http.Request) {
@@ -471,19 +510,45 @@ func (s *Site) handlePushEphemeral(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, err.Error(), false)
 		return
 	}
-	if (req.Kind != adapterv1.EphemeralKindTyping && req.Kind != adapterv1.EphemeralKindPresence) || !validateFedID(req.SenderFederationID) {
+	if (req.Kind != adapterv1.EphemeralKindTyping && req.Kind != adapterv1.EphemeralKindPresence && req.Kind != adapterv1.EphemeralKindDraft) || !validateFedID(req.SenderFederationID) {
 		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, "invalid ephemeral event", false)
 		return
 	}
+	if req.Kind == adapterv1.EphemeralKindDraft && (strings.TrimSpace(req.TxnID) == "" || req.Rev < 1) {
+		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, "draft ephemeral requires txn_id and rev >= 1", false)
+		return
+	}
 
+	now := time.Now().UTC()
 	s.mu.Lock()
 	rs, ok := s.rooms[roomID]
 	if ok {
 		rs.ephemerals = append(rs.ephemerals, RecordedEphemeral{
 			LocalRoomID: roomID,
 			Event:       req,
-			ReceivedAt:  time.Now().UTC(),
+			ReceivedAt:  now,
 		})
+		if req.Kind == adapterv1.EphemeralKindDraft {
+			key := draftKey{senderFedID: req.SenderFederationID, txnID: req.TxnID}
+			prev, exists := rs.drafts[key]
+			if req.Cancelled {
+				if !exists || req.Rev >= prev.Rev {
+					delete(rs.drafts, key)
+				}
+			} else if !exists || req.Rev > prev.Rev {
+				var exp time.Time
+				if req.TTLMS > 0 {
+					exp = now.Add(time.Duration(req.TTLMS) * time.Millisecond)
+				}
+				rs.drafts[key] = ActiveDraft{
+					SenderFederationID: req.SenderFederationID,
+					TxnID:              req.TxnID,
+					Rev:                req.Rev,
+					Body:               req.Body,
+					ExpiresAt:          exp,
+				}
+			}
+		}
 	}
 	s.mu.Unlock()
 	if !ok {
@@ -491,4 +556,18 @@ func (s *Site) handlePushEphemeral(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func cloneResolvedMentions(in adapterv1.ResolvedMentions) adapterv1.ResolvedMentions {
+	out := adapterv1.ResolvedMentions{
+		Room:      in.Room,
+		AddedRoom: in.AddedRoom,
+	}
+	if len(in.Users) > 0 {
+		out.Users = append([]adapterv1.ResolvedMentionUser(nil), in.Users...)
+	}
+	if len(in.AddedUsers) > 0 {
+		out.AddedUsers = append([]adapterv1.ResolvedMentionUser(nil), in.AddedUsers...)
+	}
+	return out
 }
