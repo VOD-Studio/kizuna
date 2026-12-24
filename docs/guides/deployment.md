@@ -64,7 +64,7 @@ location /_kizuna/           { proxy_pass http://kizuna:8448; client_max_body_si
 | 站点 → 边车 | `POST http://kizuna:8449/local/v1/rooms/{local_room_id}/federate` | 为本地群开启联邦，请求体 `{"actor_local_user_id": "..."}` |
 | 站点 → 边车 | `POST http://kizuna:8449/local/v1/rooms/{local_room_id}/unfederate` | 退出房间联邦，镜像房间转为只读归档并停止投递 |
 | 站点 → 边车 | `POST http://kizuna:8449/local/v1/direct-messages` | 发起跨站私聊（校验共同联邦房间与接收方 `allow_federated_dm` 开关） |
-| 站点 → 边车 | `POST http://kizuna:8449/local/v1/ephemeral` | 低延迟推送正在输入/在线状态（瞬态通道，不重试不补发，遵守 `share_presence`） |
+| 站点 → 边车 | `POST http://kizuna:8449/local/v1/ephemeral` | 低延迟推送正在输入/在线状态/流式草稿（瞬态通道，不重试不补发；草稿受 `tuning.draft_max_fps` 节流与 `tuning.draft_max_bytes` 上限约束） |
 | 站点 → 边车 | `POST http://kizuna:8449/local/v1/profiles/refresh` | 手动立即重拉指定（`{"federation_id": "..."}`）或全部未匿名影子用户资料与头像链接 |
 | 客户端/站点 → 边车 | `GET`/`HEAD http://kizuna:8449/local/v1/media/{media_id}` | 流式媒体代理（支持 `Range` 206 与磁盘 LRU 缓存）；支持 `?exp=...&sig=...` 或站点后端同源代理直带 `Authorization: Bearer <secret>`（永不过期） |
 

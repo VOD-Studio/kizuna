@@ -273,19 +273,56 @@ func (e *Engine) applyMessage(ctx context.Context, local string, ev protocol.Eve
 		return err
 	}
 	eventType, content := ev.Type, ev.Content
-	var replyTo string
-	if known && !e.capable(info.Capability) {
-		// 本站未启用该能力：按 ADR-0004 以回退文本降级为纯文本消息，保证可读且不阻塞后续序号。
+	var (
+		replyTo          string
+		threadRoot       string
+		resolvedMentions *adapterv1.ResolvedMentions
+	)
+	if (known && !e.capable(info.Capability)) || (extractForwarded(content) != nil && !e.capable(adapterv1.CapabilityExtForward)) {
+		// 本站未启用对应能力（含转发标记 ext.forward）：按 ADR-0004/ADR-0013 以回退文本降级为纯文本消息。
 		eventType, content = adapterv1.EventMessageText, mustJSON(adapterv1.TextMessageContent{Body: ev.FallbackText})
 	} else {
 		content = e.rewriteInboundMediaContent(eventType, content)
 		if e.capable(adapterv1.CapabilityCoreReply) {
 			replyTo = extractReplyTo(content)
 		}
+		if rawThread := extractThreadRoot(content); rawThread != "" {
+			if e.capable(adapterv1.CapabilityExtThread) {
+				threadRoot = rawThread
+			} else {
+				// 未协商话题线程能力的对端按 reply_to 降级为引用回复（ADR-0013）。
+				content = downgradeThreadToReply(content, rawThread)
+				if replyTo == "" && e.capable(adapterv1.CapabilityCoreReply) {
+					replyTo = rawThread
+				}
+			}
+		}
+		if m := extractMentions(content); m != nil {
+			if e.capable(adapterv1.CapabilityCoreMention) {
+				var rerr error
+				resolvedMentions, rerr = e.resolveMentions(ctx, m, nil)
+				if rerr != nil {
+					return rerr
+				}
+			} else {
+				// 未协商 core.mention 时丢弃 mentions 字段，正文原样可读。
+				content = stripJSONFields(content, "mentions")
+			}
+		}
 	}
+	e.drafts.clearInbound(ev.Room, ev.Sender, ev.TxnID)
 	rec, err := e.site.WriteMessage(ctx, local, adapterv1.WriteMessageRequest{
-		FederationID: ev.ID, Seq: ev.Seq, SenderFederationID: ev.Sender, EventType: eventType,
-		Content: content, FallbackText: ev.FallbackText, ReplyToFederationID: replyTo, OriginTS: ev.OriginTS,
+		FederationID:           ev.ID,
+		Seq:                    ev.Seq,
+		SenderFederationID:     ev.Sender,
+		EventType:              eventType,
+		Content:                content,
+		FallbackText:           ev.FallbackText,
+		ReplyToFederationID:    replyTo,
+		ThreadRootFederationID: threadRoot,
+		TxnID:                  ev.TxnID,
+		ResolvedMentions:       resolvedMentions,
+		OriginTS:               ev.OriginTS,
 	})
 	if err := e.classifyWriteError(ctx, err, ev.Sender, true); err != nil {
 		return err

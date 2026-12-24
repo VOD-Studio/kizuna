@@ -107,6 +107,8 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts ...Opti
 		Store: db, Site: siteClient, Remote: remote, Log: log,
 		Now: o.now, OutboxWait: cfg.Tuning.OutboxWait, RetryBase: cfg.Tuning.RetryBase, RetryMax: cfg.Tuning.RetryMax,
 		ProfileRefreshTTL: cfg.Tuning.ProfileRefreshTTL,
+		DraftMaxFPS:       cfg.Tuning.DraftMaxFPS,
+		DraftMaxBytes:     cfg.Tuning.DraftMaxBytes,
 	})
 
 	a := &App{cfg: cfg, log: log, now: o.now, db: db, keys: km, peers: peers, media: mediaProxy, metrics: metrics, engine: engine}

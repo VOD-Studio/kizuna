@@ -146,7 +146,7 @@ func (e *Engine) handleLocal(ctx context.Context, ev adapterv1.OutboxEvent) erro
 		return e.localDMOpen(ctx, ev)
 	case adapterv1.EventReadAdvance:
 		return e.localReadAdvance(ctx, ev)
-	case adapterv1.EventEphemeralTyping, adapterv1.EventEphemeralPresence:
+	case adapterv1.EventEphemeralTyping, adapterv1.EventEphemeralPresence, adapterv1.EventEphemeralDraft:
 		return e.localEphemeral(ctx, ev)
 	case adapterv1.EventUserProfile, adapterv1.EventUserDeleted:
 		return e.localUserLifecycle(ctx, ev)
@@ -403,6 +403,9 @@ func (e *Engine) emitLocal(ctx context.Context, src adapterv1.OutboxEvent, out p
 	}
 	if err != nil || !created {
 		return err
+	}
+	if out.TxnID != "" {
+		e.drafts.clearOutbound(room.ID, out.Sender, out.TxnID)
 	}
 	if room.Role == store.RoleMirror {
 		e.wakeSubmit(room.OwnerDomain)

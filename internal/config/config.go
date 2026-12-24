@@ -119,6 +119,10 @@ type Tuning struct {
 	RequestTimeout time.Duration `yaml:"request_timeout"`
 	// ProfileRefreshTTL 是影子用户远端资料的定期重拉与头像签名续签周期；默认 6h（且缺省不超过 media.url_ttl 的一半）。
 	ProfileRefreshTTL time.Duration `yaml:"profile_refresh_ttl"`
+	// DraftMaxFPS 是流式草稿出站节流帧率上限（帧/秒），默认 4；超频推送自动合并。
+	DraftMaxFPS float64 `yaml:"draft_max_fps"`
+	// DraftMaxBytes 是流式草稿累计全文上限（字节），默认 16384（16 KiB）；超出后停发草稿，最终消息仍正常发送。
+	DraftMaxBytes int `yaml:"draft_max_bytes"`
 }
 
 // Media 描述边车媒体代理配置。
@@ -220,6 +224,12 @@ func (c *Config) applyDefaults() {
 		}
 		c.Tuning.ProfileRefreshTTL = ttl
 	}
+	if c.Tuning.DraftMaxFPS == 0 {
+		c.Tuning.DraftMaxFPS = 4
+	}
+	if c.Tuning.DraftMaxBytes == 0 {
+		c.Tuning.DraftMaxBytes = 16 << 10
+	}
 	c.Media.ProxyBaseURL = strings.TrimRight(c.Media.ProxyBaseURL, "/")
 	c.Server.PublicURL = strings.TrimRight(c.Server.PublicURL, "/")
 	c.Site.AdapterURL = strings.TrimRight(c.Site.AdapterURL, "/")
@@ -288,6 +298,12 @@ func (c *Config) Validate() error {
 	}
 	if c.Tuning.ProfileRefreshTTL <= 0 {
 		add("tuning.profile_refresh_ttl 必须为正")
+	}
+	if c.Tuning.DraftMaxFPS <= 0 {
+		add("tuning.draft_max_fps 必须为正")
+	}
+	if c.Tuning.DraftMaxBytes <= 0 {
+		add("tuning.draft_max_bytes 必须为正")
 	}
 	if c.Media.MaxFileBytes <= 0 {
 		add("media.max_file_bytes 必须为正")

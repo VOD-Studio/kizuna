@@ -242,6 +242,20 @@ type PresenceContent struct {
 	TTLMS int64 `json:"ttl_ms,omitempty"`
 }
 
+// DraftContent 是 kizuna.ephemeral.draft 的强类型内容（流式草稿，ADR-0010）。
+type DraftContent struct {
+	// TxnID 是流式草稿关联的事务 ID，最终消息凭该值取代草稿；必填，由发送方生成。
+	TxnID string `json:"txn_id"`
+	// Rev 是按 txn_id 单调递增的修订号（>= 1）；必填，由发送方生成。
+	Rev int64 `json:"rev"`
+	// Body 是累计全文；取消时可为空，由发送方生成。
+	Body string `json:"body,omitempty"`
+	// TTLMS 是草稿建议有效期（单位：毫秒，> 0）；可选，由发送方生成。
+	TTLMS int64 `json:"ttl_ms,omitempty"`
+	// Cancelled 表示显式取消并清除该流式草稿；可选，由发送方生成。
+	Cancelled bool `json:"cancelled,omitempty"`
+}
+
 // DMOpenRequest 是跨站私聊前置鉴权端点（POST /_kizuna/v1/dm/open）的请求体。
 type DMOpenRequest struct {
 	// Room 是发起方分配的私聊联邦房间 ID（<ulid>@<origin_domain>）；必填，由发起方生成。
@@ -332,8 +346,12 @@ var Implemented = []string{
 	adapterv1.CapabilityCoreRoomProfile,
 	adapterv1.CapabilityCoreRoomAccess,
 	adapterv1.CapabilityCoreBot,
+	adapterv1.CapabilityCoreMention,
+	adapterv1.CapabilityCoreDraft,
 	adapterv1.CapabilityExtReaction,
 	adapterv1.CapabilityExtSticker,
 	adapterv1.CapabilityExtPat,
 	adapterv1.CapabilityExtPoll,
+	adapterv1.CapabilityExtForward,
+	adapterv1.CapabilityExtThread,
 }

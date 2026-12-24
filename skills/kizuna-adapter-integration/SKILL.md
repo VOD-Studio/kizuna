@@ -66,6 +66,10 @@ description: Use when integrating an existing chat site backend (any language) w
   - `PUT /rooms/{room_id}/state`（按 `seq` 单调应用群资料 `profile` 与准入策略 `access` 全量快照，重放旧 `seq` 绝不回滚，严禁回流发件箱）
   - `PUT /mirror-rooms` 与 `GET /rooms/{room_id}` 支持持久化 `topic`、`avatar_url`、`avatar_media_id` 与 `access`
   - `GET /users/{local_user_id}`、`PUT /shadow-users` 与房间成员支持 `is_bot` 机器人标识往返
+- **阶段 F — 提及、流式草稿、转发与话题线程**（按实现追加 `core.mention`、`core.draft`、`ext.forward`、`ext.thread`）
+  - `POST /rooms/{room_id}/messages` 与 `PATCH /rooms/{room_id}/messages/{federation_id}` 支持读取边车解析后的 `resolved_mentions`（编辑时按 `added_users` / `added_room` 决定通知，避免重复打扰）
+  - `POST /rooms/{room_id}/ephemeral` 支持 `kind: "draft"`（按 `rev` 单调保留最大帧，`cancelled` 或 `ttl_ms` 到期清除）；`POST /rooms/{room_id}/messages` 按 `txn_id` 取代同发送者的草稿
+  - `POST /rooms/{room_id}/messages` 持久化 `thread_root_federation_id` 与 `forwarded`（转发消息不含联邦地址，媒体由转发方重新托管）
 
 ### 第 4 步：对接边车本地接口（站点 → 边车 `8449`）
 

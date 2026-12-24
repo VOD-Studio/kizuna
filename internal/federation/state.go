@@ -160,7 +160,10 @@ func (e *Engine) completeOwnerContent(ctx context.Context, tx store.Tx, room sto
 		if m, err := tx.GetMember(ctx, room.ID, c.Target); err != nil || !m.Active {
 			return reject(protocol.CodeSenderNotMember, "%s is not a member", c.Target)
 		}
-	case adapterv1.EventMessageEdit,
+	case adapterv1.EventMessageText,
+		adapterv1.EventMessageMedia,
+		adapterv1.EventExtSticker,
+		adapterv1.EventMessageEdit,
 		adapterv1.EventMessageRedact,
 		adapterv1.EventExtReactionSet,
 		adapterv1.EventExtPat,

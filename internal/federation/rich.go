@@ -47,6 +47,16 @@ func (e *Engine) prepareOutboundContent(eventType string, raw json.RawMessage) (
 		if err := json.Unmarshal(raw, &c); err != nil || strings.TrimSpace(c.Body) == "" {
 			return nil, permanent(string(adapterv1.ErrorCodeInvalidRequest), "text message requires a non-empty body")
 		}
+		if c.Mentions != nil {
+			sanitized, err := sanitizeMentions(c.Mentions)
+			if err != nil {
+				return nil, err
+			}
+			c.Mentions = sanitized
+		}
+		if err := validateForwardedOutbound(c.Forwarded); err != nil {
+			return nil, err
+		}
 		return mustJSON(c), nil
 	case adapterv1.EventMessageMedia:
 		var c adapterv1.MediaMessageContent
@@ -62,6 +72,16 @@ func (e *Engine) prepareOutboundContent(eventType string, raw json.RawMessage) (
 			// 不向对端暴露本站内网或明文媒体链接，由接收方边车经媒体代理签名访问。
 			c.Items[i].URL = ""
 		}
+		if c.Mentions != nil {
+			sanitized, err := sanitizeMentions(c.Mentions)
+			if err != nil {
+				return nil, err
+			}
+			c.Mentions = sanitized
+		}
+		if err := validateForwardedOutbound(c.Forwarded); err != nil {
+			return nil, err
+		}
 		return mustJSON(c), nil
 	case adapterv1.EventExtSticker:
 		var c adapterv1.StickerContent
@@ -74,11 +94,19 @@ func (e *Engine) prepareOutboundContent(eventType string, raw json.RawMessage) (
 		}
 		c.MediaID = id
 		c.URL = ""
+		if err := validateForwardedOutbound(c.Forwarded); err != nil {
+			return nil, err
+		}
 		return mustJSON(c), nil
 	case adapterv1.EventMessageEdit:
 		var c adapterv1.MessageEditPayload
 		if err := json.Unmarshal(raw, &c); err != nil || strings.TrimSpace(c.TargetFederationID) == "" || len(c.Content) == 0 {
 			return nil, permanent(string(adapterv1.ErrorCodeInvalidRequest), "edit requires target and content")
+		}
+		if m := extractMentions(c.Content); m != nil {
+			if _, err := sanitizeMentions(m); err != nil {
+				return nil, err
+			}
 		}
 		return mustJSON(c), nil
 	case adapterv1.EventMessageRedact:
@@ -185,10 +213,22 @@ func extractReplyTo(raw json.RawMessage) string {
 // validateAndCompleteRichOwner 由持有方在定序前校验编辑、撤回、反应、拍一拍与投票事件并补全权威计票。
 func (e *Engine) validateAndCompleteRichOwner(ctx context.Context, tx store.Tx, room store.Room, ev *protocol.Event, now time.Time) error {
 	switch ev.Type {
+	case adapterv1.EventMessageText, adapterv1.EventMessageMedia, adapterv1.EventExtSticker:
+		if err := validateMentionsOwner(ctx, tx, room, ev.Sender, ev.Content); err != nil {
+			return err
+		}
+		if err := validateForwardedOwner(ev.Content); err != nil {
+			return err
+		}
+		return validateThreadRootOwner(ctx, tx, room, ev.Content)
+
 	case adapterv1.EventMessageEdit:
 		var c adapterv1.MessageEditPayload
 		if err := json.Unmarshal(ev.Content, &c); err != nil || strings.TrimSpace(c.TargetFederationID) == "" || len(c.Content) == 0 {
 			return protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "invalid edit content")
+		}
+		if err := validateMentionsOwner(ctx, tx, room, ev.Sender, c.Content); err != nil {
+			return err
 		}
 		target, err := tx.GetEventByID(ctx, c.TargetFederationID)
 		if errors.Is(err, store.ErrNotFound) || (err == nil && target.RoomID != room.ID) {
@@ -492,12 +532,27 @@ func (e *Engine) applyRichControlEvent(ctx context.Context, room store.Room, loc
 		if strings.TrimSpace(fb) == "" {
 			fb = ev.FallbackText
 		}
+		editContent := c.Content
+		var resolvedMentions *adapterv1.ResolvedMentions
+		if e.capable(adapterv1.CapabilityCoreMention) {
+			if m := extractMentions(editContent); m != nil {
+				prev := e.previousMentionsForMessage(ctx, room.ID, c.TargetFederationID, ev.Seq)
+				var rerr error
+				resolvedMentions, rerr = e.resolveMentions(ctx, m, prev)
+				if rerr != nil {
+					return rerr
+				}
+			}
+		} else {
+			editContent = stripJSONFields(editContent, "mentions")
+		}
 		_, err := e.site.EditMessage(ctx, local, c.TargetFederationID, adapterv1.EditMessageRequest{
 			EditFederationID:   ev.ID,
 			SenderFederationID: ev.Sender,
 			Seq:                ev.Seq,
-			Content:            c.Content,
+			Content:            editContent,
 			FallbackText:       fb,
+			ResolvedMentions:   resolvedMentions,
 		})
 		if site.IsStatus(err, http.StatusNotFound) {
 			// 目标消息可能在镜像方加入点之前，安全跳过不阻塞后续序号。

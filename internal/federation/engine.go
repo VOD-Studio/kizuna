@@ -80,6 +80,10 @@ type Options struct {
 	RetryMax  time.Duration
 	// ProfileRefreshTTL 是远端影子用户资料的定期重拉周期，默认 6h。
 	ProfileRefreshTTL time.Duration
+	// DraftMaxFPS 是流式草稿出站节流上限（帧/秒），默认 4。
+	DraftMaxFPS float64
+	// DraftMaxBytes 是流式草稿累计全文上限（字节），默认 16 KiB。
+	DraftMaxBytes int
 }
 
 // Engine 是联邦引擎。
@@ -99,6 +103,7 @@ type Engine struct {
 	base              time.Duration
 	max               time.Duration
 	profileRefreshTTL time.Duration
+	drafts            *draftManager
 
 	applyWake    chan struct{}
 	refreshWake  chan struct{}
@@ -130,11 +135,20 @@ func New(o Options) *Engine {
 	if profileTTL <= 0 {
 		profileTTL = 6 * time.Hour
 	}
+	draftFPS := o.DraftMaxFPS
+	if draftFPS <= 0 {
+		draftFPS = 4
+	}
+	draftMaxBytes := o.DraftMaxBytes
+	if draftMaxBytes <= 0 {
+		draftMaxBytes = 16 << 10
+	}
 	e := &Engine{
 		domain: o.Domain, peers: slices.Clone(o.Peers), peerSet: o.PeerSet, media: o.Media, metrics: o.Metrics,
 		store: o.Store, site: o.Site, remote: o.Remote,
 		log: o.Log, now: func() time.Time { return o.Now().UTC() }, wait: o.OutboxWait, base: o.RetryBase, max: o.RetryMax,
 		profileRefreshTTL: profileTTL,
+		drafts:            newDraftManager(draftFPS, draftMaxBytes),
 		applyWake:         make(chan struct{}, 1), refreshWake: make(chan struct{}, 1),
 		deliverWake: map[string]chan struct{}{}, submitWake: map[string]chan struct{}{},
 		backfillWake: map[string]chan struct{}{}, peerCancel: map[string]context.CancelFunc{},
@@ -180,6 +194,7 @@ func (e *Engine) Run(ctx context.Context) error {
 		e.ensurePeerWorkers(ctx, p)
 	}
 	<-ctx.Done()
+	e.drafts.stopAll()
 	e.peersMu.Lock()
 	for p, cancel := range e.peerCancel {
 		cancel()
