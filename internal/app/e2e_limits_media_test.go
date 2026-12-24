@@ -94,8 +94,14 @@ func TestE2EWellKnownLimitsAndOwnerContentLimits(t *testing.T) {
 	var mirrorB string
 	eventually(t, "B mirror room ready", func() error {
 		var err error
-		mirrorB, err = b.mirrorRoom(fedRoomA)
-		return err
+		if mirrorB, err = b.mirrorRoom(fedRoomA); err != nil {
+			return err
+		}
+		// 镜像房间先于成员落盘；成员生效前本地发言会被站点拒绝。
+		if m, err := b.member(mirrorB, user); err != nil || !m.Active {
+			return fmt.Errorf("B member not ready: %w", err)
+		}
+		return nil
 	})
 
 	// 2. 正常长度消息送达成功；超限正文被 A 以 CONTENT_TOO_LARGE 拒绝并回传给 B 站点。
