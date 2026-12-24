@@ -35,6 +35,7 @@ func (s *Site) Handler() http.Handler {
 	mux.HandleFunc("POST /rooms/{room_id}/messages", s.requireAuth(s.handleWriteRoomMessage))
 	mux.HandleFunc("GET /rooms/{room_id}/messages", s.requireAuth(s.handleListRoomMessages))
 	mux.HandleFunc("POST /rooms/{room_id}/messages/ack", s.requireAuth(s.handleAckRoomMessage))
+	mux.HandleFunc("POST /rooms/{room_id}/messages/reject", s.requireAuth(s.handleRejectRoomMessage))
 	mux.HandleFunc("PATCH /rooms/{room_id}/messages/{federation_id}", s.requireAuth(s.handleEditRoomMessage))
 	mux.HandleFunc("POST /rooms/{room_id}/messages/{federation_id}/redact", s.requireAuth(s.handleRedactRoomMessage))
 	mux.HandleFunc("PUT /rooms/{room_id}/messages/{federation_id}/reactions", s.requireAuth(s.handleSetReaction))

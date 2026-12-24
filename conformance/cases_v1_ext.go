@@ -62,6 +62,20 @@ func v1ExtCases() []Case {
 			Capabilities: []string{adapterv1.CapabilityCoreText, adapterv1.CapabilityExtThread},
 			Run:          caseThreadsWriteAndList,
 		},
+		{
+			ID:           "limits.reject_message_roundtrip",
+			Group:        "limits",
+			Description:  "POST /rooms/{room_id}/messages/reject 幂等受理持有方拒绝通知且不回流发件箱",
+			Capabilities: []string{adapterv1.CapabilityCoreText},
+			Run:          caseLimitsRejectMessage,
+		},
+		{
+			ID:           "media_ext.file_voice_thumbnail_and_placeholder",
+			Group:        "media-ext",
+			Description:  "文件/语音条目保留文件名、时长、波形、内容哈希、独立缩略图与拒收占位，不回流发件箱",
+			Capabilities: []string{adapterv1.CapabilityCoreMedia, adapterv1.CapabilityCoreMediaFile, adapterv1.CapabilityCoreMediaVoice},
+			Run:          caseMediaExtFileVoiceAndPlaceholder,
+		},
 	}
 }
 
@@ -417,4 +431,109 @@ func caseThreadsWriteAndList(ctx context.Context, env *Env) error {
 		return fmt.Errorf("ListRoomMessages lost thread_root_federation_id: %+v, err=%w", list.Items, err)
 	}
 	return assertNoOutboxEvents(ctx, env, outboxBefore, "thread reply")
+}
+
+func caseLimitsRejectMessage(ctx context.Context, env *Env) error {
+	_, room, err := setupShadowAndMirrorRoom(ctx, env, "limrej")
+	if err != nil {
+		return err
+	}
+	outboxBefore, err := drainOutboxTail(ctx, env.Client)
+	if err != nil {
+		return err
+	}
+	req := adapterv1.RejectMessageRequest{
+		TxnID:             "txn-too-large-" + env.RunID,
+		EventFederationID: fmt.Sprintf("01J9Z8LIM%s00@site-a.example", strings.ToUpper(env.RunID)),
+		Code:              "CONTENT_TOO_LARGE",
+		Message:           "message body exceeds owner limit",
+	}
+	for range 2 {
+		if _, err := env.Client.RejectRoomMessage(ctx, room.LocalRoomID, req); err != nil {
+			return err
+		}
+	}
+	return assertNoOutboxEvents(ctx, env, outboxBefore, "reject message callback")
+}
+
+func caseMediaExtFileVoiceAndPlaceholder(ctx context.Context, env *Env) error {
+	shadow, room, err := setupShadowAndMirrorRoom(ctx, env, "mext")
+	if err != nil {
+		return err
+	}
+	outboxBefore, err := drainOutboxTail(ctx, env.Client)
+	if err != nil {
+		return err
+	}
+	wave := []int64{10, 45, 90, 30}
+	rawContent, _ := json.Marshal(adapterv1.MediaMessageContent{
+		Caption: "file + voice + placeholder",
+		Items: []adapterv1.MediaItem{
+			{
+				MediaID:  "doc1@site-b.example",
+				URL:      "http://127.0.0.1:8449/local/v1/media/doc1@site-b.example?exp=9999999999&sig=x",
+				Kind:     adapterv1.MediaKindFile,
+				Name:     "report.pdf",
+				MimeType: "application/pdf",
+				Size:     2048,
+				SHA256:   strings.Repeat("a", 64),
+				Thumbnail: &adapterv1.MediaThumbnail{
+					MediaID:  "thumb1@site-b.example",
+					URL:      "http://127.0.0.1:8449/local/v1/media/thumb1@site-b.example?exp=9999999999&sig=x",
+					MimeType: "image/jpeg",
+					Width:    320,
+					Height:   180,
+				},
+			},
+			{
+				MediaID:    "voice1@site-b.example",
+				URL:        "http://127.0.0.1:8449/local/v1/media/voice1@site-b.example?exp=9999999999&sig=x",
+				Kind:       adapterv1.MediaKindVoice,
+				Name:       "note.ogg",
+				MimeType:   "audio/ogg",
+				Size:       4096,
+				DurationMS: 3500,
+				Waveform:   &wave,
+			},
+			{
+				MediaID:           "huge1@site-b.example",
+				Kind:              adapterv1.MediaKindFile,
+				Name:              "archive.zip",
+				MimeType:          "application/zip",
+				Size:              99999999,
+				Unavailable:       true,
+				UnavailableReason: "size_exceeded",
+			},
+		},
+	})
+	msgID := fmt.Sprintf("01J9Z8MEX%s00@site-b.example", strings.ToUpper(env.RunID))
+	if _, _, err := env.Client.WriteRoomMessage(ctx, room.LocalRoomID, adapterv1.WriteMessageRequest{
+		FederationID:       msgID,
+		Seq:                1,
+		SenderFederationID: shadow.FederationID,
+		EventType:          adapterv1.EventMessageMedia,
+		Content:            rawContent,
+		FallbackText:       "[文件] report.pdf / [语音]",
+		OriginTS:           1796911432000,
+	}); err != nil {
+		return err
+	}
+	list, _, err := env.Client.ListRoomMessages(ctx, room.LocalRoomID, msgID)
+	if err != nil || len(list.Items) != 1 {
+		return fmt.Errorf("ListRoomMessages media-ext = %+v, err=%w", list.Items, err)
+	}
+	var got adapterv1.MediaMessageContent
+	if err := json.Unmarshal(list.Items[0].Content, &got); err != nil || len(got.Items) != 3 {
+		return fmt.Errorf("media-ext content decode failed: %s", string(list.Items[0].Content))
+	}
+	if got.Items[0].Name != "report.pdf" || got.Items[0].Thumbnail == nil || got.Items[0].Thumbnail.MediaID != "thumb1@site-b.example" {
+		return fmt.Errorf("file item metadata/thumbnail not preserved: %+v", got.Items[0])
+	}
+	if got.Items[1].Kind != adapterv1.MediaKindVoice || got.Items[1].DurationMS != 3500 || got.Items[1].Waveform == nil || len(*got.Items[1].Waveform) != 4 {
+		return fmt.Errorf("voice item metadata not preserved: %+v", got.Items[1])
+	}
+	if !got.Items[2].Unavailable || got.Items[2].UnavailableReason != "size_exceeded" || got.Items[2].URL != "" || got.Items[2].Name != "archive.zip" {
+		return fmt.Errorf("unavailable placeholder not preserved: %+v", got.Items[2])
+	}
+	return assertNoOutboxEvents(ctx, env, outboxBefore, "media ext file/voice/placeholder")
 }

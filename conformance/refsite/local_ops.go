@@ -676,3 +676,15 @@ func (s *Site) ReactionMedia(localRoomID string) map[string]*adapterv1.ReactionM
 	}
 	return out
 }
+
+// RejectedMessage 返回参考站点记录的指定 txn_id 提交拒绝通知（供端到端测试断言）。
+func (s *Site) RejectedMessage(localRoomID, txnID string) (adapterv1.RejectMessageRequest, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rs, ok := s.rooms[localRoomID]
+	if !ok {
+		return adapterv1.RejectMessageRequest{}, false
+	}
+	req, ok := rs.rejectedTxns[txnID]
+	return req, ok
+}

@@ -131,6 +131,7 @@ type roomState struct {
 	drafts          map[draftKey]ActiveDraft
 	messageMentions map[string]adapterv1.ResolvedMentions
 	editMentions    map[string]adapterv1.ResolvedMentions
+	rejectedTxns    map[string]adapterv1.RejectMessageRequest
 	stateEvents     map[string]bool
 	profileSeq      int64
 	accessSeq       int64
@@ -141,6 +142,8 @@ func AllCapabilities() []string {
 	return []string{
 		adapterv1.CapabilityCoreText,
 		adapterv1.CapabilityCoreMedia,
+		adapterv1.CapabilityCoreMediaFile,
+		adapterv1.CapabilityCoreMediaVoice,
 		adapterv1.CapabilityCoreReply,
 		adapterv1.CapabilityCoreEdit,
 		adapterv1.CapabilityCoreRedact,
@@ -269,6 +272,7 @@ func newRoomState(r adapterv1.Room, now time.Time) *roomState {
 		drafts:          make(map[draftKey]ActiveDraft),
 		messageMentions: make(map[string]adapterv1.ResolvedMentions),
 		editMentions:    make(map[string]adapterv1.ResolvedMentions),
+		rejectedTxns:    make(map[string]adapterv1.RejectMessageRequest),
 		stateEvents:     make(map[string]bool),
 	}
 }

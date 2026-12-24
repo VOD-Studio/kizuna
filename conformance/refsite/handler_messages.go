@@ -170,6 +170,30 @@ func (s *Site) handleAckRoomMessage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, *rec)
 }
 
+func (s *Site) handleRejectRoomMessage(w http.ResponseWriter, r *http.Request) {
+	roomID := r.PathValue("room_id")
+	var req adapterv1.RejectMessageRequest
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, err.Error(), false)
+		return
+	}
+	if strings.TrimSpace(req.TxnID) == "" || strings.TrimSpace(req.Code) == "" || strings.TrimSpace(req.Message) == "" {
+		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, "txn_id, code and message are required", false)
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	rs, ok := s.rooms[roomID]
+	if !ok {
+		writeError(w, http.StatusNotFound, adapterv1.ErrorCodeNotFound, "room not found", false)
+		return
+	}
+	rs.rejectedTxns[req.TxnID] = req
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *Site) handleEditRoomMessage(w http.ResponseWriter, r *http.Request) {
 	roomID := r.PathValue("room_id")
 	fedID := r.PathValue("federation_id")
