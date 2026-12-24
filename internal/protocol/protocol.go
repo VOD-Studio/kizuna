@@ -426,6 +426,31 @@ type DirectoryResponse struct {
 	HasMore bool `json:"has_more"`
 }
 
+// 对接申请的处理状态（ADR-0014）。
+const (
+	// PeeringPending 表示申请已进入待审列表。
+	PeeringPending = "pending"
+	// PeeringAccepted 表示申请方已在白名单中，可以直接使用业务端点。
+	PeeringAccepted = "accepted"
+)
+
+// MaxPeeringMessageBytes 是对接申请留言的长度上限（UTF-8 字节数）。
+const MaxPeeringMessageBytes = 1024
+
+// PeeringRequest 是对接申请端点（POST /_kizuna/v1/peering/request）的请求体。
+type PeeringRequest struct {
+	// Server 是申请方的联邦域名；必填，须与签名 keyid 的域名一致。
+	Server string `json:"server"`
+	// Message 是给对方运维的留言；可选，最多 1024 字节。
+	Message string `json:"message,omitempty"`
+}
+
+// PeeringResponse 是对接申请端点的响应。
+type PeeringResponse struct {
+	// Status 是申请状态（pending 或 accepted）；必填。
+	Status string `json:"status"`
+}
+
 // Class 是事件类型的处理类别。
 type Class int
 
