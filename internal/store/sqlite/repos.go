@@ -379,23 +379,39 @@ func (t *txn) EnqueueSubmit(ctx context.Context, item store.SubmitItem) error {
 	return err
 }
 
-func (t *txn) NextSubmit(ctx context.Context, owner string, now time.Time) (store.SubmitItem, error) {
-	var (
-		it            store.SubmitItem
-		next, created int64
-	)
-	err := t.tx.QueryRowContext(ctx, `SELECT id, room_id, owner, event_id, body, attempts, next_attempt_at, last_error, created_at
-		FROM submit_queue WHERE owner = ? ORDER BY id LIMIT 1`, owner).
-		Scan(&it.ID, &it.RoomID, &it.Owner, &it.EventID, &it.Body, &it.Attempts, &next, &it.LastError, &created)
+const submitColumns = `q.id, q.room_id, q.owner, q.event_id, q.body, q.attempts, q.next_attempt_at, q.last_error, q.created_at`
+
+func (t *txn) ListDueSubmits(ctx context.Context, owner string, now time.Time, limit int) ([]store.SubmitItem, error) {
+	return t.querySubmits(ctx, `SELECT `+submitColumns+` FROM submit_queue q
+		WHERE q.owner = ? AND NOT EXISTS (
+			SELECT 1 FROM submit_queue h WHERE h.owner = q.owner AND h.room_id = q.room_id AND h.id <= q.id AND h.next_attempt_at > ?)
+		ORDER BY q.id LIMIT ?`, owner, millis(now), limit)
+}
+
+func (t *txn) ListSubmitHeads(ctx context.Context, owner string) ([]store.SubmitItem, error) {
+	return t.querySubmits(ctx, `SELECT `+submitColumns+` FROM submit_queue q
+		WHERE q.id IN (SELECT MIN(id) FROM submit_queue WHERE owner = ? GROUP BY room_id) ORDER BY q.id`, owner)
+}
+
+func (t *txn) querySubmits(ctx context.Context, query string, args ...any) ([]store.SubmitItem, error) {
+	rows, err := t.tx.QueryContext(ctx, query, args...)
 	if err != nil {
-		return store.SubmitItem{}, notFound(err)
+		return nil, err
 	}
-	it.NextAttemptAt = fromMillis(next)
-	it.CreatedAt = fromMillis(created)
-	if next > millis(now) {
-		return store.SubmitItem{}, store.ErrNotFound
+	defer rows.Close()
+	var out []store.SubmitItem
+	for rows.Next() {
+		var (
+			it            store.SubmitItem
+			next, created int64
+		)
+		if err := rows.Scan(&it.ID, &it.RoomID, &it.Owner, &it.EventID, &it.Body, &it.Attempts, &next, &it.LastError, &created); err != nil {
+			return nil, err
+		}
+		it.NextAttemptAt, it.CreatedAt = fromMillis(next), fromMillis(created)
+		out = append(out, it)
 	}
-	return it, nil
+	return out, rows.Err()
 }
 
 func (t *txn) UpdateSubmit(ctx context.Context, item store.SubmitItem) error {

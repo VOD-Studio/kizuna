@@ -276,6 +276,8 @@ type Store interface {
 
 // Tx 聚合事务内可用的全部仓储。
 type Tx interface {
+	// Savepoint 在事务内的保存点中执行 fn：fn 返回错误时只撤销 fn 的写入并原样返回该错误，外层事务可继续。
+	Savepoint(ctx context.Context, fn func() error) error
 	KVRepo
 	RoomRepo
 	EventRepo
@@ -345,8 +347,10 @@ type DeliveryRepo interface {
 	// ListDueDeliveries 返回需要向 server 投递且退避已到期的房间。
 	ListDueDeliveries(ctx context.Context, server string, now time.Time) ([]Delivery, error)
 	EnqueueSubmit(ctx context.Context, item SubmitItem) error
-	// NextSubmit 返回 owner 队列中最早的到期条目；队首未到期时返回 ErrNotFound，保证同一持有方的提交顺序。
-	NextSubmit(ctx context.Context, owner string, now time.Time) (SubmitItem, error)
+	// ListDueSubmits 按入队顺序返回可提交给 owner 的条目；某房间的队首仍在退避时跳过该房间全部条目，保证房间内顺序。
+	ListDueSubmits(ctx context.Context, owner string, now time.Time, limit int) ([]SubmitItem, error)
+	// ListSubmitHeads 返回 owner 队列中每个房间最早的条目，不论是否到期。
+	ListSubmitHeads(ctx context.Context, owner string) ([]SubmitItem, error)
 	UpdateSubmit(ctx context.Context, item SubmitItem) error
 	DeleteSubmit(ctx context.Context, id int64) error
 	CountSubmits(ctx context.Context) (int, error)

@@ -45,6 +45,13 @@ func (c *Client) Submit(ctx context.Context, owner, room string, ev protocol.Eve
 	return resp.Event, err
 }
 
+// SubmitBatch 把多个待定序事件一次提交给持有方；对端须声明 core.batch_submit。
+func (c *Client) SubmitBatch(ctx context.Context, owner string, events []protocol.Event) (protocol.SubmitBatchResponse, error) {
+	var resp protocol.SubmitBatchResponse
+	err := c.do(ctx, owner, http.MethodPost, "/submit/batch", nil, protocol.SubmitBatchRequest{Events: events}, &resp)
+	return resp, err
+}
+
 // Deliver 向参与方批量投递事件。
 func (c *Client) Deliver(ctx context.Context, peer string, events []protocol.Event) (protocol.DeliverResponse, error) {
 	var resp protocol.DeliverResponse

@@ -12,7 +12,7 @@ import (
 	"github.com/VOD-Studio/kizuna/internal/protocol"
 )
 
-// 请求体上限：投递批次可能携带邀请事件的成员快照，单独放宽。
+// 请求体上限：批量提交与投递批次可能携带邀请事件的成员快照，单独放宽。
 const (
 	maxSubmitBody  = 1 << 20
 	maxDeliverBody = 8 << 20
@@ -21,6 +21,7 @@ const (
 // Handler 是服务器间协议的业务处理接口，由联邦引擎实现。origin 是已通过验签的来源服务器域名。
 type Handler interface {
 	Submit(ctx context.Context, origin, room string, ev protocol.Event) (protocol.Event, *protocol.Error)
+	SubmitBatch(ctx context.Context, origin string, events []protocol.Event) protocol.SubmitBatchResponse
 	Deliver(ctx context.Context, origin string, events []protocol.Event) protocol.DeliverResponse
 	Backfill(ctx context.Context, origin, room string, after int64, limit int) (protocol.BackfillResponse, *protocol.Error)
 	Profile(ctx context.Context, origin, user string) (protocol.Profile, *protocol.Error)
@@ -53,6 +54,7 @@ func (s *Server) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+protocol.WellKnownPath, s.handleWellKnown)
 	mux.HandleFunc("POST "+protocol.PathPrefix+"/rooms/{room}/submit", s.signed(GroupSubmit, maxSubmitBody, s.handleSubmit))
+	mux.HandleFunc("POST "+protocol.PathPrefix+"/submit/batch", s.signed(GroupSubmit, maxDeliverBody, s.handleSubmitBatch))
 	mux.HandleFunc("POST "+protocol.PathPrefix+"/events/deliver", s.signed(GroupDeliver, maxDeliverBody, s.handleDeliver))
 	mux.HandleFunc("GET "+protocol.PathPrefix+"/rooms/{room}/backfill", s.signed(GroupBackfill, 0, s.handleBackfill))
 	mux.HandleFunc("GET "+protocol.PathPrefix+"/users/{user}/profile", s.signed(GroupProfile, 0, s.handleProfile))
@@ -124,6 +126,15 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request, origin str
 		return
 	}
 	protocol.WriteJSON(w, http.StatusOK, protocol.SubmitResponse{Event: out})
+}
+
+func (s *Server) handleSubmitBatch(w http.ResponseWriter, r *http.Request, origin string, body []byte) {
+	var req protocol.SubmitBatchRequest
+	if err := json.Unmarshal(body, &req); err != nil || len(req.Events) == 0 || len(req.Events) > protocol.MaxSubmitBatch {
+		protocol.WriteError(w, protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "events must contain 1-%d items", protocol.MaxSubmitBatch))
+		return
+	}
+	protocol.WriteJSON(w, http.StatusOK, s.handler.SubmitBatch(r.Context(), origin, req.Events))
 }
 
 func (s *Server) handleDeliver(w http.ResponseWriter, r *http.Request, origin string, body []byte) {

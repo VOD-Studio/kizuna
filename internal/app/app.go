@@ -105,7 +105,7 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts ...Opti
 	})
 	engine := federation.New(federation.Options{
 		Domain: cfg.Server.Domain, Peers: peers.Domains(), PeerSet: peers, Media: mediaProxy, Metrics: metrics,
-		Store: db, Site: siteClient, Remote: remote, Log: log,
+		Store: db, Site: siteClient, Remote: remote, PeerCapabilities: keyCache.Capabilities, Log: log,
 		Now: o.now, OutboxWait: cfg.Tuning.OutboxWait, RetryBase: cfg.Tuning.RetryBase, RetryMax: cfg.Tuning.RetryMax,
 		ProfileRefreshTTL: cfg.Tuning.ProfileRefreshTTL,
 		DraftMaxFPS:       cfg.Tuning.DraftMaxFPS,

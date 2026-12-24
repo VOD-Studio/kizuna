@@ -24,6 +24,8 @@ type interposer struct {
 	mu sync.Mutex
 	// intercept 返回 true 表示已代为响应，不再转发。
 	intercept func(w http.ResponseWriter, r *http.Request, body []byte) bool
+	// modify 改写对端响应，用于模拟旧版本对端。
+	modify func(*http.Response) error
 }
 
 func (p *interposer) set(fn func(w http.ResponseWriter, r *http.Request, body []byte) bool) {
@@ -42,10 +44,21 @@ func (n *node) interpose(t testing.TB) *interposer {
 		t.Fatal(err)
 	}
 	p := &interposer{}
-	proxy := &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) {
-		r.SetURL(target)
-		r.Out.Host = r.In.Host
-	}}
+	proxy := &httputil.ReverseProxy{
+		Rewrite: func(r *httputil.ProxyRequest) {
+			r.SetURL(target)
+			r.Out.Host = r.In.Host
+		},
+		ModifyResponse: func(resp *http.Response) error {
+			p.mu.Lock()
+			fn := p.modify
+			p.mu.Unlock()
+			if fn == nil {
+				return nil
+			}
+			return fn(resp)
+		},
+	}
 	ln, err := net.Listen("tcp", n.addr)
 	if err != nil {
 		t.Fatal(err)

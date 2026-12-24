@@ -26,7 +26,7 @@ const (
 	secret = "handler-test-secret-0123456789abcdef"
 )
 
-type stubRemote struct{}
+type stubRemote struct{ Remote }
 
 func (stubRemote) Submit(context.Context, string, string, protocol.Event) (protocol.Event, error) {
 	return protocol.Event{}, protocol.Errorf(503, protocol.CodeServiceUnavailable, true, "stub")

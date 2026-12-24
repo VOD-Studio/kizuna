@@ -25,6 +25,7 @@ import (
 )
 
 type fakeHandler struct {
+	Handler
 	mu      sync.Mutex
 	origins []string
 }

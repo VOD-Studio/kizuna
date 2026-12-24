@@ -9,7 +9,6 @@ import (
 	adapterv1 "github.com/VOD-Studio/kizuna/adapter/v1"
 	"github.com/VOD-Studio/kizuna/internal/fedid"
 	"github.com/VOD-Studio/kizuna/internal/protocol"
-	"github.com/VOD-Studio/kizuna/internal/s2s"
 	"github.com/VOD-Studio/kizuna/internal/site"
 	"github.com/VOD-Studio/kizuna/internal/store"
 )
@@ -39,92 +38,6 @@ func submittable(eventType string) bool {
 		return false
 	}
 	return info.Class == protocol.ClassMessage
-}
-
-// Submit 实现持有方的 submit 端点。
-func (e *Engine) Submit(ctx context.Context, origin, roomID string, ev protocol.Event) (protocol.Event, *protocol.Error) {
-	if ev.Room != roomID {
-		return protocol.Event{}, protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "event room does not match the request path")
-	}
-	if perr := protocol.ValidateEnvelope(ev, true); perr != nil {
-		return protocol.Event{}, perr
-	}
-	if ev.Origin() != origin || fedid.Domain(ev.Sender) != origin {
-		return protocol.Event{}, protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "servers may only submit events of their own users")
-	}
-	if ev.Seq != 0 {
-		return protocol.Event{}, protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "submitted events must not carry seq")
-	}
-	if !submittable(ev.Type) {
-		return protocol.Event{}, protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "event type %s is not supported by this server", ev.Type)
-	}
-	if kind, blocked := e.blockedKind(ctx, ev.Sender, origin); blocked {
-		e.metrics.ObserveBlocked(kind)
-		e.log.Info("rejected submit from blocked sender", "kind", kind, "sender", ev.Sender, "origin", origin, "room", roomID)
-		return protocol.Event{}, protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "sender is blocked")
-	}
-	if e.userSubmitLimiter != nil {
-		if ok, wait := e.userSubmitLimiter.Allow(ev.Sender); !ok {
-			e.metrics.ObserveRateLimited(s2s.GroupUserSubmit)
-			pe := protocol.Errorf(http.StatusTooManyRequests, protocol.CodeRateLimited, true, "user %s submit rate limit exceeded", ev.Sender)
-			pe.RetryAfter = wait
-			return protocol.Event{}, pe
-		}
-	}
-
-	// 进入写事务前解析邀请/加入目标的机器人标识，避免事务内发起网络请求。
-	e.enrichInboundMemberBotFlag(ctx, &ev)
-
-	now := e.now()
-	var (
-		out     protocol.Event
-		created bool
-		servers []store.RoomServer
-	)
-	err := e.store.Update(ctx, func(tx store.Tx) error {
-		room, err := tx.GetRoom(ctx, roomID)
-		if errors.Is(err, store.ErrNotFound) || (err == nil && room.Role != store.RoleOwner) {
-			return protocol.Errorf(http.StatusNotFound, protocol.CodeRoomNotFound, false, "room %s is not owned by this server", roomID)
-		}
-		if err != nil {
-			return err
-		}
-		if room.State == store.RoomArchived {
-			return protocol.Errorf(http.StatusConflict, protocol.CodeRoomArchived, false, "room %s is archived", roomID)
-		}
-		if prev, found, err := existingEvent(ctx, tx, ev); err != nil || found {
-			out = prev
-			return err
-		}
-		if ev.Type != adapterv1.EventMemberJoin {
-			member, err := tx.GetMember(ctx, roomID, ev.Sender)
-			if errors.Is(err, store.ErrNotFound) || (err == nil && !member.Active) {
-				return protocol.Errorf(http.StatusForbidden, protocol.CodeSenderNotMember, false, "%s is not a member of %s", ev.Sender, roomID)
-			}
-			if err != nil {
-				return err
-			}
-			if mutedNow(member, now) && ev.Type != adapterv1.EventMemberLeave && ev.Type != adapterv1.EventRoomUnfederated && ev.Type != adapterv1.EventReadAdvance {
-				return protocol.Errorf(http.StatusForbidden, protocol.CodeSenderMuted, false, "%s is muted", ev.Sender)
-			}
-		}
-		if out, created, err = e.sequence(ctx, tx, room, ev, now); err != nil {
-			return err
-		}
-		servers, err = tx.ListRoomServers(ctx, roomID)
-		return err
-	})
-	if err != nil {
-		return protocol.Event{}, e.protocolError(err, "submit")
-	}
-	if created {
-		e.log.Info("sequenced remote event", "room", roomID, "seq", out.Seq, "type", out.Type, "origin", origin)
-		e.wakeApply()
-		for _, rs := range servers {
-			e.wakeDeliver(rs.Server)
-		}
-	}
-	return out, nil
 }
 
 // Backfill 实现持有方的 backfill 端点，返回区间裁剪到请求方的可见窗口内。

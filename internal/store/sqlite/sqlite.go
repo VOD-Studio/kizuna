@@ -196,3 +196,19 @@ func notFound(err error) error {
 func isUniqueViolation(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed")
 }
+
+// Savepoint 实现 store.Tx：保存点可嵌套，同名时作用于最近的一个。
+func (t *txn) Savepoint(ctx context.Context, fn func() error) error {
+	if _, err := t.tx.ExecContext(ctx, "SAVEPOINT nested"); err != nil {
+		return err
+	}
+	if err := fn(); err != nil {
+		if _, rerr := t.tx.ExecContext(ctx, "ROLLBACK TO nested"); rerr != nil {
+			return errors.Join(err, rerr)
+		}
+		_, rerr := t.tx.ExecContext(ctx, "RELEASE nested")
+		return errors.Join(err, rerr)
+	}
+	_, err := t.tx.ExecContext(ctx, "RELEASE nested")
+	return err
+}

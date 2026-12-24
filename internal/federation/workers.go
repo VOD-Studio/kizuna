@@ -2,8 +2,6 @@ package federation
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"net/http"
 	"time"
 
@@ -13,91 +11,6 @@ import (
 	"github.com/VOD-Studio/kizuna/internal/site"
 	"github.com/VOD-Studio/kizuna/internal/store"
 )
-
-// submitStep 由镜像方把本地事件按入队顺序提交给持有方 owner；队首失败时整队退避，保证顺序。
-func (e *Engine) submitStep(ctx context.Context, owner string) bool {
-	if e.isBlocked(ctx, store.BlockKindServer, owner) {
-		return false
-	}
-	var item store.SubmitItem
-	err := e.store.View(ctx, func(tx store.Tx) error {
-		var err error
-		item, err = tx.NextSubmit(ctx, owner, e.now())
-		return err
-	})
-	if errors.Is(err, store.ErrNotFound) {
-		return false
-	}
-	if err != nil {
-		e.log.Error("read submit queue", "owner", owner, "error", err)
-		return false
-	}
-	var ev protocol.Event
-	if err := json.Unmarshal(item.Body, &ev); err != nil {
-		e.log.Error("corrupt submit item", "event", item.EventID, "error", err)
-		return false
-	}
-
-	sequenced, err := e.remote.Submit(ctx, owner, item.RoomID, ev)
-	e.metrics.ObserveSubmit(err == nil)
-	now := e.now()
-	if err != nil {
-		pe := s2s.AsError(err)
-		if pe.Retryable {
-			item.Attempts++
-			item.NextAttemptAt, item.LastError = now.Add(e.retryDelay(item.Attempts, pe.RetryAfter)), pe.Error()
-			if uerr := e.store.Update(ctx, func(tx store.Tx) error { return tx.UpdateSubmit(ctx, item) }); uerr != nil {
-				e.log.Error("persist submit retry", "error", uerr)
-			}
-			e.log.Warn("submit failed, will retry", "owner", owner, "event", item.EventID, "code", pe.Code, "error", pe.Message)
-			return false
-		}
-		e.log.Warn("submit rejected by owner, moved to dead letters", "owner", owner, "event", item.EventID, "code", pe.Code, "reason", pe.Message)
-		e.notifySiteRejection(ctx, item.RoomID, "", ev.TxnID, item.EventID, pe.Code, pe.Message)
-		if uerr := e.store.Update(ctx, func(tx store.Tx) error {
-			if err := deadLetter(ctx, tx, now, store.DeadLetter{Kind: "submit", RoomID: item.RoomID, EventID: item.EventID, Peer: owner, Code: pe.Code, Message: pe.Message, Body: item.Body}); err != nil {
-				return err
-			}
-			return tx.DeleteSubmit(ctx, item.ID)
-		}); uerr != nil {
-			e.log.Error("persist submit rejection", "error", uerr)
-			return false
-		}
-		return true
-	}
-
-	// 持有方的响应就是定序后的事件：立即按投递路径落库，回声确认无需等待持有方广播。
-	// 定序结果与提交不符或畸形时只出队、不落库：该事件仍会经持有方投递或补发到达，并在那里统一处理。
-	usable := sequenced.ID == ev.ID && sequenced.Room == item.RoomID && protocol.ValidateEnvelope(sequenced, true) == nil
-	if !usable {
-		e.log.Error("owner returned an unusable sequenced event", "owner", owner, "sent", ev.ID, "got", sequenced.ID)
-	}
-	var backfill bool
-	err = e.store.Update(ctx, func(tx store.Tx) error {
-		if err := tx.DeleteSubmit(ctx, item.ID); err != nil || !usable {
-			return err
-		}
-		rejection, err := e.storeRemoteEvent(ctx, tx, owner, sequenced, now)
-		if err != nil {
-			return err
-		}
-		if rejection != nil {
-			e.log.Warn("sequenced submit not stored", "event", sequenced.ID, "code", rejection.Code, "reason", rejection.Message)
-		}
-		room, err := tx.GetRoom(ctx, item.RoomID)
-		backfill = err == nil && room.BackfillNeeded
-		return nil
-	})
-	if err != nil {
-		e.log.Error("persist submit result", "event", item.EventID, "error", err)
-		return false
-	}
-	e.wakeApply()
-	if backfill {
-		e.wakeBackfill(owner)
-	}
-	return true
-}
 
 // backfillStep 由镜像方向持有方 owner 拉取缺口与停机期间漏收的事件。
 func (e *Engine) backfillStep(ctx context.Context, owner string) bool {

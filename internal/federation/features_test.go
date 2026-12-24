@@ -18,6 +18,7 @@ import (
 
 // spyRemote 记录所有出站 S2S 请求，供隐私门禁与瞬态通道抓包级断言使用。
 type spyRemote struct {
+	Remote
 	mu         sync.Mutex
 	submits    []protocol.Event
 	delivers   []protocol.Event
@@ -32,6 +33,18 @@ func (s *spyRemote) Submit(_ context.Context, _, _ string, ev protocol.Event) (p
 	s.mu.Unlock()
 	ev.Seq = 99
 	return ev, nil
+}
+
+func (s *spyRemote) SubmitBatch(_ context.Context, _ string, events []protocol.Event) (protocol.SubmitBatchResponse, error) {
+	s.mu.Lock()
+	s.submits = append(s.submits, events...)
+	s.mu.Unlock()
+	var resp protocol.SubmitBatchResponse
+	for _, ev := range events {
+		ev.Seq = 99
+		resp.Results = append(resp.Results, protocol.SubmitResult{ID: ev.ID, Event: &ev})
+	}
+	return resp, nil
 }
 
 func (s *spyRemote) Deliver(_ context.Context, _ string, events []protocol.Event) (protocol.DeliverResponse, error) {

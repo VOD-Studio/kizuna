@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -208,23 +209,53 @@ func TestDeliveriesSubmitQueueAndSecurity(t *testing.T) {
 		if err := tx.EnqueueSubmit(ctx, store.SubmitItem{RoomID: "X@c", Owner: "c", EventID: "e1@b", Body: []byte(`{}`)}); !errors.Is(err, store.ErrConflict) {
 			t.Errorf("duplicate submit err = %v", err)
 		}
-		head, err := tx.NextSubmit(ctx, "c", now)
-		if err != nil || head.EventID != "e1@b" {
-			t.Fatalf("head = %+v %v", head, err)
-		}
-		head.Attempts, head.NextAttemptAt = 1, now.Add(time.Minute)
-		if err := tx.UpdateSubmit(ctx, head); err != nil {
+		if err := tx.EnqueueSubmit(ctx, store.SubmitItem{RoomID: "Y@c", Owner: "c", EventID: "e3@b", Body: []byte(`{}`), CreatedAt: now}); err != nil {
 			return err
 		}
-		// 队首退避时，后面的条目也不得越过它提交。
-		if _, err := tx.NextSubmit(ctx, "c", now); !errors.Is(err, store.ErrNotFound) {
-			t.Errorf("queue head in backoff, NextSubmit err = %v", err)
+		dueIDs := func(at time.Time) []string {
+			items, err := tx.ListDueSubmits(ctx, "c", at, 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids := []string{}
+			for _, it := range items {
+				ids = append(ids, it.EventID)
+			}
+			return ids
 		}
-		if err := tx.DeleteSubmit(ctx, head.ID); err != nil {
+		if got := dueIDs(now); !slices.Equal(got, []string{"e1@b", "e2@b", "e3@b"}) {
+			t.Fatalf("due submits = %v", got)
+		}
+		heads, err := tx.ListSubmitHeads(ctx, "c")
+		if err != nil || len(heads) != 2 || heads[0].EventID != "e1@b" || heads[1].EventID != "e3@b" {
+			t.Fatalf("heads = %+v %v", heads, err)
+		}
+		heads[0].Attempts, heads[0].NextAttemptAt = 1, now.Add(time.Minute)
+		if err := tx.UpdateSubmit(ctx, heads[0]); err != nil {
 			return err
 		}
-		if next, err := tx.NextSubmit(ctx, "c", now); err != nil || next.EventID != "e2@b" {
-			t.Errorf("next after delete = %+v %v", next, err)
+		// 房间队首退避时，同一房间后面的条目不得越过它提交，其他房间不受影响。
+		if got := dueIDs(now); !slices.Equal(got, []string{"e3@b"}) {
+			t.Errorf("due while room X backs off = %v", got)
+		}
+		if err := tx.DeleteSubmit(ctx, heads[0].ID); err != nil {
+			return err
+		}
+		if got := dueIDs(now); !slices.Equal(got, []string{"e2@b", "e3@b"}) {
+			t.Errorf("due after delete = %v", got)
+		}
+
+		// 保存点回滚只撤销自身写入。
+		if err := tx.Savepoint(ctx, func() error {
+			if err := tx.SetKV(ctx, "sp", "v"); err != nil {
+				return err
+			}
+			return errors.New("undo")
+		}); err == nil {
+			t.Error("savepoint must return the inner error")
+		}
+		if _, ok, _ := tx.GetKV(ctx, "sp"); ok {
+			t.Error("savepoint write must be rolled back")
 		}
 
 		if err := tx.ReplacePeerKeys(ctx, "b", []store.PeerKey{{Domain: "b", KID: "k1", PublicKey: []byte{1}, Status: "active", FetchedAt: now}}); err != nil {

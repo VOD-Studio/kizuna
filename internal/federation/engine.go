@@ -52,6 +52,7 @@ type Site interface {
 // Remote 是引擎依赖的服务器间客户端（由 s2s.Client 实现）；返回的错误应为 *protocol.Error。
 type Remote interface {
 	Submit(ctx context.Context, owner, room string, ev protocol.Event) (protocol.Event, error)
+	SubmitBatch(ctx context.Context, owner string, events []protocol.Event) (protocol.SubmitBatchResponse, error)
 	Deliver(ctx context.Context, peer string, events []protocol.Event) (protocol.DeliverResponse, error)
 	Backfill(ctx context.Context, owner, room string, after int64, limit int) (protocol.BackfillResponse, error)
 	Profile(ctx context.Context, user string) (protocol.Profile, error)
@@ -71,7 +72,9 @@ type Options struct {
 	Store   store.Store
 	Site    Site
 	Remote  Remote
-	Log     *slog.Logger
+	// PeerCapabilities 返回对端 well-known 声明的能力；为 nil 时视为对端未声明任何可选能力。
+	PeerCapabilities func(ctx context.Context, domain string) ([]string, error)
+	Log              *slog.Logger
 	// Now 返回当前时间，测试可注入。
 	Now func() time.Time
 	// OutboxWait 是发件箱长轮询等待时间。
@@ -103,6 +106,7 @@ type Engine struct {
 	store             store.Store
 	site              Site
 	remote            Remote
+	peerCaps          func(ctx context.Context, domain string) ([]string, error)
 	log               *slog.Logger
 	now               func() time.Time
 	wait              time.Duration
@@ -154,7 +158,7 @@ func New(o Options) *Engine {
 	nowFn := func() time.Time { return o.Now().UTC() }
 	e := &Engine{
 		domain: o.Domain, peers: slices.Clone(o.Peers), peerSet: o.PeerSet, media: o.Media, metrics: o.Metrics,
-		store: o.Store, site: o.Site, remote: o.Remote,
+		store: o.Store, site: o.Site, remote: o.Remote, peerCaps: o.PeerCapabilities,
 		log: o.Log, now: nowFn, wait: o.OutboxWait, base: o.RetryBase, max: o.RetryMax,
 		profileRefreshTTL: profileTTL,
 		drafts:            newDraftManager(draftFPS, draftMaxBytes),
@@ -415,17 +419,26 @@ func (e *Engine) runCapabilityRefresh(ctx context.Context) {
 	}
 }
 
-// Capabilities 返回本服务器对外声明的能力：本版本已实现且站点也支持的能力。
+// Capabilities 返回本服务器对外声明的能力：边车自身的传输能力，以及本版本已实现且站点也支持的能力。
 func (e *Engine) Capabilities() []string {
 	e.capsMu.RLock()
 	defer e.capsMu.RUnlock()
-	out := []string{}
+	out := slices.Clone(protocol.SidecarCapabilities)
 	for _, c := range protocol.Implemented {
 		if slices.Contains(e.siteCaps, c) {
 			out = append(out, c)
 		}
 	}
 	return out
+}
+
+// peerCapable 判断对端是否声明了某能力；能力未知（well-known 不可达）时按不支持处理。
+func (e *Engine) peerCapable(ctx context.Context, peer, capability string) bool {
+	if e.peerCaps == nil {
+		return false
+	}
+	caps, err := e.peerCaps(ctx, peer)
+	return err == nil && slices.Contains(caps, capability)
 }
 
 func (e *Engine) capable(capability string) bool {

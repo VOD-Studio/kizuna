@@ -85,8 +85,12 @@ func (c *KeyCache) Key(ctx context.Context, domain, kid string) (ed25519.PublicK
 }
 
 // Capabilities 返回对端声明的能力（可能为陈旧缓存）。
+// 数据库只缓存公钥：重启后从库中恢复的条目没有能力信息，此时重新抓取 well-known。
 func (c *KeyCache) Capabilities(ctx context.Context, domain string) ([]string, error) {
 	entry, err := c.entry(ctx, domain, false)
+	if err == nil && entry.capabilities == nil {
+		entry, err = c.entry(ctx, domain, true)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -157,7 +161,7 @@ func (c *KeyCache) load(ctx context.Context, domain string, allowStored bool) (*
 	if err != nil {
 		return nil, err
 	}
-	e := &peerEntry{keys: map[string]store.PeerKey{}, capabilities: wk.Capabilities, expiresAt: now.Add(ttl), lastFetch: now}
+	e := &peerEntry{keys: map[string]store.PeerKey{}, capabilities: append([]string{}, wk.Capabilities...), expiresAt: now.Add(ttl), lastFetch: now}
 	var persisted []store.PeerKey
 	for _, k := range wk.Keys {
 		pub, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(k.PublicKey, "="))

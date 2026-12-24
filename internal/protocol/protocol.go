@@ -23,6 +23,7 @@ const (
 // 投递与补发的数量上限。
 const (
 	MaxDeliverBatch      = 100
+	MaxSubmitBatch       = 100
 	DefaultBackfillLimit = 100
 	MaxBackfillLimit     = 500
 )
@@ -197,6 +198,40 @@ type SubmitResponse struct {
 	Event Event `json:"event"`
 }
 
+// SubmitBatchRequest 是 submit/batch 端点的请求体（能力 core.batch_submit，ADR-0017）。
+type SubmitBatchRequest struct {
+	// Events 是 1–100 个待定序事件，可属于不同房间；同一房间的事件按发送方的先后顺序排列。必填，由镜像方生成。
+	Events []Event `json:"events"`
+}
+
+// SubmitBatchResponse 是 submit/batch 端点的响应。
+type SubmitBatchResponse struct {
+	// Results 与请求的 events 等长且同序。必填，由持有方生成。
+	Results []SubmitResult `json:"results"`
+}
+
+// SubmitResult 是批量提交中单个事件的结果：event 与 error 恰有一个非空。
+type SubmitResult struct {
+	// ID 是请求中对应事件的 id。必填。
+	ID string `json:"id"`
+	// Event 是定序后的事件信封（含 seq）；成功时必填。
+	Event *Event `json:"event,omitempty"`
+	// Error 是该事件被拒绝的原因；失败时必填。
+	Error *SubmitError `json:"error,omitempty"`
+}
+
+// SubmitError 是批量提交中单个事件的错误，字段含义与标准错误体一致。
+type SubmitError struct {
+	// Code 是机器可读错误码。必填。
+	Code string `json:"code"`
+	// Message 是排障说明。必填。
+	Message string `json:"message"`
+	// Retryable 为 true 时须按退避重试，且同一房间排在其后的事件都未处理；为 false 时重试无益。必填。
+	Retryable bool `json:"retryable"`
+	// RetryAfter 是建议的最小重试等待（单位：秒，> 0）；可选，仅限流时出现。
+	RetryAfter int64 `json:"retry_after,omitempty"`
+}
+
 // DeliverRequest 是 deliver 端点的请求体。
 type DeliverRequest struct {
 	Events []Event `json:"events"`
@@ -350,6 +385,13 @@ func Lookup(eventType string) (TypeInfo, bool) {
 	info, ok := knownTypes[eventType]
 	return info, ok
 }
+
+// CapabilityBatchSubmit 表示服务器支持 POST /_kizuna/v1/submit/batch（ADR-0017）。
+// 它只描述边车之间的传输方式，与站点无关：边车始终声明，站点无需也不应在适配接口能力中声明。
+const CapabilityBatchSubmit = "core.batch_submit"
+
+// SidecarCapabilities 是只取决于边车版本、不与站点能力求交集的能力。
+var SidecarCapabilities = []string{CapabilityBatchSubmit}
 
 // Implemented 是本版本边车已实现的全部标准能力；对外声明的能力是它与站点能力的交集。
 var Implemented = []string{
