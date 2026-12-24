@@ -45,6 +45,8 @@ type Site interface {
 	GetRoom(ctx context.Context, localRoomID string) (adapterv1.Room, error)
 	ListRoomMembers(ctx context.Context, localRoomID string) (adapterv1.RoomMemberListResponse, error)
 	EnableFederation(ctx context.Context, localRoomID string, req adapterv1.EnableFederationRequest) (adapterv1.Room, error)
+	ContinueRoom(ctx context.Context, localRoomID string, req adapterv1.ContinueRoomRequest) (adapterv1.Room, error)
+	SetRoomSuccessor(ctx context.Context, localRoomID string, req adapterv1.SetRoomSuccessorRequest) (adapterv1.Room, error)
 	DisableFederation(ctx context.Context, localRoomID, actorLocalUserID string) (adapterv1.Room, error)
 	OpenDirectMessage(ctx context.Context, req adapterv1.OpenDirectMessageRequest) (adapterv1.Room, error)
 	PushKnock(ctx context.Context, localRoomID string, req adapterv1.KnockRequest) error

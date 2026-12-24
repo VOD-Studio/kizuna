@@ -91,6 +91,11 @@ func (e *Engine) validateGovernanceOwner(ctx context.Context, tx store.Tx, room 
 				return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "only room owner may change member roles")
 			}
 		}
+	case adapterv1.EventRoomTombstone:
+		c, ok := decodeContent[protocol.TombstoneContent](*ev)
+		if !ok || !validTombstone(room.ID, c) {
+			return protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "invalid tombstone: a successor room other than this one and its owner domain are required")
+		}
 	case adapterv1.EventRoomInviteRevoke:
 		var p adapterv1.RoomInviteRevokePayload
 		if err := json.Unmarshal(ev.Content, &p); err != nil || p.TargetFederationID == "" {
@@ -185,20 +190,14 @@ func (e *Engine) applyGovernanceStateEffect(ctx context.Context, tx store.Tx, ro
 		if room.Role == store.RoleOwner {
 			if originDomain == e.domain {
 				// 持有方退出联邦：归档房间，关闭全部参与服务器的可见窗口（投递到此退出事件为止）。
-				room.State = store.RoomArchived
-				servers, err := tx.ListRoomServers(ctx, room.ID)
-				if err != nil {
-					return err
+				return archiveRoom(ctx, tx, room, ev.Seq)
+			}
+			if c, ok := decodeContent[protocol.UnfederateContent](ev); ok && c.Successor != "" {
+				// 参与服务器已自行续建：记下供管理员发出墓碑事件时参考，不改变本房间。
+				if _, _, err := fedid.ParseULIDRef(c.Successor); err == nil {
+					room.Successor = c.Successor
+					e.log.Warn("a participant continued this room elsewhere", "room", room.ID, "server", originDomain, "successor", c.Successor)
 				}
-				for _, rs := range servers {
-					if rs.UntilSeq == 0 {
-						rs.UntilSeq = ev.Seq
-						if err := tx.UpsertRoomServer(ctx, rs); err != nil {
-							return err
-						}
-					}
-				}
-				return nil
 			}
 			// 镜像方退出联邦：只关闭该镜像服务器的可见窗口并停用其成员。
 			members, err := tx.ListMembers(ctx, room.ID, true)
@@ -229,9 +228,17 @@ func (e *Engine) applyGovernanceStateEffect(ctx context.Context, tx store.Tx, ro
 		}
 		// 镜像方收到退出联邦事件（由持有方发起，或本镜像方发起的回声）：归档并清理提交队列。
 		if originDomain == room.OwnerDomain || originDomain == e.domain {
-			room.State = store.RoomArchived
-			return tx.DeleteRoomSubmits(ctx, room.ID)
+			return archiveRoom(ctx, tx, room, ev.Seq)
 		}
+
+	case adapterv1.EventRoomTombstone:
+		c, ok := decodeContent[protocol.TombstoneContent](ev)
+		if !ok || !validTombstone(room.ID, c) || ev.Origin() != room.OwnerDomain {
+			e.log.Error("ignored malformed room tombstone", "room", room.ID, "seq", ev.Seq)
+			return nil
+		}
+		room.Successor = c.Successor
+		return archiveRoom(ctx, tx, room, ev.Seq)
 	}
 	return nil
 }
@@ -948,6 +955,10 @@ type RoomDetail struct {
 	AppliedSeq       int64             `json:"applied_seq"`
 	ActiveMembers    int               `json:"active_members"`
 	Servers          []RoomServerState `json:"servers,omitempty"`
+	// Predecessor 是本房间所续建的原房间 ID；仅续建房间返回。
+	Predecessor string `json:"predecessor_federation_room_id,omitempty"`
+	// Successor 是取代本房间的续建房间 ID；state 仍为 active 时是参与服务器报告的续建，待管理员确认。
+	Successor string `json:"successor_federation_room_id,omitempty"`
 }
 
 // RoomServerState 描述持有方房间内单个参与服务器的投递与窗口进度。
@@ -985,6 +996,8 @@ func (e *Engine) ListRoomDetails(ctx context.Context) ([]RoomDetail, error) {
 				LastSeq:          r.LastSeq,
 				AppliedSeq:       r.AppliedSeq,
 				ActiveMembers:    len(members),
+				Predecessor:      r.Predecessor,
+				Successor:        r.Successor,
 			}
 			if r.Role == store.RoleOwner {
 				servers, err := tx.ListRoomServers(ctx, r.ID)

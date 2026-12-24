@@ -191,7 +191,8 @@ func (e *Engine) completeOwnerContent(ctx context.Context, tx store.Tx, room sto
 	case adapterv1.EventMemberKick,
 		adapterv1.EventMemberMute,
 		adapterv1.EventMemberRole,
-		adapterv1.EventRoomInviteRevoke:
+		adapterv1.EventRoomInviteRevoke,
+		adapterv1.EventRoomTombstone:
 		return e.validateGovernanceOwner(ctx, tx, room, ev)
 	}
 	return nil
@@ -215,7 +216,7 @@ func joinSnapshot(ctx context.Context, tx store.Tx, room store.Room, joiner prot
 // roomInfo 生成房间状态快照。
 func roomInfo(room store.Room) protocol.RoomInfo {
 	access := roomAccessPolicy(room)
-	info := protocol.RoomInfo{Name: room.Name, Kind: room.Kind, Topic: room.Topic, AvatarMediaID: room.AvatarMediaID, Access: &access}
+	info := protocol.RoomInfo{Name: room.Name, Kind: room.Kind, Topic: room.Topic, AvatarMediaID: room.AvatarMediaID, Access: &access, Predecessor: room.Predecessor}
 	if len(room.Pins) > 0 {
 		info.Pins = &adapterv1.RoomPins{MessageIDs: room.Pins}
 	}
@@ -323,7 +324,8 @@ func (e *Engine) applyStateEffects(ctx context.Context, tx store.Tx, room *store
 		adapterv1.EventMemberMute,
 		adapterv1.EventMemberRole,
 		adapterv1.EventRoomInviteRevoke,
-		adapterv1.EventRoomUnfederated:
+		adapterv1.EventRoomUnfederated,
+		adapterv1.EventRoomTombstone:
 		return e.applyGovernanceStateEffect(ctx, tx, room, ev)
 	case adapterv1.EventRoomTransfer:
 		return e.applyTransferStateEffect(ctx, tx, room, ev, now)
@@ -570,6 +572,7 @@ func (e *Engine) importJoinSnapshot(ctx context.Context, tx store.Tx, room *stor
 		}
 		room.Topic, room.AvatarMediaID, room.ProfileSeq = jp.room.Topic, jp.room.AvatarMediaID, ev.Seq
 	}
+	room.Predecessor = jp.room.Predecessor
 	if a := jp.room.Access; a != nil && ev.Seq > room.AccessSeq {
 		if validJoinRule(a.JoinRule) {
 			room.JoinRule = string(a.JoinRule)

@@ -150,14 +150,15 @@ func runControl(cmd string, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	cfgPath := fs.String("config", defaultConfigPath, "配置文件路径（读取 server.local_listen 与共享密钥）")
-	room := fs.String("room", "", "room federate/unfederate/transfer/transfer-cancel：本地房间 ID；room join/knock：联邦房间 ID")
-	actor := fs.String("actor", "", "room federate/unfederate/transfer/join/knock：发起操作的本地用户 ID")
-	domain := fs.String("domain", "", "peers add/remove/request/approve/reject：对端联邦域名；room join/knock：持有方域名（可选）；room directory：要查询的对端域名")
+	room := fs.String("room", "", "room federate/unfederate/transfer/transfer-cancel/continue/tombstone：本地房间 ID；room join/knock：联邦房间 ID")
+	actor := fs.String("actor", "", "room federate/unfederate/transfer/continue/tombstone/join/knock：发起操作的本地用户 ID")
+	domain := fs.String("domain", "", "peers add/remove/request/approve/reject：对端联邦域名；room join/knock：持有方域名（可选）；room directory：要查询的对端域名；room tombstone：续建房间的持有方域名（可选）")
 	endpoint := fs.String("endpoint", "", "peers add/request：对端边车 origin URL（request 默认 https://<域名>）")
 	insecure := fs.Bool("allow-insecure-http", false, "peers add/request：允许该对端明文 HTTP（仅联调）")
 	kind := fs.String("kind", "", "blocks add/remove：屏蔽类型（user 或 server）")
 	target := fs.String("target", "", "blocks add/remove：目标用户地址或服务器域名；room transfer：接任群主的远端用户地址")
-	reason := fs.String("reason", "", "blocks add：屏蔽原因说明；room knock：申请理由")
+	successor := fs.String("successor", "", "room tombstone：续建房间的联邦房间 ID")
+	reason := fs.String("reason", "", "blocks add：屏蔽原因说明；room knock：申请理由；room tombstone：归档说明")
 	id := fs.Int64("id", 0, "dead-letters replay/delete：死信 ID")
 	message := fs.String("message", "", "peers request：给对端运维的留言")
 	limit := fs.Int("limit", 50, "dead-letters list：返回条数上限")
@@ -209,6 +210,22 @@ func runControl(cmd string, args []string, stdout, stderr io.Writer) int {
 		}
 		method, path = http.MethodPost, "/local/v1/rooms/"+url.PathEscape(*room)+"/transfer"
 		body = app.TransferRoomRequest{ActorLocalUserID: *actor, TargetFederationID: *target}
+	case "room continue":
+		if *room == "" || *actor == "" {
+			fmt.Fprintln(stderr, "用法: kizuna room continue --room <本地房间 ID> --actor <本地用户 ID>")
+			return 2
+		}
+		method, path = http.MethodPost, "/local/v1/rooms/"+url.PathEscape(*room)+"/continue"
+		body = app.ContinueRoomRequest{ActorLocalUserID: *actor}
+	case "room tombstone":
+		if *room == "" || *actor == "" || *successor == "" {
+			fmt.Fprintln(stderr, "用法: kizuna room tombstone --room <本地房间 ID> --actor <本地用户 ID> --successor <续建房间的联邦房间 ID> [--domain <续建房间的持有方域名>] [--reason <说明>]")
+			return 2
+		}
+		method, path = http.MethodPost, "/local/v1/rooms/"+url.PathEscape(*room)+"/tombstone"
+		body = app.TombstoneRoomRequest{ActorLocalUserID: *actor, RoomTombstonePayload: adapterv1.RoomTombstonePayload{
+			SuccessorFederationRoomID: *successor, SuccessorOwnerDomain: *domain, Reason: *reason,
+		}}
 	case "room transfer-cancel":
 		if *room == "" {
 			fmt.Fprintln(stderr, "用法: kizuna room transfer-cancel --room <本地房间 ID>")

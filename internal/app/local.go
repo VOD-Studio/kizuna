@@ -21,6 +21,8 @@ const (
 	PathFederate        = "/local/v1/rooms/{local_room_id}/federate"
 	PathUnfederate      = "/local/v1/rooms/{local_room_id}/unfederate"
 	PathRoomTransfer    = "/local/v1/rooms/{local_room_id}/transfer"
+	PathRoomContinue    = "/local/v1/rooms/{local_room_id}/continue"
+	PathRoomTombstone   = "/local/v1/rooms/{local_room_id}/tombstone"
 	PathTransfers       = "/local/v1/transfers"
 	PathRooms           = "/local/v1/rooms"
 	PathRoomJoin        = "/local/v1/rooms/join"
@@ -97,6 +99,8 @@ func (a *App) localRoutes() http.Handler {
 	mux.HandleFunc("POST "+PathUnfederate, a.auth(a.handleUnfederate))
 	mux.HandleFunc("POST "+PathRoomTransfer, a.auth(a.handleTransferRoom))
 	mux.HandleFunc("DELETE "+PathRoomTransfer, a.auth(a.handleCancelTransfer))
+	mux.HandleFunc("POST "+PathRoomContinue, a.auth(a.handleContinueRoom))
+	mux.HandleFunc("POST "+PathRoomTombstone, a.auth(a.handleTombstoneRoom))
 	mux.HandleFunc("GET "+PathTransfers, a.auth(a.handleListTransfers))
 	mux.HandleFunc("GET "+PathRooms, a.auth(a.handleListRooms))
 	mux.HandleFunc("POST "+PathRoomJoin, a.auth(a.handleJoinRoom))

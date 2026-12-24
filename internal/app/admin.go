@@ -43,6 +43,19 @@ type TransferRoomRequest struct {
 	TargetFederationID string `json:"target_federation_id"`
 }
 
+// ContinueRoomRequest 是为持有方失联的镜像房间发起续建的请求体。
+type ContinueRoomRequest struct {
+	// ActorLocalUserID 是发起续建的本地用户 ID；必填，须为原房间的活跃成员，成为新房间的群主。
+	ActorLocalUserID string `json:"actor_local_user_id"`
+}
+
+// TombstoneRoomRequest 是持有方归档房间并指向续建房间的请求体。
+type TombstoneRoomRequest struct {
+	// ActorLocalUserID 是发起归档的本地群主或管理员 ID；必填。
+	ActorLocalUserID string `json:"actor_local_user_id"`
+	adapterv1.RoomTombstonePayload
+}
+
 // KnockRoomRequest 是本站用户向对端房间提交入群申请的请求体。
 type KnockRoomRequest struct {
 	JoinRoomRequest
@@ -169,6 +182,33 @@ func (a *App) handleTransferRoom(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleCancelTransfer(w http.ResponseWriter, r *http.Request) {
 	if perr := a.engine.CancelTransfer(r.Context(), r.PathValue("local_room_id")); perr != nil {
+		writeProtocolError(w, perr)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *App) handleContinueRoom(w http.ResponseWriter, r *http.Request) {
+	var req ContinueRoomRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ActorLocalUserID == "" {
+		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, "actor_local_user_id is required", false)
+		return
+	}
+	info, perr := a.engine.ContinueRoom(r.Context(), r.PathValue("local_room_id"), req.ActorLocalUserID)
+	if perr != nil {
+		writeProtocolError(w, perr)
+		return
+	}
+	writeJSON(w, http.StatusOK, info)
+}
+
+func (a *App) handleTombstoneRoom(w http.ResponseWriter, r *http.Request) {
+	var req TombstoneRoomRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ActorLocalUserID == "" || req.SuccessorFederationRoomID == "" {
+		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, "actor_local_user_id and successor_federation_room_id are required", false)
+		return
+	}
+	if perr := a.engine.TombstoneRoom(r.Context(), r.PathValue("local_room_id"), req.ActorLocalUserID, req.RoomTombstonePayload); perr != nil {
 		writeProtocolError(w, perr)
 		return
 	}

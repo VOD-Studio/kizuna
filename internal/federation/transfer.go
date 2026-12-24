@@ -778,7 +778,7 @@ func (e *Engine) takeOver(ctx context.Context, tx store.Tx, room *store.Room, ev
 	if c.Room.Name != "" {
 		room.Name = c.Room.Name
 	}
-	room.Topic, room.AvatarMediaID, room.Pins = c.Room.Topic, c.Room.AvatarMediaID, nil
+	room.Topic, room.AvatarMediaID, room.Pins, room.Predecessor = c.Room.Topic, c.Room.AvatarMediaID, nil, c.Room.Predecessor
 	if c.Room.Pins != nil {
 		room.Pins = c.Room.Pins.MessageIDs
 	}

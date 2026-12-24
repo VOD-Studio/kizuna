@@ -147,6 +147,10 @@ func (e *Engine) handleLocal(ctx context.Context, ev adapterv1.OutboxEvent) erro
 		return e.localGovernance(ctx, ev)
 	case adapterv1.EventRoomTransfer:
 		return e.localTransfer(ctx, ev)
+	case adapterv1.EventRoomContinue:
+		return e.localContinue(ctx, ev)
+	case adapterv1.EventRoomTombstone:
+		return e.localTombstone(ctx, ev)
 	case adapterv1.EventDMOpen:
 		return e.localDMOpen(ctx, ev)
 	case adapterv1.EventReadAdvance:
@@ -293,24 +297,32 @@ func (e *Engine) localRoomFederated(ctx context.Context, ev adapterv1.OutboxEven
 		}); err != nil {
 			return err
 		}
-		for _, m := range members.Items {
-			if !m.Active || m.IsShadow || !fedid.ValidName(m.LocalUserID) {
-				continue
-			}
-			role := string(m.Role)
-			if role == "" {
-				role = string(adapterv1.MemberRoleMember)
-			}
-			if err := tx.UpsertMember(ctx, store.Member{
-				RoomID: p.FederationRoomID, UserID: fedid.User(m.LocalUserID, e.domain),
-				Domain: e.domain, Role: role, IsBot: m.IsBot, Active: true,
-			}); err != nil {
-				return err
-			}
+		if err := e.importLocalMembers(ctx, tx, p.FederationRoomID, members.Items); err != nil {
+			return err
 		}
 		e.log.Info("room federated", "room", p.FederationRoomID, "local_room", ev.LocalRoomID, "members", len(members.Items))
 		return nil
 	})
+}
+
+// importLocalMembers 登记站点房间中的活跃本地成员。
+func (e *Engine) importLocalMembers(ctx context.Context, tx store.Tx, roomID string, members []adapterv1.RoomMember) error {
+	for _, m := range members {
+		if !m.Active || m.IsShadow || !fedid.ValidName(m.LocalUserID) {
+			continue
+		}
+		role := string(m.Role)
+		if role == "" {
+			role = string(adapterv1.MemberRoleMember)
+		}
+		if err := tx.UpsertMember(ctx, store.Member{
+			RoomID: roomID, UserID: fedid.User(m.LocalUserID, e.domain),
+			Domain: e.domain, Role: role, IsBot: m.IsBot, Active: true,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // localMembership 把本地邀请、加入与离开转换为联邦事件。

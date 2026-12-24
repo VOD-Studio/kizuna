@@ -604,6 +604,7 @@ var SidecarCapabilities = []string{CapabilityBatchSubmit, CapabilityTransferFoll
 var Implemented = []string{
 	adapterv1.CapabilityCoreText,
 	adapterv1.CapabilityCoreRoomTransfer,
+	adapterv1.CapabilityCoreRoomContinuation,
 	adapterv1.CapabilityCoreMedia,
 	adapterv1.CapabilityCoreMediaFile,
 	adapterv1.CapabilityCoreMediaVoice,

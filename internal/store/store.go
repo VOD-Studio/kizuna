@@ -69,6 +69,11 @@ type Room struct {
 	Pins []string
 	// PinsSeq 是已生效的置顶快照最高序号，用于防旧事件回滚。
 	PinsSeq int64
+	// Predecessor 是本房间所续建的原房间 ID；空表示不是续建房间。
+	Predecessor string
+	// Successor 是取代本房间的续建房间 ID。房间仍为 active 时，对镜像方是已分配但尚未完成的续建，
+	// 对持有方是参与服务器报告的续建。
+	Successor string
 	// State 是生命周期状态。
 	State RoomState
 	// LastSeq 对持有方是最后分配的序号，对镜像方是已连续存储的最高序号。

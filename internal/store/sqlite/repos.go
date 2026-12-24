@@ -43,7 +43,7 @@ func (t *txn) MarkOutboxSeen(ctx context.Context, eventID string, now time.Time)
 const roomColumns = `room_id, role, owner_domain, kind, name, topic, avatar_media_id, profile_seq,
 	join_rule, listed, bot_admission, access_seq, state, last_seq, base_seq, applied_seq,
 	apply_attempts, apply_next_at, apply_error, backfill_needed, backfill_attempts, backfill_next_at, created_at, updated_at,
-	pins, pins_seq`
+	pins, pins_seq, predecessor, successor`
 
 func scanRoom(row interface{ Scan(...any) error }) (store.Room, error) {
 	var (
@@ -55,7 +55,7 @@ func scanRoom(row interface{ Scan(...any) error }) (store.Room, error) {
 	err := row.Scan(&r.ID, &role, &r.OwnerDomain, &r.Kind, &r.Name, &r.Topic, &r.AvatarMediaID, &r.ProfileSeq,
 		&r.JoinRule, &listed, &botAdmission, &r.AccessSeq, &state, &r.LastSeq, &r.BaseSeq, &r.AppliedSeq,
 		&r.ApplyAttempts, &applyNext, &r.ApplyError, &backfillNeeded, &r.BackfillAttempts, &backfillNext, &created, &update,
-		&pins, &r.PinsSeq)
+		&pins, &r.PinsSeq, &r.Predecessor, &r.Successor)
 	if err != nil {
 		return store.Room{}, notFound(err)
 	}
@@ -86,11 +86,11 @@ func (t *txn) InsertRoom(ctx context.Context, r store.Room) error {
 	if joinRule == "" {
 		joinRule = "invite"
 	}
-	_, err := t.tx.ExecContext(ctx, `INSERT INTO rooms (`+roomColumns+`) VALUES (?`+strings.Repeat(", ?", 25)+`)`,
+	_, err := t.tx.ExecContext(ctx, `INSERT INTO rooms (`+roomColumns+`) VALUES (?`+strings.Repeat(", ?", 27)+`)`,
 		r.ID, string(r.Role), r.OwnerDomain, r.Kind, r.Name, r.Topic, r.AvatarMediaID, r.ProfileSeq,
 		joinRule, boolInt(r.Listed), boolInt(r.BotAdmission), r.AccessSeq, string(r.State), r.LastSeq, r.BaseSeq, r.AppliedSeq,
 		r.ApplyAttempts, millis(r.ApplyNextAt), r.ApplyError, boolInt(r.BackfillNeeded), r.BackfillAttempts, millis(r.BackfillNextAt),
-		millis(r.CreatedAt), millis(r.UpdatedAt), jsonList(r.Pins), r.PinsSeq)
+		millis(r.CreatedAt), millis(r.UpdatedAt), jsonList(r.Pins), r.PinsSeq, r.Predecessor, r.Successor)
 	if isUniqueViolation(err) {
 		return fmt.Errorf("%w: room %s exists", store.ErrConflict, r.ID)
 	}
@@ -106,12 +106,12 @@ func (t *txn) UpdateRoom(ctx context.Context, r store.Room) error {
 		topic = ?, avatar_media_id = ?, profile_seq = ?, join_rule = ?, listed = ?, bot_admission = ?, access_seq = ?,
 		state = ?, last_seq = ?, base_seq = ?, applied_seq = ?, apply_attempts = ?, apply_next_at = ?, apply_error = ?,
 		backfill_needed = ?, backfill_attempts = ?, backfill_next_at = ?, updated_at = ?,
-		pins = ?, pins_seq = ? WHERE room_id = ?`,
+		pins = ?, pins_seq = ?, predecessor = ?, successor = ? WHERE room_id = ?`,
 		string(r.Role), r.OwnerDomain, r.Kind, r.Name,
 		r.Topic, r.AvatarMediaID, r.ProfileSeq, joinRule, boolInt(r.Listed), boolInt(r.BotAdmission), r.AccessSeq,
 		string(r.State), r.LastSeq, r.BaseSeq, r.AppliedSeq,
 		r.ApplyAttempts, millis(r.ApplyNextAt), r.ApplyError, boolInt(r.BackfillNeeded), r.BackfillAttempts,
-		millis(r.BackfillNextAt), millis(r.UpdatedAt), jsonList(r.Pins), r.PinsSeq, r.ID)
+		millis(r.BackfillNextAt), millis(r.UpdatedAt), jsonList(r.Pins), r.PinsSeq, r.Predecessor, r.Successor, r.ID)
 	if err != nil {
 		return err
 	}

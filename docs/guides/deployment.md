@@ -133,6 +133,8 @@ kizuna peers approve --config /etc/kizuna/config.yaml --domain site-b.example
 | 查询对端的房间目录 | `kizuna room directory --domain <对端域名>`（`GET /local/v1/directory`） |
 | 移交房间归属 | `kizuna room transfer --room <本地房间 ID> --actor <本地用户 ID> --target <接任者联邦地址>`（`POST /local/v1/rooms/{local_room_id}/transfer`） |
 | 查看或取消归属移交 | `kizuna room transfers`（`GET /local/v1/transfers`）、`kizuna room transfer-cancel --room <本地房间 ID>`（`DELETE /local/v1/rooms/{local_room_id}/transfer`） |
+| 续建持有方失联的房间 | `kizuna room continue --room <本地房间 ID> --actor <本地用户 ID>`（`POST /local/v1/rooms/{local_room_id}/continue`） |
+| 归档房间并指向续建房间 | `kizuna room tombstone --room <本地房间 ID> --actor <本地用户 ID> --successor <续建房间 ID> [--domain <持有方域名>] [--reason <说明>]`（`POST /local/v1/rooms/{local_room_id}/tombstone`） |
 | 白名单对端动态管理 | `kizuna peers list\|add\|remove`（`/local/v1/peers`） |
 | 向对端提交对接申请 | `kizuna peers request --domain <对端域名> [--endpoint <origin>] [--message <留言>]`（`POST /local/v1/peers/request`） |
 | 查看与处理收到的对接申请 | `kizuna peers requests`、`kizuna peers approve\|reject --domain <申请方域名>`（`GET /local/v1/peers/requests`、`POST /local/v1/peers/requests/{domain}/approve\|reject`） |
@@ -154,6 +156,22 @@ kizuna peers approve --config /etc/kizuna/config.yaml --domain site-b.example
 4. **保持旧持有方在线**，直到 `pending_servers` 为空：切换前的事件仍由它投递。
 
 切换不可撤销；需要换回时由新持有方再移交一次。切换时尚未审批的入群申请按过期处理，申请人需向新持有方重新提交。
+
+### 续建持有方失联的房间
+
+持有方长期离线且确认不会恢复时，任一参与站点都可以续建房间（[ADR-0016](../adr/0016-ownership-transfer-and-continuation.md)）。持有方仍在线时请改用归属移交。
+
+1. **发起续建**：操作者须为原房间的活跃成员，成为新房间的群主。
+   ```bash
+   kizuna room continue --room <本地房间 ID> --actor <本地用户 ID>
+   ```
+   边车确认持有方不可达后建立新房间、邀请原成员并归档原镜像，返回新房间的 `federation_room_id`；`skipped` 列出未能邀请的成员，例如其服务器不在本站白名单。中途失败时重复执行同一命令即可接着完成。
+2. **原持有方恢复后**：`kizuna room list` 中该房间的 `successor_federation_room_id` 是参与服务器报告的续建房间。群主或管理员核实后归档原房间，其余参与站点随之引导成员前往：
+   ```bash
+   kizuna room tombstone --room <本地房间 ID> --actor <本地用户 ID> --successor <续建房间的联邦房间 ID>
+   ```
+
+续建不可撤销，不复制历史消息，也不继承原房间的角色与禁言。多个站点应先商定由谁续建：已收到续建房间邀请的站点会拒绝再次续建，但彼此尚未互通时仍可能建立出两个房间。
 
 ### Prometheus 指标
 
