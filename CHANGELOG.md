@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.1.3](https://github.com/VOD-Studio/kizuna/compare/v0.1.2...v0.1.3) (2026-12-24)
+
+
+### 新功能
+
+* **adapter:** 新增入群申请与审批契约 ([68ef56b](https://github.com/VOD-Studio/kizuna/commit/68ef56ba0dedfbe3aba801181978b7475d01697b))
+* **adapter:** 新增归属移交与续建契约 ([d51aa3a](https://github.com/VOD-Studio/kizuna/commit/d51aa3a801195c91dc2189a564d1325a76412d3d))
+* **adapter:** 新增房间目录契约 ([c318918](https://github.com/VOD-Studio/kizuna/commit/c3189182d678f2f64f685e602971abc01e0da9e2))
+* **adapter:** 新增房间置顶列表快照契约 ([b72082b](https://github.com/VOD-Studio/kizuna/commit/b72082b0fd9ec730d39972360856a8743800e76c))
+* **adapter:** 明确公开加入的事件与代写契约 ([44cf848](https://github.com/VOD-Studio/kizuna/commit/44cf84844a260a6e59eb6e0a6a54740250d35ff8))
+* **federation:** 完成 v1 扩展路线的剩余能力 ([ccc3255](https://github.com/VOD-Studio/kizuna/commit/ccc3255435238ae96476c8206299097984a07682))
+* **federation:** 定序并同步房间置顶列表 ([7cea167](https://github.com/VOD-Studio/kizuna/commit/7cea16777d030fda344ed3c6da806c8a79f44445)), closes [#29](https://github.com/VOD-Studio/kizuna/issues/29)
+* **federation:** 实现房间归属移交 ([911b158](https://github.com/VOD-Studio/kizuna/commit/911b1588c0ac566007236811a0b0bf69169fa7aa)), closes [#36](https://github.com/VOD-Studio/kizuna/issues/36)
+* **federation:** 实现续建房间与墓碑 ([efd09c1](https://github.com/VOD-Studio/kizuna/commit/efd09c13940d64ee35363265962ed6c67d8a9edd)), closes [#37](https://github.com/VOD-Studio/kizuna/issues/37)
+* **federation:** 支持入群申请与站点审批 ([8fddb0e](https://github.com/VOD-Studio/kizuna/commit/8fddb0ecd5f887190d9e31d1edd51ce7193b30b8)), closes [#33](https://github.com/VOD-Studio/kizuna/issues/33)
+* **federation:** 支持对接申请与运维审批 ([ed490e0](https://github.com/VOD-Studio/kizuna/commit/ed490e0e2ae8afa1ff6e9c8d4f014a5f74bae38a)), closes [#35](https://github.com/VOD-Studio/kizuna/issues/35)
+* **federation:** 支持查询对端房间目录 ([5d10437](https://github.com/VOD-Studio/kizuna/commit/5d1043782680c51d6320a660976e7e265520f0d8)), closes [#34](https://github.com/VOD-Studio/kizuna/issues/34)
+* **federation:** 支持白名单站点用户直接加入公开房间 ([9aef085](https://github.com/VOD-Studio/kizuna/commit/9aef08590dec5c519d510b9b1ffa4bab68fb0aa3)), closes [#32](https://github.com/VOD-Studio/kizuna/issues/32)
+* **federation:** 支持镜像方批量提交待定序事件 ([02c7260](https://github.com/VOD-Studio/kizuna/commit/02c7260f2029320649549f2caa96a4f79c0a0844))
+
+
+### 性能优化
+
+* **federation:** 投递按对端合并房间并流水线发送 ([63ed647](https://github.com/VOD-Studio/kizuna/commit/63ed647ccdc0bc3ef89fdae19cba72af86dc5678))
+* **s2s:** 防重放 nonce 改由内存分桶集合记录 ([b658331](https://github.com/VOD-Studio/kizuna/commit/b658331de46f0cba4089b97c55c2690f9ed20af5))
+* **store:** 合并并发写入落盘并拆分只读连接池 ([28e3d8a](https://github.com/VOD-Studio/kizuna/commit/28e3d8a97a065bbd0f1ebde3e01cb361f2c39152))
+* **store:** 缓存连接内的预编译语句 ([2611980](https://github.com/VOD-Studio/kizuna/commit/2611980aa25396089a905b09e6224c80968bf5d1))
+
 ## [0.1.2](https://github.com/VOD-Studio/kizuna/compare/v0.1.1...v0.1.2) (2026-12-24)
 
 
