@@ -19,8 +19,6 @@ import (
 	"strings"
 	"time"
 
-	_ "modernc.org/sqlite" // 注册 "sqlite" 驱动。
-
 	"github.com/VOD-Studio/kizuna/internal/store"
 )
 
@@ -47,42 +45,31 @@ func Open(ctx context.Context, path string) (*DB, error) {
 			return nil, fmt.Errorf("create database dir: %w", err)
 		}
 	}
-	db, err := openPool(path, 1, func(q url.Values) {
+	db := openPool(path, 1, func(q url.Values) {
 		q.Add("_pragma", "journal_mode(WAL)")
 		q.Add("_pragma", "synchronous(FULL)")
 		q.Set("_txlock", "immediate")
 	})
-	if err != nil {
-		return nil, err
-	}
 	s := &DB{path: path, db: db, writer: writer{db: db}}
 	if err := s.migrate(ctx); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
 	// 只读连接池在迁移完成后打开；query_only 让误写在 View 中立即报错，而不是绕过写连接。
-	if s.reads, err = openPool(path, maxReaders, func(q url.Values) {
-		q.Add("_pragma", "query_only(1)")
-	}); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
+	s.reads = openPool(path, maxReaders, func(q url.Values) { q.Add("_pragma", "query_only(1)") })
 	return s, nil
 }
 
-func openPool(path string, conns int, configure func(url.Values)) (*sql.DB, error) {
+func openPool(path string, conns int, configure func(url.Values)) *sql.DB {
 	q := url.Values{}
 	q.Add("_pragma", "busy_timeout(5000)")
 	q.Add("_pragma", "foreign_keys(1)")
 	configure(q)
-	db, err := sql.Open("sqlite", "file:"+path+"?"+q.Encode())
-	if err != nil {
-		return nil, fmt.Errorf("open sqlite: %w", err)
-	}
+	db := sql.OpenDB(&connector{dsn: "file:" + path + "?" + q.Encode()})
 	db.SetMaxOpenConns(conns)
 	db.SetMaxIdleConns(conns)
 	db.SetConnMaxLifetime(0)
-	return db, nil
+	return db
 }
 
 func (s *DB) migrate(ctx context.Context) error {
@@ -156,12 +143,9 @@ func (s *DB) Snapshot(ctx context.Context, path string) error {
 		return err
 	}
 	// VACUUM INTO 在 query_only 连接上会被拒绝，因此按需打开一个独立连接。
-	db, err := openPool(s.path, 1, func(url.Values) {})
-	if err != nil {
-		return err
-	}
+	db := openPool(s.path, 1, func(url.Values) {})
 	defer db.Close()
-	_, err = db.ExecContext(ctx, `VACUUM INTO ?`, path)
+	_, err := db.ExecContext(ctx, `VACUUM INTO ?`, path)
 	return err
 }
 

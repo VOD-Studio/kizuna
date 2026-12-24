@@ -158,3 +158,49 @@ func TestReadsDoNotWaitForWriter(t *testing.T) {
 		t.Error("writes inside View must fail")
 	}
 }
+
+// TestStatementCacheHandlesNestedAndFailedQueries 验证语句缓存不改变执行语义：
+// 结果集未关闭时可再次执行同一语句；约束冲突后缓存语句仍可复用。
+func TestStatementCacheHandlesNestedAndFailedQueries(t *testing.T) {
+	db, _ := openTest(t)
+	ctx := context.Background()
+	const insert, list = `INSERT INTO kv (key, value) VALUES (?, ?)`, `SELECT key FROM kv ORDER BY key`
+	must(t, db.Update(ctx, func(tx store.Tx) error {
+		q := tx.(*txn).tx
+		for _, k := range []string{"a", "b", "a", "c"} {
+			if _, err := q.ExecContext(ctx, insert, k, "v"); (err != nil) != (k == "a" && getCount(t, q) >= 2) {
+				t.Errorf("insert %s: %v", k, err)
+			}
+		}
+		outer, err := q.QueryContext(ctx, list)
+		if err != nil {
+			return err
+		}
+		defer outer.Close()
+		seen := 0
+		for outer.Next() {
+			if n := getCount(t, q); n != 3 {
+				t.Errorf("nested count = %d", n)
+			}
+			inner, err := q.QueryContext(ctx, list)
+			if err != nil {
+				return err
+			}
+			for inner.Next() {
+				seen++
+			}
+			_ = inner.Close()
+		}
+		if seen != 9 {
+			t.Errorf("nested rows = %d, want 9", seen)
+		}
+		return outer.Err()
+	}))
+}
+
+func getCount(t *testing.T, q querier) int {
+	t.Helper()
+	var n int
+	must(t, q.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM kv`).Scan(&n))
+	return n
+}
