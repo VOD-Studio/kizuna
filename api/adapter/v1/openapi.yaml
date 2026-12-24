@@ -512,7 +512,9 @@ paths:
       operationId: applyMemberChange
       tags: [write-on-behalf]
       summary: 代写成员加入、离开、踢出、禁言或角色变更
-      description: 持有方广播成员或治理变更后由边车调用；按 `event_federation_id` 幂等，且不得回流发件箱。
+      description: |
+        持有方广播成员或治理变更后由边车调用；按 `event_federation_id` 幂等，且不得回流发件箱。
+        本站用户经边车本地接口 `POST /local/v1/rooms/join` 直接加入对端公开房间时，边车也用本接口把该用户写入镜像房间，此时 `actor_federation_id` 与目标都是本站用户；站点须照常写入成员，不得当作本地操作写入发件箱。
       parameters:
         - $ref: "#/components/parameters/RoomID"
         - name: federation_user_id
@@ -1103,7 +1105,7 @@ components:
             - `kizuna.room.federated`：`RoomFederatedPayload`
             - `kizuna.room.unfederate`：`RoomUnfederatedPayload`
             - `kizuna.room.invite`：`RoomInvitePayload`
-            - `kizuna.member.join`、`kizuna.member.leave`：`MemberChangePayload`
+            - `kizuna.member.join`、`kizuna.member.leave`：`MemberChangePayload`。镜像站点可在已有的镜像房间内为本站用户写入 `kizuna.member.join`（操作者即加入者），仅当房间 `join_rule` 为 `public` 时被持有方接受；尚无镜像房间时改用边车本地接口 `POST /local/v1/rooms/join`
             - 其他消息类事件：与服务器间协议中同类型事件的 `content` 相同
           anyOf:
             - $ref: "#/components/schemas/TextMessageContent"

@@ -36,6 +36,13 @@ func v1ExtCases() []Case {
 			Run:          caseRoomStatePinsReplace,
 		},
 		{
+			ID:           "room_state.local_user_public_join",
+			Group:        "room-state",
+			Description:  "代写本站用户直接加入对端公开房间（操作者即目标用户），解析为本地成员且不回流发件箱",
+			Capabilities: []string{adapterv1.CapabilityCoreText, adapterv1.CapabilityCoreRoomAccess},
+			Run:          caseRoomStateLocalUserPublicJoin,
+		},
+		{
 			ID:           "bots.shadow_user_is_bot_roundtrip",
 			Group:        "bots",
 			Description:  "影子用户与房间成员持久化并展示 is_bot 机器人标识，不回流发件箱",
@@ -182,6 +189,49 @@ func caseRoomStateSnapshotMonotonic(ctx context.Context, env *Env) error {
 	}
 
 	return assertNoOutboxEvents(ctx, env, outboxBefore, "room state snapshot update")
+}
+
+// caseRoomStateLocalUserPublicJoin 验证经边车发起的公开加入：站点没有前置的本地变更，成员由边车代写，
+// 且 actor_federation_id 与目标都是本站用户，站点不得因此当作本地操作写入发件箱。
+func caseRoomStateLocalUserPublicJoin(ctx context.Context, env *Env) error {
+	if env.Config.SiteDomain == "" || env.Config.LocalUserID == "" {
+		return Skip("未配置站点域名或本地用户（--site-domain、--local-user-id）")
+	}
+	_, room, err := setupShadowAndMirrorRoom(ctx, env, "rsjoin")
+	if err != nil {
+		return err
+	}
+	outboxBefore, err := drainOutboxTail(ctx, env.Client)
+	if err != nil {
+		return err
+	}
+	shadowsBefore, err := countShadowUsers(ctx, env)
+	if err != nil {
+		return err
+	}
+	self := env.Config.LocalUserID + "@" + env.Config.SiteDomain
+	member, _, err := env.Client.ApplyMemberChange(ctx, room.LocalRoomID, self, adapterv1.MemberChangeRequest{
+		// 加入事件由本站边车生成，事件 ID 的域名是本站域名。
+		EventFederationID: fmt.Sprintf("01J9Z8PJN%s00@%s", strings.ToUpper(env.RunID), env.Config.SiteDomain),
+		Action:            adapterv1.MemberActionJoin,
+		ActorFederationID: self,
+		Role:              adapterv1.MemberRoleMember,
+		Seq:               7,
+	})
+	if err != nil {
+		return err
+	}
+	if member.LocalUserID != env.Config.LocalUserID || member.IsShadow || !member.Active || member.Role != adapterv1.MemberRoleMember {
+		return fmt.Errorf("public join resolved to %+v, want active local member %q", member, env.Config.LocalUserID)
+	}
+	shadowsAfter, err := countShadowUsers(ctx, env)
+	if err != nil {
+		return err
+	}
+	if shadowsAfter != shadowsBefore {
+		return fmt.Errorf("public join of a local user created %d shadow user(s)", shadowsAfter-shadowsBefore)
+	}
+	return assertNoOutboxEvents(ctx, env, outboxBefore, "public join written by the sidecar")
 }
 
 func caseRoomStatePinsReplace(ctx context.Context, env *Env) error {
