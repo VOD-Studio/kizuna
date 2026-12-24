@@ -1319,7 +1319,7 @@ components:
 
     RoomAccessPolicy:
       type: object
-      description: 联邦群房间的准入策略全量快照。
+      description: 联邦群房间的准入策略全量快照。声明 `core.room.access` 或 `ext.directory` 的站点必须在房间查询中返回，缺省按仅邀请且不列入目录处理。
       required: [join_rule, listed, bot_admission]
       properties:
         join_rule:

@@ -219,7 +219,7 @@ type MirrorRoom struct {
 	AvatarURL string `json:"avatar_url,omitempty"`
 	// AvatarMediaID 是群头像的联邦媒体 ID；可选，由站点返回。
 	AvatarMediaID string `json:"avatar_media_id,omitempty"`
-	// Access 是房间的当前准入策略快照；可选，由站点返回。
+	// Access 是房间的当前准入策略快照；声明 core.room.access 或 ext.directory 的站点必须返回，缺省按仅邀请且不列入目录处理。
 	Access *RoomAccessPolicy `json:"access,omitempty"`
 	// ReadOnly 指示该镜像房间是否因退出联邦已转为只读归档；必填，由站点维护。
 	ReadOnly bool `json:"read_only"`
@@ -577,7 +577,7 @@ type Room struct {
 	AvatarURL string `json:"avatar_url,omitempty"`
 	// AvatarMediaID 是站点托管的群头像媒体 ID（本地或联邦格式）；可选，由站点返回。
 	AvatarMediaID string `json:"avatar_media_id,omitempty"`
-	// Access 是房间的当前准入策略快照；可选，由站点返回。
+	// Access 是房间的当前准入策略快照；声明 core.room.access 或 ext.directory 的站点必须返回，缺省按仅邀请且不列入目录处理。
 	Access *RoomAccessPolicy `json:"access,omitempty"`
 	// Pins 是房间的当前置顶列表；可选，声明 ext.pin 且收到过置顶快照的站点返回。
 	Pins *RoomPins `json:"pins,omitempty"`

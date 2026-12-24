@@ -394,6 +394,38 @@ type KnockResult struct {
 	Reason string `json:"reason,omitempty"`
 }
 
+// 房间目录单页条数的缺省值与上限。
+const (
+	DefaultDirectoryLimit = 100
+	MaxDirectoryLimit     = 500
+)
+
+// DirectoryRoom 是房间目录中的一个房间（ADR-0015）。
+type DirectoryRoom struct {
+	// RoomID 是联邦房间 ID；必填，归属于响应方。
+	RoomID string `json:"room_id"`
+	// Name 是群名；必填。
+	Name string `json:"name"`
+	// Topic 是群简介；可选。
+	Topic string `json:"topic,omitempty"`
+	// AvatarMediaID 是群头像的联邦媒体 ID（<local_media_id>@<domain>）；可选。
+	AvatarMediaID string `json:"avatar_media_id,omitempty"`
+	// MemberCount 是当前活跃成员数，含所有参与站点；必填。
+	MemberCount int64 `json:"member_count"`
+	// JoinRule 是入群规则（invite、knock 或 public）；必填。
+	JoinRule string `json:"join_rule"`
+	// BotAdmission 表示是否允许机器人成员加入；必填。
+	BotAdmission bool `json:"bot_admission"`
+}
+
+// DirectoryResponse 是房间目录端点（GET /_kizuna/v1/directory）的响应。
+type DirectoryResponse struct {
+	// Rooms 按 room_id 升序排列；必填，没有可列出的房间时为空数组。
+	Rooms []DirectoryRoom `json:"rooms"`
+	// HasMore 表示还有后续页，以最后一项的 room_id 作为下一次的 after；必填。
+	HasMore bool `json:"has_more"`
+}
+
 // Class 是事件类型的处理类别。
 type Class int
 

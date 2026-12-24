@@ -37,6 +37,7 @@ const (
 	CapabilityExtForward      = "ext.forward"
 	CapabilityExtThread       = "ext.thread"
 	CapabilityExtPin          = "ext.pin"
+	CapabilityExtDirectory    = "ext.directory"
 )
 
 // v1 命名空间事件类型常量。

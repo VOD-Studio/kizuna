@@ -58,6 +58,13 @@ func v1ExtCases() []Case {
 			Run:          caseKnocksResult,
 		},
 		{
+			ID:           "directory.listed_policy_and_profile_readable",
+			Group:        "directory",
+			Description:  "准入策略的 listed 开关与群资料可经 GET /rooms/{room_id} 如实读回，本地群头像可经 GET /media/{media_id} 获取",
+			Capabilities: []string{adapterv1.CapabilityCoreText, adapterv1.CapabilityCoreRoomAccess, adapterv1.CapabilityExtDirectory},
+			Run:          caseDirectoryListed,
+		},
+		{
 			ID:           "bots.shadow_user_is_bot_roundtrip",
 			Group:        "bots",
 			Description:  "影子用户与房间成员持久化并展示 is_bot 机器人标识，不回流发件箱",
@@ -626,6 +633,51 @@ func caseKnocksResult(ctx context.Context, env *Env) error {
 		}
 	}
 	return assertNoOutboxEvents(ctx, env, outboxBefore, "knock result notification")
+}
+
+func caseDirectoryListed(ctx context.Context, env *Env) error {
+	shadow, room, err := setupShadowAndMirrorRoom(ctx, env, "dir")
+	if err != nil {
+		return err
+	}
+	for i, listed := range []bool{true, false} {
+		policy := adapterv1.RoomAccessPolicy{JoinRule: adapterv1.JoinRulePublic, Listed: listed}
+		if _, _, err := env.Client.UpdateRoomState(ctx, room.LocalRoomID, adapterv1.UpdateRoomStateRequest{
+			EventFederationID: fmt.Sprintf("01J9Z8DIR%s%d@site-b.example", strings.ToUpper(env.RunID), i),
+			Seq:               int64(10 + i),
+			ActorFederationID: shadow.FederationID,
+			Access:            &policy,
+		}); err != nil {
+			return err
+		}
+		got, _, err := env.Client.GetRoom(ctx, room.LocalRoomID)
+		if err != nil {
+			return err
+		}
+		if got.Access == nil || *got.Access != policy {
+			return fmt.Errorf("GET /rooms/%s access = %+v, want %+v", room.LocalRoomID, got.Access, policy)
+		}
+	}
+	if env.Config.RoomID == "" {
+		return nil
+	}
+	own, _, err := env.Client.GetRoom(ctx, env.Config.RoomID)
+	if err != nil {
+		return err
+	}
+	if own.Name == "" {
+		return fmt.Errorf("GET /rooms/%s returned an empty name, the room cannot be listed", env.Config.RoomID)
+	}
+	if own.AvatarMediaID != "" && !strings.Contains(own.AvatarMediaID, "@") {
+		resp, err := env.Client.GetMedia(ctx, own.AvatarMediaID)
+		if err != nil {
+			return err
+		}
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("GET /media/%s (room avatar) status = %d", own.AvatarMediaID, resp.StatusCode)
+		}
+	}
+	return nil
 }
 
 func caseLimitsRejectMessage(ctx context.Context, env *Env) error {
