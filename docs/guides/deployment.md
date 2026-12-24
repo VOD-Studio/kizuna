@@ -66,6 +66,7 @@ location /_kizuna/           { proxy_pass http://kizuna:8448; client_max_body_si
 | 站点 → 边车 | `POST http://kizuna:8449/local/v1/rooms/join` | 本站用户直接加入对端 `join_rule: public` 的群房间，请求体 `{"actor_local_user_id": "...", "federation_room_id": "...", "owner_domain": "可选"}`；返回 `federation_room_id`、`owner_domain`、`local_room_id`（站点暂不可用时省略）与 `join_seq`。成员由边车写回站点，站点不要自行写发件箱；已是成员时幂等成功 |
 | 站点 → 边车 | `POST http://kizuna:8449/local/v1/rooms/knock` | 本站用户向对端 `join_rule: knock` 的群房间提交入群申请，请求体同上另加可选 `reason`；返回 `knock_id`、`status`、`created_at`、`expires_at` 等。获批后自动出现镜像房间与成员，被拒绝或过期经适配接口 `POST /knock-results` 通知；待审时长由持有方的 `tuning.knock_ttl` 决定 |
 | 站点 → 边车 | `GET http://kizuna:8449/local/v1/directory?peer=<域名>&after=<联邦房间 ID>&limit=<n>` | 查询指定对端列入目录的群房间（默认 100 条，上限 500），返回 `{"items": [{"federation_room_id", "owner_domain", "name", "topic"?, "avatar_url"?, "member_count", "join_rule", "bot_admission"}], "has_more"}`；对端未提供目录返回 `409 CAPABILITY_UNSUPPORTED`，不是已对接的对端返回 `403 PEER_NOT_ALLOWED` |
+| 站点 → 边车 | `POST http://kizuna:8449/local/v1/rooms/{local_room_id}/transfer`、`.../continue`、`.../tombstone` | 归属移交、续建与归档，请求体与返回见下文「移交房间归属」与「续建持有方失联的房间」；站点也可以改为写发件箱事件 `kizuna.room.transfer`、`kizuna.room.continue`、`kizuna.room.tombstone` |
 | 站点 → 边车 | `POST http://kizuna:8449/local/v1/direct-messages` | 发起跨站私聊（校验共同联邦房间与接收方 `allow_federated_dm` 开关） |
 | 站点 → 边车 | `POST http://kizuna:8449/local/v1/ephemeral` | 低延迟推送正在输入/在线状态/流式草稿（瞬态通道，不重试不补发；草稿受 `tuning.draft_max_fps` 节流与 `tuning.draft_max_bytes` 上限约束） |
 | 站点 → 边车 | `POST http://kizuna:8449/local/v1/profiles/refresh` | 手动立即重拉指定（`{"federation_id": "..."}`）或全部未匿名影子用户资料与头像链接 |
@@ -135,13 +136,13 @@ kizuna peers approve --config /etc/kizuna/config.yaml --domain site-b.example
 | 查看或取消归属移交 | `kizuna room transfers`（`GET /local/v1/transfers`）、`kizuna room transfer-cancel --room <本地房间 ID>`（`DELETE /local/v1/rooms/{local_room_id}/transfer`） |
 | 续建持有方失联的房间 | `kizuna room continue --room <本地房间 ID> --actor <本地用户 ID>`（`POST /local/v1/rooms/{local_room_id}/continue`） |
 | 归档房间并指向续建房间 | `kizuna room tombstone --room <本地房间 ID> --actor <本地用户 ID> --successor <续建房间 ID> [--domain <持有方域名>] [--reason <说明>]`（`POST /local/v1/rooms/{local_room_id}/tombstone`） |
-| 白名单对端动态管理 | `kizuna peers list\|add\|remove`（`/local/v1/peers`） |
+| 白名单对端动态管理 | `kizuna peers list\|add\|remove`（`GET`、`POST /local/v1/peers`，`DELETE /local/v1/peers/{domain}`） |
 | 向对端提交对接申请 | `kizuna peers request --domain <对端域名> [--endpoint <origin>] [--message <留言>]`（`POST /local/v1/peers/request`） |
-| 查看与处理收到的对接申请 | `kizuna peers requests`、`kizuna peers approve\|reject --domain <申请方域名>`（`GET /local/v1/peers/requests`、`POST /local/v1/peers/requests/{domain}/approve\|reject`） |
-| 用户/服务器屏蔽与解封 | `kizuna blocks list\|add\|remove`（`/local/v1/blocks`；解封服务器自动补发） |
-| 死信查看、重放与清理 | `kizuna dead-letters list\|replay\|delete`（`/local/v1/dead-letters`） |
+| 查看与处理收到的对接申请 | `kizuna peers requests`、`kizuna peers approve\|reject --domain <申请方域名>`（`GET /local/v1/peers/requests`、`POST /local/v1/peers/requests/{domain}/approve`、`POST /local/v1/peers/requests/{domain}/reject`） |
+| 用户/服务器屏蔽与解封 | `kizuna blocks list\|add\|remove`（`GET`、`POST /local/v1/blocks`，`DELETE /local/v1/blocks/{kind}/{target}`；解封服务器自动补发） |
+| 死信查看、重放与清理 | `kizuna dead-letters list\|replay\|delete`（`GET /local/v1/dead-letters`、`POST /local/v1/dead-letters/{id}/replay`、`DELETE /local/v1/dead-letters/{id}`） |
 | 立即刷新影子用户资料 | `kizuna profiles refresh [--user <name@domain>]`（`POST /local/v1/profiles/refresh`） |
-| 立即生成快照 / 重建映射 | `kizuna snapshot` / `kizuna mappings rebuild` |
+| 立即生成快照 / 重建映射 | `kizuna snapshot`（`POST /local/v1/snapshot`） / `kizuna mappings rebuild`（`POST /local/v1/mappings/rebuild`） |
 
 ### 移交房间归属
 
@@ -154,6 +155,8 @@ kizuna peers approve --config /etc/kizuna/config.yaml --domain site-b.example
    ```
 3. **等待切换**：`kizuna room transfers` 的 `state` 依次为 `preparing`（接任方补齐历史并检查互通，进度见 `detail`）与 `committed`（已切换）。`failed` 表示已终止，原因见 `code` 与 `detail`，排除后重新发起；切换前可用 `transfer-cancel` 取消。
 4. **保持旧持有方在线**，直到 `pending_servers` 为空：切换前的事件仍由它投递。
+
+站点经本地接口发起时，请求体为 `{"actor_local_user_id", "target_federation_id"}`，返回 `202` 与 `{"federation_room_id", "local_room_id", "direction", "peer", "target_federation_id", "state", "detail"?, …}`；取消返回 `204`，已切换时返回 `409 ROOM_MOVED`。
 
 切换不可撤销；需要换回时由新持有方再移交一次。切换时尚未审批的入群申请按过期处理，申请人需向新持有方重新提交。
 
@@ -170,6 +173,8 @@ kizuna peers approve --config /etc/kizuna/config.yaml --domain site-b.example
    ```bash
    kizuna room tombstone --room <本地房间 ID> --actor <本地用户 ID> --successor <续建房间的联邦房间 ID>
    ```
+
+经本地接口调用时，`continue` 的请求体为 `{"actor_local_user_id"}`，返回 `200` 与 `{"local_room_id", "federation_room_id", "predecessor_federation_room_id", "skipped"?}`，持有方仍可达时返回 `409 PERMISSION_DENIED`；`tombstone` 的请求体为 `{"actor_local_user_id", "successor_federation_room_id", "successor_owner_domain"?, "reason"?}`，返回 `204`。
 
 续建不可撤销，不复制历史消息，也不继承原房间的角色与禁言。多个站点应先商定由谁续建：已收到续建房间邀请的站点会拒绝再次续建，但彼此尚未互通时仍可能建立出两个房间。
 
@@ -229,7 +234,7 @@ docker compose restart kizuna
 
 ### 密钥轮换
 
-支持 CLI 或内网管理接口（`/local/v1/keys/*`，调用后立即生效无需重启）：
+支持 CLI 或内网管理接口（`GET /local/v1/keys`、`POST /local/v1/keys/prepare`、`POST /local/v1/keys/{kid}/activate`、`POST /local/v1/keys/{kid}/retire`，调用后立即生效无需重启）：
 
 ```bash
 kizuna keys prepare           # 1. 预发布：新增 verify_only 密钥，至少等待 1 小时（对端缓存上限）

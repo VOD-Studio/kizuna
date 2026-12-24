@@ -38,7 +38,7 @@ Kizuna 采用**房间归属制**（每个联邦房间只由一方权威持有，
    - 使用 AI Coding Agent 接入现有站点时，可直接喂给它根目录 [llms.txt](llms.txt)，或安装随仓提供的接入技能 [skills/kizuna-adapter-integration/SKILL.md](skills/kizuna-adapter-integration/SKILL.md)。
 2. **用黑盒一致性测试套件验收**
    ```bash
-   # 先用内置参考站点确认套件本身正常（38 项用例）
+   # 先用内置参考站点确认套件本身正常（47 项用例）
    kizuna conformance --refsite
 
    # 验收你的站点适配接口，可按 --groups 逐组调试并输出 JSON 报告

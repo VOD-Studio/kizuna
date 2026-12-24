@@ -41,7 +41,7 @@ type OutboxEvent struct {
 	EventType string `json:"event_type"`
 	// LocalRoomID 是事件所属的站点本地房间 ID；必填，由站点生成。
 	LocalRoomID string `json:"local_room_id"`
-	// FederationRoomID 是房间绑定的联邦房间 ID（<ulid>@<owner_domain>）；可选，已绑定联邦时必填。
+	// FederationRoomID 是房间绑定的联邦房间 ID（<ulid>@<creator_domain>）；可选，已绑定联邦时必填。
 	FederationRoomID string `json:"federation_room_id,omitempty"`
 	// ActorLocalUserID 是触发该事件的本地用户 ID；必填，由站点生成。
 	ActorLocalUserID string `json:"actor_local_user_id"`
@@ -183,7 +183,7 @@ type UpdateRoomStateRequest struct {
 
 // UpsertMirrorRoomRequest 是边车请求站点幂等创建或更新本地镜像房间的载荷。
 type UpsertMirrorRoomRequest struct {
-	// FederationRoomID 是持有方分配的联邦房间 ID（<ulid>@<owner_domain>）；必填，站点必须持久化并按其幂等。
+	// FederationRoomID 是持有方分配的联邦房间 ID（<ulid>@<creator_domain>）；必填，站点必须持久化并按其幂等。
 	FederationRoomID string `json:"federation_room_id"`
 	// OwnerDomain 是房间持有方服务器域名；必填，由边车提供。
 	OwnerDomain string `json:"owner_domain"`
@@ -613,7 +613,7 @@ type RoomListResponse struct {
 type EnableFederationRequest struct {
 	// ActorLocalUserID 是发起操作的本地用户 ID；必填，不得为影子用户。
 	ActorLocalUserID string `json:"actor_local_user_id"`
-	// FederationRoomID 是绑定给该房间的联邦房间 ID（<ulid>@<owner_domain>）；必填，由边车提供。
+	// FederationRoomID 是绑定给该房间的联邦房间 ID（<ulid>@<creator_domain>）；必填，由边车提供。
 	FederationRoomID string `json:"federation_room_id"`
 	// Role 是本站在该房间中的联邦角色（owner 或 mirror）；必填，由边车提供。
 	Role FederationRole `json:"role"`
@@ -696,7 +696,7 @@ type TextMessageContent struct {
 
 // RoomFederatedPayload 是 kizuna.room.federated 发件箱事件的 payload。
 type RoomFederatedPayload struct {
-	// FederationRoomID 是房间绑定的联邦房间 ID（<ulid>@<owner_domain>）；必填，取自开启联邦时边车提供的值。
+	// FederationRoomID 是房间绑定的联邦房间 ID（<ulid>@<creator_domain>）；必填，取自开启联邦时边车提供的值。
 	FederationRoomID string `json:"federation_room_id"`
 	// Role 是本站在该房间中的联邦角色（owner 或 mirror）；必填。
 	Role FederationRole `json:"role"`

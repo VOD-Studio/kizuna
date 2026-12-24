@@ -256,7 +256,7 @@ paths:
         - name: federation_room_id
           in: path
           required: true
-          description: 联邦房间 ID（`<ulid>@<owner_domain>`）。
+          description: 联邦房间 ID（`<ulid>@<creator_domain>`）。
           schema:
             type: string
             minLength: 3
@@ -1181,7 +1181,15 @@ components:
           description: 适配接口主版本，当前固定为 `v1`。
         capabilities:
           type: array
-          description: 站点已支持的联邦能力标识列表。
+          description: |
+            站点已支持的联邦能力标识列表，只声明已完整实现的能力；边车据此过滤事件，未声明的能力按 `fallback_text` 降级：
+            - 必选：`core.text`
+            - 消息：`core.media`、`core.media.file`、`core.media.voice`、`core.reply`、`core.edit`、`core.redact`、`core.mention`、`core.draft`
+            - 状态与私聊：`core.read`、`core.ephemeral`、`core.dm`
+            - 房间：`core.governance`、`core.room.profile`、`core.room.access`、`core.room.transfer`、`core.room.continuation`、`core.bot`
+            - 扩展：`ext.reaction`、`ext.sticker`、`ext.pat`、`ext.poll`、`ext.forward`、`ext.thread`、`ext.pin`、`ext.directory`
+
+            `core.batch_submit` 与 `core.transfer_follow` 由边车自行声明，站点不得声明。
           items:
             type: string
         supports_push:
@@ -1465,7 +1473,7 @@ components:
       properties:
         federation_room_id:
           type: string
-          description: 持有方分配的联邦房间 ID（`<ulid>@<owner_domain>`），站点必须持久化。
+          description: 持有方分配的联邦房间 ID（`<ulid>@<creator_domain>`），站点必须持久化。
         owner_domain:
           type: string
           description: 持有方服务器域名。
@@ -2156,7 +2164,7 @@ components:
           description: 操作者本地用户 ID；不得为影子用户。
         federation_room_id:
           type: string
-          description: 绑定到该房间的联邦房间 ID（`<ulid>@<owner_domain>`）。
+          description: 绑定到该房间的联邦房间 ID（`<ulid>@<creator_domain>`）。
         role:
           $ref: "#/components/schemas/FederationRole"
         owner_domain:
@@ -2282,7 +2290,7 @@ components:
       properties:
         federation_room_id:
           type: string
-          description: 房间绑定的联邦房间 ID（`<ulid>@<owner_domain>`）。
+          description: 房间绑定的联邦房间 ID（`<ulid>@<creator_domain>`）。
         role:
           $ref: "#/components/schemas/FederationRole"
         owner_domain:
