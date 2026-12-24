@@ -173,7 +173,7 @@ func (e *Engine) applyEvent(ctx context.Context, room store.Room, local string, 
 	switch ev.Type {
 	case adapterv1.EventRoomInvite:
 		return e.applyInvite(ctx, room, local, ev)
-	case adapterv1.EventRoomUpdate, adapterv1.EventRoomAccess:
+	case adapterv1.EventRoomUpdate, adapterv1.EventRoomAccess, adapterv1.EventRoomPins:
 		return e.applyRoomSnapshotToSite(ctx, room, local, ev)
 	case adapterv1.EventMemberJoin, adapterv1.EventMemberLeave:
 		var c protocol.MemberContent

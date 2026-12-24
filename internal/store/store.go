@@ -65,6 +65,10 @@ type Room struct {
 	BotAdmission bool
 	// AccessSeq 是已生效的准入策略快照最高序号，用于防旧事件回滚。
 	AccessSeq int64
+	// Pins 是当前置顶消息的联邦 ID，按展示顺序排列。
+	Pins []string
+	// PinsSeq 是已生效的置顶快照最高序号，用于防旧事件回滚。
+	PinsSeq int64
 	// State 是生命周期状态。
 	State RoomState
 	// LastSeq 对持有方是最后分配的序号，对镜像方是已连续存储的最高序号。

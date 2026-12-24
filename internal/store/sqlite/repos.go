@@ -3,8 +3,10 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/VOD-Studio/kizuna/internal/store"
@@ -40,20 +42,25 @@ func (t *txn) MarkOutboxSeen(ctx context.Context, eventID string, now time.Time)
 
 const roomColumns = `room_id, role, owner_domain, kind, name, topic, avatar_media_id, profile_seq,
 	join_rule, listed, bot_admission, access_seq, state, last_seq, base_seq, applied_seq,
-	apply_attempts, apply_next_at, apply_error, backfill_needed, backfill_attempts, backfill_next_at, created_at, updated_at`
+	apply_attempts, apply_next_at, apply_error, backfill_needed, backfill_attempts, backfill_next_at, created_at, updated_at,
+	pins, pins_seq`
 
 func scanRoom(row interface{ Scan(...any) error }) (store.Room, error) {
 	var (
 		r                                        store.Room
-		role, state                              string
+		role, state, pins                        string
 		listed, botAdmission, backfillNeeded     int
 		applyNext, backfillNext, created, update int64
 	)
 	err := row.Scan(&r.ID, &role, &r.OwnerDomain, &r.Kind, &r.Name, &r.Topic, &r.AvatarMediaID, &r.ProfileSeq,
 		&r.JoinRule, &listed, &botAdmission, &r.AccessSeq, &state, &r.LastSeq, &r.BaseSeq, &r.AppliedSeq,
-		&r.ApplyAttempts, &applyNext, &r.ApplyError, &backfillNeeded, &r.BackfillAttempts, &backfillNext, &created, &update)
+		&r.ApplyAttempts, &applyNext, &r.ApplyError, &backfillNeeded, &r.BackfillAttempts, &backfillNext, &created, &update,
+		&pins, &r.PinsSeq)
 	if err != nil {
 		return store.Room{}, notFound(err)
+	}
+	if err := json.Unmarshal([]byte(pins), &r.Pins); err != nil {
+		return store.Room{}, fmt.Errorf("decode pins of room %s: %w", r.ID, err)
 	}
 	if r.JoinRule == "" {
 		r.JoinRule = "invite"
@@ -79,11 +86,11 @@ func (t *txn) InsertRoom(ctx context.Context, r store.Room) error {
 	if joinRule == "" {
 		joinRule = "invite"
 	}
-	_, err := t.tx.ExecContext(ctx, `INSERT INTO rooms (`+roomColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err := t.tx.ExecContext(ctx, `INSERT INTO rooms (`+roomColumns+`) VALUES (?`+strings.Repeat(", ?", 25)+`)`,
 		r.ID, string(r.Role), r.OwnerDomain, r.Kind, r.Name, r.Topic, r.AvatarMediaID, r.ProfileSeq,
 		joinRule, boolInt(r.Listed), boolInt(r.BotAdmission), r.AccessSeq, string(r.State), r.LastSeq, r.BaseSeq, r.AppliedSeq,
 		r.ApplyAttempts, millis(r.ApplyNextAt), r.ApplyError, boolInt(r.BackfillNeeded), r.BackfillAttempts, millis(r.BackfillNextAt),
-		millis(r.CreatedAt), millis(r.UpdatedAt))
+		millis(r.CreatedAt), millis(r.UpdatedAt), jsonList(r.Pins), r.PinsSeq)
 	if isUniqueViolation(err) {
 		return fmt.Errorf("%w: room %s exists", store.ErrConflict, r.ID)
 	}
@@ -98,12 +105,13 @@ func (t *txn) UpdateRoom(ctx context.Context, r store.Room) error {
 	res, err := t.tx.ExecContext(ctx, `UPDATE rooms SET role = ?, owner_domain = ?, kind = ?, name = ?,
 		topic = ?, avatar_media_id = ?, profile_seq = ?, join_rule = ?, listed = ?, bot_admission = ?, access_seq = ?,
 		state = ?, last_seq = ?, base_seq = ?, applied_seq = ?, apply_attempts = ?, apply_next_at = ?, apply_error = ?,
-		backfill_needed = ?, backfill_attempts = ?, backfill_next_at = ?, updated_at = ? WHERE room_id = ?`,
+		backfill_needed = ?, backfill_attempts = ?, backfill_next_at = ?, updated_at = ?,
+		pins = ?, pins_seq = ? WHERE room_id = ?`,
 		string(r.Role), r.OwnerDomain, r.Kind, r.Name,
 		r.Topic, r.AvatarMediaID, r.ProfileSeq, joinRule, boolInt(r.Listed), boolInt(r.BotAdmission), r.AccessSeq,
 		string(r.State), r.LastSeq, r.BaseSeq, r.AppliedSeq,
 		r.ApplyAttempts, millis(r.ApplyNextAt), r.ApplyError, boolInt(r.BackfillNeeded), r.BackfillAttempts,
-		millis(r.BackfillNextAt), millis(r.UpdatedAt), r.ID)
+		millis(r.BackfillNextAt), millis(r.UpdatedAt), jsonList(r.Pins), r.PinsSeq, r.ID)
 	if err != nil {
 		return err
 	}
@@ -111,6 +119,12 @@ func (t *txn) UpdateRoom(ctx context.Context, r store.Room) error {
 		return store.ErrNotFound
 	}
 	return nil
+}
+
+// jsonList 把字符串列表编码为 JSON 数组；nil 编码为 []。
+func jsonList(items []string) string {
+	raw, _ := json.Marshal(append([]string{}, items...))
+	return string(raw)
 }
 
 func (t *txn) queryRooms(ctx context.Context, query string, args ...any) ([]store.Room, error) {

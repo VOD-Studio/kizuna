@@ -362,6 +362,7 @@ var knownTypes = map[string]TypeInfo{
 	adapterv1.EventRoomInviteRevoke: {adapterv1.CapabilityCoreGovernance, ClassMembership},
 	adapterv1.EventRoomUpdate:       {adapterv1.CapabilityCoreRoomProfile, ClassRoomState},
 	adapterv1.EventRoomAccess:       {adapterv1.CapabilityCoreRoomAccess, ClassRoomState},
+	adapterv1.EventRoomPins:         {adapterv1.CapabilityExtPin, ClassRoomState},
 	adapterv1.EventMemberJoin:       {adapterv1.CapabilityCoreText, ClassMembership},
 	adapterv1.EventMemberLeave:      {adapterv1.CapabilityCoreText, ClassMembership},
 	adapterv1.EventMemberKick:       {adapterv1.CapabilityCoreGovernance, ClassMembership},
@@ -417,4 +418,5 @@ var Implemented = []string{
 	adapterv1.CapabilityExtPoll,
 	adapterv1.CapabilityExtForward,
 	adapterv1.CapabilityExtThread,
+	adapterv1.CapabilityExtPin,
 }

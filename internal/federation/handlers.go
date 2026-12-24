@@ -24,6 +24,7 @@ func submittable(eventType string) bool {
 	case adapterv1.EventRoomInvite,
 		adapterv1.EventRoomUpdate,
 		adapterv1.EventRoomAccess,
+		adapterv1.EventRoomPins,
 		adapterv1.EventMemberJoin,
 		adapterv1.EventMemberLeave,
 		adapterv1.EventMessageEdit,

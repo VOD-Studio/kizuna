@@ -69,19 +69,29 @@ func (e *Engine) sequence(ctx context.Context, tx store.Tx, room store.Room, ev 
 	if err := e.completeOwnerContent(ctx, tx, room, &ev, now); err != nil {
 		return protocol.Event{}, false, err
 	}
-	ev.Seq = room.LastSeq + 1
-	if _, err := tx.InsertEvent(ctx, storedEvent(ev), now); err != nil {
+	if err := e.appendEvent(ctx, tx, &room, &ev, now); err != nil {
 		return protocol.Event{}, false, err
+	}
+	if unpin, ok := e.unpinRedacted(room, ev, now); ok {
+		if err := e.appendEvent(ctx, tx, &room, &unpin, now); err != nil {
+			return protocol.Event{}, false, err
+		}
+	}
+	return ev, true, nil
+}
+
+// appendEvent 为已通过校验的事件分配下一个序号并落库，随后执行其状态影响；room 随之推进。
+func (e *Engine) appendEvent(ctx context.Context, tx store.Tx, room *store.Room, ev *protocol.Event, now time.Time) error {
+	ev.Seq = room.LastSeq + 1
+	if _, err := tx.InsertEvent(ctx, storedEvent(*ev), now); err != nil {
+		return err
 	}
 	room.LastSeq = ev.Seq
 	room.UpdatedAt = now
-	if err := e.applyStateEffects(ctx, tx, &room, ev, now); err != nil {
-		return protocol.Event{}, false, err
+	if err := e.applyStateEffects(ctx, tx, room, *ev, now); err != nil {
+		return err
 	}
-	if err := tx.UpdateRoom(ctx, room); err != nil {
-		return protocol.Event{}, false, err
-	}
-	return ev, true, nil
+	return tx.UpdateRoom(ctx, *room)
 }
 
 // completeOwnerContent 由持有方补全并校验成员类事件的内容（邀请快照、自我加入与离开约束）。
@@ -150,7 +160,7 @@ func (e *Engine) completeOwnerContent(ctx context.Context, tx store.Tx, room sto
 			c.Role = string(adapterv1.MemberRoleMember)
 		}
 		ev.Content = mustJSON(c)
-	case adapterv1.EventRoomUpdate, adapterv1.EventRoomAccess:
+	case adapterv1.EventRoomUpdate, adapterv1.EventRoomAccess, adapterv1.EventRoomPins:
 		return e.validateRoomSnapshotOwner(ctx, tx, room, ev)
 	case adapterv1.EventMemberLeave:
 		c, err := memberContent(*ev)
@@ -251,7 +261,7 @@ func (e *Engine) applyStateEffects(ctx context.Context, tx store.Tx, room *store
 			c.Role = string(adapterv1.MemberRoleMember)
 		}
 		return upsertActiveMember(ctx, tx, room.ID, c.Target, c.Role, c.IsBot, ev.Seq)
-	case adapterv1.EventRoomUpdate, adapterv1.EventRoomAccess:
+	case adapterv1.EventRoomUpdate, adapterv1.EventRoomAccess, adapterv1.EventRoomPins:
 		applyRoomSnapshotStateEffect(room, ev)
 		return nil
 	case adapterv1.EventMemberLeave:

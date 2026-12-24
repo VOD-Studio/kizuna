@@ -139,7 +139,7 @@ func (e *Engine) handleLocal(ctx context.Context, ev adapterv1.OutboxEvent) erro
 		return e.localUnfederate(ctx, ev)
 	case adapterv1.EventRoomInvite, adapterv1.EventMemberJoin, adapterv1.EventMemberLeave:
 		return e.localMembership(ctx, ev)
-	case adapterv1.EventRoomUpdate, adapterv1.EventRoomAccess:
+	case adapterv1.EventRoomUpdate, adapterv1.EventRoomAccess, adapterv1.EventRoomPins:
 		return e.localRoomSnapshot(ctx, ev)
 	case adapterv1.EventMemberKick, adapterv1.EventMemberMute, adapterv1.EventMemberRole, adapterv1.EventRoomInviteRevoke:
 		return e.localGovernance(ctx, ev)
