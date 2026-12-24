@@ -9,9 +9,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -72,15 +74,26 @@ func newNode(t testing.TB, name string, push bool) *node {
 	return n
 }
 
+// nextPort 是下一个候选测试端口。端口在分配与监听之间是空闲的，若取自系统临时端口段，
+// 会被并发的出站连接占走；因此从该段（Linux 默认 32768 起）以下顺序分配，起点按进程错开。
+var nextPort atomic.Int32
+
+func init() { nextPort.Store(int32(12000 + os.Getpid()%1000*20)) } //nolint:gosec // 结果恒小于 32768。
+
 func freeAddr(t testing.TB) string {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	for range 2000 {
+		port := 12000 + (nextPort.Add(1)-12000)%20000
+		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+		if err != nil {
+			continue
+		}
+		addr := ln.Addr().String()
+		_ = ln.Close()
+		return addr
 	}
-	addr := ln.Addr().String()
-	_ = ln.Close()
-	return addr
+	t.Fatal("no free port for test")
+	return ""
 }
 
 func (n *node) configure(peers ...*node) {
