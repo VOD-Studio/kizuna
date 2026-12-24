@@ -90,6 +90,7 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts ...Opti
 		Domain:        cfg.Server.Domain,
 		Secret:        cfg.Site.Secret,
 		ProxyBaseURL:  proxyBase,
+		PublicURL:     cfg.Media.PublicURL,
 		CacheDir:      cfg.Media.CacheDir,
 		FetchTimeout:  cfg.Media.FetchTimeout,
 		URLTTL:        cfg.Media.URLTTL,
@@ -109,6 +110,9 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts ...Opti
 		ProfileRefreshTTL: cfg.Tuning.ProfileRefreshTTL,
 		DraftMaxFPS:       cfg.Tuning.DraftMaxFPS,
 		DraftMaxBytes:     cfg.Tuning.DraftMaxBytes,
+		Limits:            cfg.Limits,
+		UserSubmitRate:    cfg.RateLimit.UserSubmit.Rate,
+		UserSubmitBurst:   cfg.RateLimit.UserSubmit.Burst,
 	})
 
 	a := &App{cfg: cfg, log: log, now: o.now, db: db, keys: km, peers: peers, media: mediaProxy, metrics: metrics, engine: engine}
@@ -117,7 +121,9 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts ...Opti
 		metrics.ObserveBlocked("server")
 		log.Warn("dropped S2S request from blocked server", "peer", domain)
 	})
-	a.public = s2s.NewServer(verifier, engine, a.wellKnown, log).Routes()
+	s2sServer := s2s.NewServer(verifier, engine, a.wellKnown, log)
+	s2sServer.SetRateLimiter(s2s.NewGroupLimiter(cfg.RateLimit, o.now, metrics.ObserveRateLimited))
+	a.public = s2sServer.Routes()
 	a.local = a.localRoutes()
 	return a, nil
 }
@@ -136,8 +142,20 @@ func defaultLocalBaseURL(localListen string) string {
 // Engine 返回联邦引擎（测试与运维用）。
 func (a *App) Engine() *federation.Engine { return a.engine }
 
+// MediaHandler 返回面向独立媒体域名暴露的纯签名媒体处理器。
+func (a *App) MediaHandler() http.Handler { return a.media.PublicHandler() }
+
 func (a *App) wellKnown() protocol.WellKnown {
-	return s2s.BuildWellKnown(a.cfg.Server.Domain, a.cfg.Server.PublicURL, a.keys, a.engine.Capabilities(), a.now())
+	limits := &protocol.WellKnownLimits{
+		MaxRoomNameBytes:    a.cfg.Limits.MaxRoomNameBytes,
+		MaxRoomTopicBytes:   a.cfg.Limits.MaxRoomTopicBytes,
+		MaxMessageBodyBytes: a.cfg.Limits.MaxMessageBodyBytes,
+		MaxMediaFileBytes:   a.media.MaxFileBytes(),
+		AllowedMediaMIME:    a.media.AllowedMIME(),
+		UserSubmitRate:      a.cfg.RateLimit.UserSubmit.Rate,
+		UserSubmitBurst:     a.cfg.RateLimit.UserSubmit.Burst,
+	}
+	return s2s.BuildWellKnownWithLimits(a.cfg.Server.Domain, a.cfg.Server.PublicURL, a.keys, a.engine.Capabilities(), limits, a.now())
 }
 
 // Run 运行边车直到 ctx 取消。publicLn 与 localLn 为 nil 时按配置地址监听。
@@ -163,6 +181,15 @@ func (a *App) Run(ctx context.Context, publicLn, localLn net.Listener) error {
 		}
 	}
 
+	var mediaLn net.Listener
+	if a.cfg.Media.Listen != "" {
+		if mediaLn, err = lc.Listen(ctx, "tcp", a.cfg.Media.Listen); err != nil {
+			_ = publicLn.Close()
+			_ = localLn.Close()
+			return err
+		}
+	}
+
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	trackers := []*connTracker{newConnTracker(), newConnTracker()}
@@ -171,7 +198,15 @@ func (a *App) Run(ctx context.Context, publicLn, localLn net.Listener) error {
 		{Handler: a.local, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute, ConnState: trackers[1].hook},
 	}
 	listeners := []net.Listener{publicLn, localLn}
-	errs := make(chan error, 4)
+	if mediaLn != nil {
+		mt := newConnTracker()
+		trackers = append(trackers, mt)
+		servers = append(servers, &http.Server{
+			Handler: a.media.PublicHandler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute, ConnState: mt.hook,
+		})
+		listeners = append(listeners, mediaLn)
+	}
+	errs := make(chan error, len(servers)+2)
 	var wg sync.WaitGroup
 	for i, srv := range servers {
 		wg.Go(func() {

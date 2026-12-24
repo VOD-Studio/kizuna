@@ -1,6 +1,7 @@
 // Package media 实现边车流式媒体代理：按联邦媒体 ID 从本机站点或白名单对端流式拉取媒体，
-// 使用磁盘 LRU 缓存与 HTTP Range / HEAD 透传避免大文件占用内存，严格执行大小限制、MIME 白名单与内容嗅探，
-// 对本机支持 HMAC-SHA256 时效签名 URL 与 Bearer 共享密钥双模式鉴权，禁止被用作开放代理。
+// 使用按内容哈希去重的磁盘 LRU 缓存与 HTTP Range / HEAD 透传避免大文件占用内存，
+// 严格执行大小限制、MIME 白名单、内容嗅探、可选 SHA-256 校验与安全下载响应头，
+// 对本机支持 HMAC-SHA256 时效签名 URL（可选独立对外媒体域名）与 Bearer 共享密钥双模式鉴权，禁止被用作开放代理。
 package media
 
 import (
@@ -17,6 +18,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -30,7 +33,28 @@ const (
 	sniffBytes  = 512
 	copyBufSize = 32 << 10
 	verifiedTTL = 10 * time.Minute
+	sandboxCSP  = "sandbox; default-src 'none'"
 )
+
+// inlineSafeMIME 定义允许在浏览器内联展示的安全媒体 MIME 白名单；
+// 其余类型（含 text/html、image/svg+xml、application/pdf 等）以及 kind=file 一律强制附件下载（ADR-0012）。
+var inlineSafeMIME = map[string]bool{
+	"image/jpeg": true,
+	"image/png":  true,
+	"image/gif":  true,
+	"image/webp": true,
+	"image/avif": true,
+	"video/mp4":  true,
+	"video/webm": true,
+	"audio/mpeg": true,
+	"audio/ogg":  true,
+	"audio/webm": true,
+	"audio/wav":  true,
+	"audio/mp4":  true,
+	"audio/aac":  true,
+	"audio/opus": true,
+	"audio/flac": true,
+}
 
 // LocalFetcher 从本机站点适配接口流式拉取本地托管媒体（支持 GET / HEAD 与可选 Range 请求头）。
 // 状态码为 200、206 或 416 时 err 为 nil，调用方负责关闭返回的 body（非 nil 时）。
@@ -50,11 +74,22 @@ type PeerChecker interface {
 	IsBlocked(domain string) bool
 }
 
+// SignOptions 描述媒体代理链接签名与安全下载响应头所需的附加元数据（ADR-0012）。
+type SignOptions struct {
+	// Kind 指定媒体展示类型；为 file 时强制以附件下载返回。
+	Kind adapterv1.MediaKind
+	// Name 是原始文件名，附件下载时写入 Content-Disposition。
+	Name string
+	// SHA256 是期望的 64 位小写十六进制内容 SHA-256，落盘校验不一致时拒收。
+	SHA256 string
+}
+
 // Options 配置流式媒体代理。
 type Options struct {
 	Domain        string
 	Secret        string
 	ProxyBaseURL  string
+	PublicURL     string
 	CacheDir      string
 	FetchTimeout  time.Duration
 	URLTTL        time.Duration
@@ -69,12 +104,13 @@ type Options struct {
 	OnMetric func(result string)
 }
 
-// Proxy 是带磁盘 LRU 缓存、HTTP Range 透传与双模式鉴权的边车流式媒体代理。
+// Proxy 是带内容哈希去重磁盘 LRU 缓存、HTTP Range 透传、安全下载头与双模式鉴权的边车流式媒体代理。
 type Proxy struct {
 	domain       string
 	secret       string
 	signKey      []byte
 	proxyBaseURL string
+	publicURL    string
 	fetchTimeout time.Duration
 	urlTTL       time.Duration
 	maxFileBytes int64
@@ -85,9 +121,10 @@ type Proxy struct {
 	now          func() time.Time
 	onMetric     func(string)
 
-	cache    *diskCache
-	flights  *flightGroup
-	verified *verifiedCache
+	cache     *diskCache
+	flights   *flightGroup
+	verified  *verifiedCache
+	metaStore *mediaMetaCache
 }
 
 // New 创建流式媒体代理。
@@ -132,6 +169,7 @@ func New(o Options) *Proxy {
 		secret:       o.Secret,
 		signKey:      mac.Sum(nil),
 		proxyBaseURL: strings.TrimRight(o.ProxyBaseURL, "/"),
+		publicURL:    strings.TrimRight(o.PublicURL, "/"),
 		fetchTimeout: o.FetchTimeout,
 		urlTTL:       o.URLTTL,
 		maxFileBytes: o.MaxFileBytes,
@@ -144,6 +182,7 @@ func New(o Options) *Proxy {
 		cache:        dc,
 		flights:      newFlightGroup(),
 		verified:     newVerifiedCache(),
+		metaStore:    newMediaMetaCache(),
 	}
 }
 
@@ -159,6 +198,76 @@ func (p *Proxy) metric(result string) {
 	if p.onMetric != nil {
 		p.onMetric(result)
 	}
+}
+
+// MaxFileBytes 返回单个媒体文件允许的最大字节数（用于 well-known.limits 公开）。
+func (p *Proxy) MaxFileBytes() int64 { return p.maxFileBytes }
+
+// AllowedMIME 返回排序后的允许代理 MIME 列表（用于 well-known.limits 公开）。
+func (p *Proxy) AllowedMIME() []string {
+	out := make([]string, 0, len(p.allowedMIME))
+	for m := range p.allowedMIME {
+		out = append(out, m)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// AcceptsPolicy 判断单个入站媒体条目是否满足接收方大小与 MIME 策略（ADR-0012）。
+func (p *Proxy) AcceptsPolicy(mimeType string, size int64) (bool, string) {
+	mt := normalizeMIME(mimeType)
+	if mt == "" || !p.allowedMIME[mt] {
+		return false, "mime_not_allowed"
+	}
+	if size > p.maxFileBytes {
+		return false, "size_exceeded"
+	}
+	return true, ""
+}
+
+// RegisterMetadata 为媒体 ID 登记预期哈希、类型与文件名，供内网 Bearer 鉴权请求共享安全校验。
+func (p *Proxy) RegisterMetadata(mediaID string, opts SignOptions) {
+	opts = normalizeSignOptions(opts)
+	p.metaStore.set(mediaID, opts)
+}
+
+func normalizeSignOptions(opts SignOptions) SignOptions {
+	opts.SHA256 = strings.ToLower(strings.TrimSpace(opts.SHA256))
+	opts.Name = sanitizeFilename(opts.Name)
+	return opts
+}
+
+func normalizeMIME(contentType string) string {
+	mt, _, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		return strings.ToLower(strings.TrimSpace(contentType))
+	}
+	return strings.ToLower(mt)
+}
+
+func isInlineSafeMIME(mediaType string) bool {
+	return inlineSafeMIME[strings.ToLower(strings.TrimSpace(mediaType))]
+}
+
+func sanitizeFilename(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ""
+	}
+	name = filepath.Base(strings.ReplaceAll(name, "\\", "/"))
+	name = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || r == '"' || r == '/' || r == '\\' {
+			return -1
+		}
+		return r
+	}, name)
+	if name == "." || name == ".." {
+		return ""
+	}
+	if len(name) > 200 {
+		name = name[:200]
+	}
+	return name
 }
 
 // ParseMediaID 严格校验联邦媒体 ID 格式 `<local_id>@<domain>`，阻止路径穿越与任意 URL 注入。
@@ -186,13 +295,44 @@ func (p *Proxy) QualifyID(raw string) (string, error) {
 
 // SignURL 为指定联邦媒体 ID 生成带过期时间与 HMAC-SHA256 签名的本地代理访问地址。
 func (p *Proxy) SignURL(mediaID string) string {
-	exp := p.now().Add(p.urlTTL).Unix()
-	sig := p.computeSig(mediaID, exp)
-	return fmt.Sprintf("%s/local/v1/media/%s?exp=%d&sig=%s", p.proxyBaseURL, url.PathEscape(mediaID), exp, sig)
+	return p.SignURLWithOptions(mediaID, SignOptions{})
 }
 
-// VerifyURL 校验本地媒体代理访问请求的签名与有效期。
+// SignURLWithOptions 为指定联邦媒体 ID 生成签名访问地址，将可选 sha256、kind 与文件名纳入 HMAC 覆盖。
+// 若配置了独立对外媒体域名 media.public_url，则生成指向 `<public_url>/media/<media_id>` 的链接。
+func (p *Proxy) SignURLWithOptions(mediaID string, opts SignOptions) string {
+	opts = normalizeSignOptions(opts)
+	exp := p.now().Add(p.urlTTL).Unix()
+	sig := p.computeSigWithOptions(mediaID, exp, opts)
+	base := p.proxyBaseURL + "/local/v1/media/" + url.PathEscape(mediaID)
+	if p.publicURL != "" {
+		base = p.publicURL + "/media/" + url.PathEscape(mediaID)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s?exp=%d&sig=%s", base, exp, sig)
+	if opts.SHA256 != "" {
+		b.WriteString("&sha256=")
+		b.WriteString(url.QueryEscape(opts.SHA256))
+	}
+	if opts.Kind != "" {
+		b.WriteString("&kind=")
+		b.WriteString(url.QueryEscape(string(opts.Kind)))
+	}
+	if opts.Name != "" {
+		b.WriteString("&name=")
+		b.WriteString(url.QueryEscape(opts.Name))
+	}
+	return b.String()
+}
+
+// VerifyURL 校验不带附加参数的本地媒体代理访问请求的签名与有效期。
 func (p *Proxy) VerifyURL(mediaID, expStr, sig string) error {
+	return p.VerifyURLWithOptions(mediaID, expStr, sig, SignOptions{})
+}
+
+// VerifyURLWithOptions 校验带附加元数据参数的签名与有效期。
+func (p *Proxy) VerifyURLWithOptions(mediaID, expStr, sig string, opts SignOptions) error {
+	opts = normalizeSignOptions(opts)
 	exp, err := strconv.ParseInt(expStr, 10, 64)
 	if err != nil || exp <= 0 {
 		return errors.New("invalid exp parameter")
@@ -200,20 +340,64 @@ func (p *Proxy) VerifyURL(mediaID, expStr, sig string) error {
 	if p.now().Unix() > exp {
 		return errors.New("signed media URL expired")
 	}
-	want := p.computeSig(mediaID, exp)
+	want := p.computeSigWithOptions(mediaID, exp, opts)
 	if !hmac.Equal([]byte(want), []byte(sig)) {
 		return errors.New("invalid media signature")
 	}
 	return nil
 }
 
-func (p *Proxy) computeSig(mediaID string, exp int64) string {
+func (p *Proxy) computeSigWithOptions(mediaID string, exp int64, opts SignOptions) string {
 	mac := hmac.New(sha256.New, p.signKey)
-	_, _ = fmt.Fprintf(mac, "%s|%d", mediaID, exp)
+	if opts.SHA256 == "" && opts.Kind == "" && opts.Name == "" {
+		_, _ = fmt.Fprintf(mac, "%s|%d", mediaID, exp)
+	} else {
+		_, _ = fmt.Fprintf(mac, "%s|%d|%s|%s|%s", mediaID, exp, opts.SHA256, opts.Kind, opts.Name)
+	}
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// ServeHTTP 处理 `GET` / `HEAD /local/v1/media/{media_id}` 请求。
+// PublicHandler 返回面向独立对外媒体域名（media.listen）的纯媒体处理器：
+// 仅暴露 `/media/{media_id}` 与 `/local/v1/media/{media_id}`，只接受 HMAC 签名链接，绝不接受共享密钥或管理端点。
+func (p *Proxy) PublicHandler() http.Handler {
+	mux := http.NewServeMux()
+	h := http.HandlerFunc(p.servePublicSigned)
+	mux.Handle("GET /media/{media_id}", h)
+	mux.Handle("GET /local/v1/media/{media_id}", h)
+	return mux
+}
+
+func (p *Proxy) servePublicSigned(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		protocol.WriteError(w, protocol.Errorf(http.StatusMethodNotAllowed, protocol.CodeInvalidRequest, false, "method %s not allowed", r.Method))
+		return
+	}
+	mediaID := r.PathValue("media_id")
+	opts, err := p.verifySignedQuery(mediaID, r.URL.Query())
+	if err != nil {
+		p.metric("rejected")
+		protocol.WriteError(w, protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "%v", err))
+		return
+	}
+	p.serveMedia(w, r, mediaID, false, opts)
+}
+
+func (p *Proxy) verifySignedQuery(mediaID string, q url.Values) (SignOptions, error) {
+	opts := normalizeSignOptions(SignOptions{
+		Kind:   adapterv1.MediaKind(q.Get("kind")),
+		Name:   q.Get("name"),
+		SHA256: q.Get("sha256"),
+	})
+	if err := p.VerifyURLWithOptions(mediaID, q.Get("exp"), q.Get("sig"), opts); err != nil {
+		return SignOptions{}, err
+	}
+	if opts.SHA256 == "" && opts.Kind == "" && opts.Name == "" {
+		opts = p.metaStore.get(mediaID)
+	}
+	return opts, nil
+}
+
+// ServeHTTP 处理 `GET` / `HEAD /local/v1/media/{media_id}` 与 `/media/{media_id}` 请求。
 // 鉴权支持两种方式：
 // 1. 内网站点后端携带 `Authorization: Bearer <shared-secret>`（永不过期，适合同源代理与历史媒体）；
 // 2. 查询参数 `?exp=<unix>&sig=<hmac>`（时效签名链接）。
@@ -223,6 +407,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mediaID := r.PathValue("media_id")
+	var opts SignOptions
 	if auth := r.Header.Get(adapterv1.HeaderAuthorization); auth != "" {
 		token, ok := strings.CutPrefix(auth, adapterv1.AuthSchemeBearer)
 		if !ok || p.secret == "" || subtle.ConstantTimeCompare([]byte(token), []byte(p.secret)) != 1 {
@@ -230,15 +415,17 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			protocol.WriteError(w, protocol.Errorf(http.StatusUnauthorized, string(adapterv1.ErrorCodeUnauthorized), false, "invalid shared secret"))
 			return
 		}
+		opts = p.metaStore.get(mediaID)
 	} else {
-		q := r.URL.Query()
-		if err := p.VerifyURL(mediaID, q.Get("exp"), q.Get("sig")); err != nil {
+		var err error
+		opts, err = p.verifySignedQuery(mediaID, r.URL.Query())
+		if err != nil {
 			p.metric("rejected")
 			protocol.WriteError(w, protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "%v", err))
 			return
 		}
 	}
-	p.serveMedia(w, r, mediaID, false)
+	p.serveMedia(w, r, mediaID, false, opts)
 }
 
 // ServeS2SHTTP 响应来自已验签白名单对端的 `GET` / `HEAD /_kizuna/v1/media/{media_id}` 请求。
@@ -248,10 +435,10 @@ func (p *Proxy) ServeS2SHTTP(w http.ResponseWriter, r *http.Request, _ string, m
 		protocol.WriteError(w, protocol.Errorf(http.StatusMethodNotAllowed, protocol.CodeInvalidRequest, false, "method %s not allowed", r.Method))
 		return
 	}
-	p.serveMedia(w, r, mediaID, true)
+	p.serveMedia(w, r, mediaID, true, SignOptions{})
 }
 
-func (p *Proxy) serveMedia(w http.ResponseWriter, r *http.Request, mediaID string, localOnly bool) {
+func (p *Proxy) serveMedia(w http.ResponseWriter, r *http.Request, mediaID string, localOnly bool, opts SignOptions) {
 	localID, domain, err := ParseMediaID(mediaID)
 	if err != nil {
 		p.metric("rejected")
@@ -281,29 +468,55 @@ func (p *Proxy) serveMedia(w http.ResponseWriter, r *http.Request, mediaID strin
 		cacheControl = "private, max-age=3600"
 	}
 
-	// 1. 优先命中本地磁盘缓存：直接由 http.ServeContent 零跨网响应 200 / 206 / 416 / HEAD。
+	// 1. 优先命中本地磁盘缓存：校验预期 SHA-256（如有）后由 http.ServeContent 零跨网响应 200 / 206 / 416 / HEAD。
 	if p.cache != nil {
 		if f, meta, ok := p.cache.open(mediaID); ok {
+			if opts.SHA256 != "" && meta.ContentSHA256 != "" && meta.ContentSHA256 != opts.SHA256 {
+				_ = f.Close()
+				p.metric("rejected")
+				protocol.WriteError(w, protocol.Errorf(http.StatusUnprocessableEntity, protocol.CodeInvalidRequest, false, "media sha256 mismatch"))
+				return
+			}
 			defer f.Close()
 			p.metric("hit")
-			serveFromSeeker(w, r, f, meta.ContentType, meta.ModTime, cacheControl)
+			serveFromSeeker(w, r, f, meta.ContentType, meta.ModTime, cacheControl, opts)
 			return
 		}
 	}
 
-	// 2. 未命中缓存：HEAD 或带 Range 请求走流式透传（若上游不支持 Range 返回 200，则自动落盘再切片返回 206）。
-	if r.Method == http.MethodHead || r.Header.Get("Range") != "" {
-		p.serveRangeOrHeadMiss(w, r, domain, localID, mediaID, cacheControl)
+	// 2. 携带预期 SHA-256 且尚未命中缓存时，先完整流式落盘校验全文件哈希，再按需服务 200/206/HEAD（ADR-0012）。
+	if opts.SHA256 != "" {
+		p.serveFullMiss(w, r, domain, localID, mediaID, cacheControl, opts)
 		return
 	}
 
-	// 3. 普通全量 GET：合并并发回源并流式写入磁盘 LRU 缓存后提供服务。
-	p.serveFullMiss(w, r, domain, localID, mediaID, cacheControl)
+	// 3. 未命中缓存且无哈希校验要求：HEAD 或带 Range 请求走流式透传。
+	if r.Method == http.MethodHead || r.Header.Get("Range") != "" {
+		p.serveRangeOrHeadMiss(w, r, domain, localID, mediaID, cacheControl, opts)
+		return
+	}
+
+	// 4. 普通全量 GET：合并并发回源并流式写入磁盘 LRU 缓存后提供服务。
+	p.serveFullMiss(w, r, domain, localID, mediaID, cacheControl, opts)
 }
 
-func serveFromSeeker(w http.ResponseWriter, r *http.Request, rs io.ReadSeeker, contentType string, modTime time.Time, cacheControl string) {
-	w.Header().Set("Content-Type", contentType)
+func writeSecurityHeaders(w http.ResponseWriter, contentType string, opts SignOptions) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", sandboxCSP)
+	if opts.Kind == adapterv1.MediaKindFile || !isInlineSafeMIME(contentType) {
+		disp := "attachment"
+		if clean := sanitizeFilename(opts.Name); clean != "" {
+			if formatted := mime.FormatMediaType("attachment", map[string]string{"filename": clean}); formatted != "" {
+				disp = formatted
+			}
+		}
+		w.Header().Set("Content-Disposition", disp)
+	}
+}
+
+func serveFromSeeker(w http.ResponseWriter, r *http.Request, rs io.ReadSeeker, contentType string, modTime time.Time, cacheControl string, opts SignOptions) {
+	w.Header().Set("Content-Type", contentType)
+	writeSecurityHeaders(w, contentType, opts)
 	w.Header().Set("Accept-Ranges", "bytes")
 	if cacheControl != "" {
 		w.Header().Set("Cache-Control", cacheControl)
@@ -337,7 +550,7 @@ func (p *Proxy) openUpstream(ctx context.Context, domain, localID, mediaID, meth
 	return status, hdr, body, nil
 }
 
-func (p *Proxy) serveRangeOrHeadMiss(w http.ResponseWriter, r *http.Request, domain, localID, mediaID, cacheControl string) {
+func (p *Proxy) serveRangeOrHeadMiss(w http.ResponseWriter, r *http.Request, domain, localID, mediaID, cacheControl string, opts SignOptions) {
 	fetchCtx, cancel := context.WithTimeout(r.Context(), p.fetchTimeout)
 	defer cancel()
 
@@ -346,7 +559,7 @@ func (p *Proxy) serveRangeOrHeadMiss(w http.ResponseWriter, r *http.Request, dom
 	if perr != nil {
 		// 部分站点后端仅注册 GET /media/{id} 未注册 HEAD：HEAD 返回 405 时自动降级为首块 Range 探测。
 		if r.Method == http.MethodHead && perr.Status == http.StatusMethodNotAllowed {
-			p.serveHeadViaRangeProbe(fetchCtx, w, r, domain, localID, mediaID, cacheControl)
+			p.serveHeadViaRangeProbe(fetchCtx, w, r, domain, localID, mediaID, cacheControl, opts)
 			return
 		}
 		protocol.WriteError(w, perr)
@@ -361,33 +574,34 @@ func (p *Proxy) serveRangeOrHeadMiss(w http.ResponseWriter, r *http.Request, dom
 			w.Header().Set("Content-Range", cr)
 		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", sandboxCSP)
 		w.Header().Set("Accept-Ranges", "bytes")
 		w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
 		return
 	}
 
 	if r.Method == http.MethodHead {
-		p.serveHeadUpstream(fetchCtx, w, domain, localID, mediaID, hdr, cacheControl)
+		p.serveHeadUpstream(fetchCtx, w, domain, localID, mediaID, hdr, cacheControl, opts)
 		return
 	}
 
 	if status == http.StatusPartialContent {
-		p.servePartialUpstream(fetchCtx, w, domain, localID, mediaID, hdr, body, cacheControl)
+		p.servePartialUpstream(fetchCtx, w, domain, localID, mediaID, hdr, body, cacheControl, opts)
 		return
 	}
 
 	// 上游未支持 Range（如旧版边车或仅返回 200 的站点）：流式落盘校验后用 http.ServeContent 切片返回 206。
-	rs, meta, perr := p.streamBodyToDisk(mediaID, hdr.Get("Content-Type"), body)
+	rs, meta, perr := p.streamBodyToDisk(mediaID, hdr.Get("Content-Type"), body, opts.SHA256)
 	if perr != nil {
 		protocol.WriteError(w, perr)
 		return
 	}
 	defer rs.Close()
 	p.metric("miss")
-	serveFromSeeker(w, r, rs, meta.ContentType, meta.ModTime, cacheControl)
+	serveFromSeeker(w, r, rs, meta.ContentType, meta.ModTime, cacheControl, opts)
 }
 
-func (p *Proxy) serveHeadUpstream(ctx context.Context, w http.ResponseWriter, domain, localID, mediaID string, hdr http.Header, cacheControl string) {
+func (p *Proxy) serveHeadUpstream(ctx context.Context, w http.ResponseWriter, domain, localID, mediaID string, hdr http.Header, cacheControl string, opts SignOptions) {
 	mediaType, perr := p.validateMIME(hdr.Get("Content-Type"))
 	if perr != nil {
 		protocol.WriteError(w, perr)
@@ -420,7 +634,7 @@ func (p *Proxy) serveHeadUpstream(ctx context.Context, w http.ResponseWriter, do
 	}
 	p.metric("miss")
 	w.Header().Set("Content-Type", mediaType)
-	w.Header().Set("X-Content-Type-Options", "nosniff")
+	writeSecurityHeaders(w, mediaType, opts)
 	w.Header().Set("Accept-Ranges", "bytes")
 	if cacheControl != "" {
 		w.Header().Set("Cache-Control", cacheControl)
@@ -431,24 +645,23 @@ func (p *Proxy) serveHeadUpstream(ctx context.Context, w http.ResponseWriter, do
 	w.WriteHeader(http.StatusOK)
 }
 
-func (p *Proxy) serveHeadViaRangeProbe(ctx context.Context, w http.ResponseWriter, r *http.Request, domain, localID, mediaID, cacheControl string) {
+func (p *Proxy) serveHeadViaRangeProbe(ctx context.Context, w http.ResponseWriter, r *http.Request, domain, localID, mediaID, cacheControl string, opts SignOptions) {
 	info, perr := p.verifyPrefix(ctx, domain, localID, mediaID)
 	if perr != nil {
 		protocol.WriteError(w, perr)
 		return
 	}
-	// verifyPrefix 若遇到不支持 Range 的上游，已将数据写入磁盘缓存，直接用缓存元数据响应 HEAD。
 	if p.cache != nil {
 		if f, meta, ok := p.cache.open(mediaID); ok {
 			defer f.Close()
 			p.metric("miss")
-			serveFromSeeker(w, r, f, meta.ContentType, meta.ModTime, cacheControl)
+			serveFromSeeker(w, r, f, meta.ContentType, meta.ModTime, cacheControl, opts)
 			return
 		}
 	}
 	p.metric("miss")
 	w.Header().Set("Content-Type", info.contentType)
-	w.Header().Set("X-Content-Type-Options", "nosniff")
+	writeSecurityHeaders(w, info.contentType, opts)
 	w.Header().Set("Accept-Ranges", "bytes")
 	if cacheControl != "" {
 		w.Header().Set("Cache-Control", cacheControl)
@@ -459,7 +672,7 @@ func (p *Proxy) serveHeadViaRangeProbe(ctx context.Context, w http.ResponseWrite
 	w.WriteHeader(http.StatusOK)
 }
 
-func (p *Proxy) servePartialUpstream(ctx context.Context, w http.ResponseWriter, domain, localID, mediaID string, hdr http.Header, body io.Reader, cacheControl string) {
+func (p *Proxy) servePartialUpstream(ctx context.Context, w http.ResponseWriter, domain, localID, mediaID string, hdr http.Header, body io.Reader, cacheControl string, opts SignOptions) {
 	mediaType, perr := p.validateMIME(hdr.Get("Content-Type"))
 	if perr != nil {
 		protocol.WriteError(w, perr)
@@ -489,7 +702,7 @@ func (p *Proxy) servePartialUpstream(ctx context.Context, w http.ResponseWriter,
 			return
 		}
 		headBuf = headBuf[:n]
-		if perr := p.validateSniff(headBuf); perr != nil {
+		if perr := p.validateSniff(mediaType, headBuf); perr != nil {
 			protocol.WriteError(w, perr)
 			return
 		}
@@ -501,11 +714,12 @@ func (p *Proxy) servePartialUpstream(ctx context.Context, w http.ResponseWriter,
 		}
 	}
 
-	// 若该 206 实际覆盖了整个文件 [0, total-1] 且可放入缓存，边向客户端透传边落盘，后续拖动和重播直接命中本地缓存。
+	// 若该 206 实际覆盖了整个文件 [0, total-1] 且可放入缓存，边向客户端透传边落盘并计算内容哈希。
 	var (
 		teeFile *os.File
 		teePath string
 		teeOK   bool
+		hasher  = sha256.New()
 	)
 	if p.cache != nil && start == 0 && end == total-1 && total <= p.cache.maxBytes {
 		if tf, err := p.cache.createTemp(); err == nil {
@@ -513,6 +727,7 @@ func (p *Proxy) servePartialUpstream(ctx context.Context, w http.ResponseWriter,
 			teePath = tf.Name()
 			teeOK = true
 			if len(headBuf) > 0 {
+				_, _ = hasher.Write(headBuf)
 				if _, err := teeFile.Write(headBuf); err != nil {
 					teeOK = false
 				}
@@ -533,7 +748,7 @@ func (p *Proxy) servePartialUpstream(ctx context.Context, w http.ResponseWriter,
 	w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, total))
 	w.Header().Set("Content-Length", strconv.FormatInt(partLen, 10))
 	w.Header().Set("Accept-Ranges", "bytes")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
+	writeSecurityHeaders(w, mediaType, opts)
 	if cacheControl != "" {
 		w.Header().Set("Cache-Control", cacheControl)
 	}
@@ -552,7 +767,7 @@ func (p *Proxy) servePartialUpstream(ctx context.Context, w http.ResponseWriter,
 		src := io.LimitReader(body, remaining)
 		dst := io.Writer(w)
 		if teeOK && teeFile != nil {
-			dst = io.MultiWriter(w, teeFile)
+			dst = io.MultiWriter(w, teeFile, hasher)
 		}
 		buf := make([]byte, copyBufSize)
 		n, err := io.CopyBuffer(dst, src, buf)
@@ -564,7 +779,8 @@ func (p *Proxy) servePartialUpstream(ctx context.Context, w http.ResponseWriter,
 	if teeOK && teeFile != nil && written == total {
 		if err := teeFile.Close(); err == nil {
 			teeFile = nil
-			if stored, err := p.cache.put(mediaID, mediaType, teePath, total, p.now()); err == nil && stored {
+			contentSHA := hex.EncodeToString(hasher.Sum(nil))
+			if stored, err := p.cache.put(mediaID, mediaType, contentSHA, teePath, total, p.now()); err == nil && stored {
 				teePath = ""
 			}
 		}
@@ -602,7 +818,7 @@ func (p *Proxy) verifyPrefix(ctx context.Context, domain, localID, mediaID strin
 			p.metric("error")
 			return verifiedInfo{}, protocol.Errorf(http.StatusBadGateway, protocol.CodeNetwork, true, "read media prefix: %v", err)
 		}
-		if perr := p.validateSniff(buf[:n]); perr != nil {
+		if perr := p.validateSniff(mediaType, buf[:n]); perr != nil {
 			return verifiedInfo{}, perr
 		}
 		info := verifiedInfo{contentType: mediaType, totalSize: total, expiresAt: p.now().Add(verifiedTTL)}
@@ -612,7 +828,7 @@ func (p *Proxy) verifyPrefix(ctx context.Context, domain, localID, mediaID strin
 
 	if status == http.StatusOK {
 		// 上游不支持 Range：直接将本次 200 流落盘并完成全量校验，避免浪费传输。
-		rs, meta, perr := p.streamBodyToDisk(mediaID, hdr.Get("Content-Type"), body)
+		rs, meta, perr := p.streamBodyToDisk(mediaID, hdr.Get("Content-Type"), body, "")
 		if perr != nil {
 			return verifiedInfo{}, perr
 		}
@@ -628,12 +844,17 @@ func (p *Proxy) verifyPrefix(ctx context.Context, domain, localID, mediaID strin
 
 var errTooLargeForCache = errors.New("media exceeds cache capacity")
 
-func (p *Proxy) serveFullMiss(w http.ResponseWriter, r *http.Request, domain, localID, mediaID, cacheControl string) {
-	// 合并同一 media_id 的并发回源，避免多路同时拉取大文件。
-	fetchErr := p.flights.do(r.Context(), mediaID, func(bgCtx context.Context) error {
+func (p *Proxy) serveFullMiss(w http.ResponseWriter, r *http.Request, domain, localID, mediaID, cacheControl string, opts SignOptions) {
+	// 合并同一 media_id（及预期哈希）的并发回源，避免多路同时拉取大文件。
+	flightKey := mediaID + "|" + opts.SHA256
+	fetchErr := p.flights.do(r.Context(), flightKey, func(bgCtx context.Context) error {
 		if p.cache != nil {
-			if f, _, ok := p.cache.open(mediaID); ok {
+			if f, meta, ok := p.cache.open(mediaID); ok {
 				_ = f.Close()
+				if opts.SHA256 != "" && meta.ContentSHA256 != "" && meta.ContentSHA256 != opts.SHA256 {
+					p.metric("rejected")
+					return protocol.Errorf(http.StatusUnprocessableEntity, protocol.CodeInvalidRequest, false, "media sha256 mismatch")
+				}
 				return nil
 			}
 		}
@@ -648,7 +869,7 @@ func (p *Proxy) serveFullMiss(w http.ResponseWriter, r *http.Request, domain, lo
 			p.metric("error")
 			return protocol.Errorf(http.StatusBadGateway, protocol.CodeNetwork, true, "unexpected upstream status %d", status)
 		}
-		rs, meta, stored, perr := p.streamBodyToDiskDetail(mediaID, hdr.Get("Content-Type"), body)
+		rs, meta, stored, perr := p.streamBodyToDiskDetail(mediaID, hdr.Get("Content-Type"), body, opts.SHA256)
 		if perr != nil {
 			return perr
 		}
@@ -661,8 +882,7 @@ func (p *Proxy) serveFullMiss(w http.ResponseWriter, r *http.Request, domain, lo
 	})
 
 	if errors.Is(fetchErr, errTooLargeForCache) {
-		// 文件合法（<= maxFileBytes）但单文件大于 maxCacheBytes：直接流式透传，不占用磁盘缓存。
-		p.streamDirectUncached(w, r, domain, localID, mediaID, cacheControl)
+		p.streamDirectUncached(w, r, domain, localID, mediaID, cacheControl, opts)
 		return
 	}
 	if fetchErr != nil {
@@ -677,16 +897,21 @@ func (p *Proxy) serveFullMiss(w http.ResponseWriter, r *http.Request, domain, lo
 	if p.cache != nil {
 		if f, meta, ok := p.cache.open(mediaID); ok {
 			defer f.Close()
+			if opts.SHA256 != "" && meta.ContentSHA256 != "" && meta.ContentSHA256 != opts.SHA256 {
+				p.metric("rejected")
+				protocol.WriteError(w, protocol.Errorf(http.StatusUnprocessableEntity, protocol.CodeInvalidRequest, false, "media sha256 mismatch"))
+				return
+			}
 			p.metric("miss")
-			serveFromSeeker(w, r, f, meta.ContentType, meta.ModTime, cacheControl)
+			serveFromSeeker(w, r, f, meta.ContentType, meta.ModTime, cacheControl, opts)
 			return
 		}
 	}
 	// 极端情况：刚写入即被并发淘汰，直接走流式回源。
-	p.streamDirectUncached(w, r, domain, localID, mediaID, cacheControl)
+	p.streamDirectUncached(w, r, domain, localID, mediaID, cacheControl, opts)
 }
 
-func (p *Proxy) streamDirectUncached(w http.ResponseWriter, r *http.Request, domain, localID, mediaID, cacheControl string) {
+func (p *Proxy) streamDirectUncached(w http.ResponseWriter, r *http.Request, domain, localID, mediaID, cacheControl string, opts SignOptions) {
 	fetchCtx, cancel := context.WithTimeout(r.Context(), p.fetchTimeout)
 	defer cancel()
 	status, hdr, body, perr := p.openUpstream(fetchCtx, domain, localID, mediaID, http.MethodGet, "")
@@ -700,14 +925,14 @@ func (p *Proxy) streamDirectUncached(w http.ResponseWriter, r *http.Request, dom
 		protocol.WriteError(w, protocol.Errorf(http.StatusBadGateway, protocol.CodeNetwork, true, "unexpected upstream status %d", status))
 		return
 	}
-	rs, meta, perr := p.streamBodyToDisk(mediaID, hdr.Get("Content-Type"), body)
+	rs, meta, perr := p.streamBodyToDisk(mediaID, hdr.Get("Content-Type"), body, opts.SHA256)
 	if perr != nil {
 		protocol.WriteError(w, perr)
 		return
 	}
 	defer rs.Close()
 	p.metric("miss")
-	serveFromSeeker(w, r, rs, meta.ContentType, meta.ModTime, cacheControl)
+	serveFromSeeker(w, r, rs, meta.ContentType, meta.ModTime, cacheControl, opts)
 }
 
 type readSeekCloser interface {
@@ -715,14 +940,14 @@ type readSeekCloser interface {
 	io.Closer
 }
 
-func (p *Proxy) streamBodyToDisk(mediaID, rawContentType string, body io.Reader) (readSeekCloser, cacheMeta, *protocol.Error) {
-	rs, meta, _, perr := p.streamBodyToDiskDetail(mediaID, rawContentType, body)
+func (p *Proxy) streamBodyToDisk(mediaID, rawContentType string, body io.Reader, expectedSHA256 string) (readSeekCloser, cacheMeta, *protocol.Error) {
+	rs, meta, _, perr := p.streamBodyToDiskDetail(mediaID, rawContentType, body, expectedSHA256)
 	return rs, meta, perr
 }
 
-// streamBodyToDiskDetail 流式读取上游响应体写入临时文件，同步完成 MIME、首 512 字节嗅探与 maxFileBytes 校验；
-// 落盘后若大小允许则原子提交到磁盘 LRU 缓存，否则返回关闭时自动删除的临时文件句柄。
-func (p *Proxy) streamBodyToDiskDetail(mediaID, rawContentType string, body io.Reader) (readSeekCloser, cacheMeta, bool, *protocol.Error) {
+// streamBodyToDiskDetail 流式读取上游响应体写入临时文件，同步完成 MIME、首 512 字节嗅探、maxFileBytes 与可选 SHA-256 校验；
+// 落盘后若大小允许则按内容哈希去重原子提交到磁盘 LRU 缓存，否则返回关闭时自动删除的临时文件句柄。
+func (p *Proxy) streamBodyToDiskDetail(mediaID, rawContentType string, body io.Reader, expectedSHA256 string) (readSeekCloser, cacheMeta, bool, *protocol.Error) {
 	mediaType, perr := p.validateMIME(rawContentType)
 	if perr != nil {
 		return nil, cacheMeta{}, false, perr
@@ -738,7 +963,7 @@ func (p *Proxy) streamBodyToDiskDetail(mediaID, rawContentType string, body io.R
 		p.metric("rejected")
 		return nil, cacheMeta{}, false, protocol.Errorf(http.StatusRequestEntityTooLarge, protocol.CodePayloadTooLarge, false, "media exceeds max file size %d bytes", p.maxFileBytes)
 	}
-	if perr := p.validateSniff(headBuf); perr != nil {
+	if perr := p.validateSniff(mediaType, headBuf); perr != nil {
 		return nil, cacheMeta{}, false, perr
 	}
 
@@ -753,8 +978,10 @@ func (p *Proxy) streamBodyToDiskDetail(mediaID, rawContentType string, body io.R
 		_ = os.Remove(tmpPath)
 	}
 
+	hasher := sha256.New()
 	var total int64
 	if headN > 0 {
+		_, _ = hasher.Write(headBuf)
 		n, err := tmpFile.Write(headBuf)
 		if err != nil {
 			cleanup()
@@ -766,7 +993,7 @@ func (p *Proxy) streamBodyToDiskDetail(mediaID, rawContentType string, body io.R
 	if headErr == nil {
 		remainLimit := p.maxFileBytes - total + 1
 		buf := make([]byte, copyBufSize)
-		n, err := io.CopyBuffer(tmpFile, io.LimitReader(body, remainLimit), buf)
+		n, err := io.CopyBuffer(io.MultiWriter(tmpFile, hasher), io.LimitReader(body, remainLimit), buf)
 		if err != nil {
 			cleanup()
 			p.metric("error")
@@ -780,8 +1007,15 @@ func (p *Proxy) streamBodyToDiskDetail(mediaID, rawContentType string, body io.R
 		}
 	}
 
+	actualSHA := hex.EncodeToString(hasher.Sum(nil))
+	if expectedSHA256 != "" && actualSHA != strings.ToLower(strings.TrimSpace(expectedSHA256)) {
+		cleanup()
+		p.metric("rejected")
+		return nil, cacheMeta{}, false, protocol.Errorf(http.StatusUnprocessableEntity, protocol.CodeInvalidRequest, false, "media sha256 mismatch: expected %s got %s", expectedSHA256, actualSHA)
+	}
+
 	now := p.now().Truncate(time.Second)
-	meta := cacheMeta{MediaID: mediaID, ContentType: mediaType, Size: total, ModTime: now}
+	meta := cacheMeta{MediaID: mediaID, ContentType: mediaType, ContentSHA256: actualSHA, Size: total, ModTime: now}
 	p.verified.set(mediaID, verifiedInfo{contentType: mediaType, totalSize: total, expiresAt: p.now().Add(verifiedTTL)})
 
 	if err := tmpFile.Close(); err != nil {
@@ -790,7 +1024,7 @@ func (p *Proxy) streamBodyToDiskDetail(mediaID, rawContentType string, body io.R
 		return nil, cacheMeta{}, false, protocol.Errorf(http.StatusInternalServerError, protocol.CodeInternalError, true, "close temp media file: %v", err)
 	}
 
-	if stored, err := p.cache.put(mediaID, mediaType, tmpPath, total, now); err == nil && stored {
+	if stored, err := p.cache.put(mediaID, mediaType, actualSHA, tmpPath, total, now); err == nil && stored {
 		if f, cachedMeta, ok := p.cache.open(mediaID); ok {
 			return f, cachedMeta, true, nil
 		}
@@ -816,12 +1050,6 @@ func (p *Proxy) classifyFetchError(err error) *protocol.Error {
 		}
 		return pe
 	}
-	// 适配接口错误（site.Error）通过 Status/Retryable 映射，保持 HTTP 状态准确（如 404 / 405 / 413）。
-	type statusError interface {
-		Error() string
-	}
-	_ = statusError(err)
-	// 检查是否包含 405（站点未实现 HEAD）等标准错误文本，或通过接口提取状态码。
 	if se, ok := extractHTTPStatus(err); ok {
 		switch se.status {
 		case http.StatusNotFound:
@@ -862,12 +1090,7 @@ func extractHTTPStatus(err error) (httpStatusInfo, bool) {
 }
 
 func (p *Proxy) validateMIME(contentType string) (string, *protocol.Error) {
-	mediaType, _, err := mime.ParseMediaType(contentType)
-	if err != nil {
-		mediaType = strings.ToLower(strings.TrimSpace(contentType))
-	} else {
-		mediaType = strings.ToLower(mediaType)
-	}
+	mediaType := normalizeMIME(contentType)
 	if !p.allowedMIME[mediaType] {
 		p.metric("rejected")
 		return "", protocol.Errorf(http.StatusUnsupportedMediaType, protocol.CodeInvalidRequest, false, "media type %q is not allowed", mediaType)
@@ -875,8 +1098,10 @@ func (p *Proxy) validateMIME(contentType string) (string, *protocol.Error) {
 	return mediaType, nil
 }
 
-func (p *Proxy) validateSniff(head []byte) *protocol.Error {
-	if len(head) == 0 {
+// validateSniff 防止将 HTML/SVG/JS 伪装成安全内联图片/音视频 MIME；
+// 若运维在白名单中显式放行了非内联类型（如 text/html、image/svg+xml），则允许通过但由 writeSecurityHeaders 强制附件下载。
+func (p *Proxy) validateSniff(mediaType string, head []byte) *protocol.Error {
+	if len(head) == 0 || !isInlineSafeMIME(mediaType) {
 		return nil
 	}
 	sniffed := strings.ToLower(http.DetectContentType(head))
@@ -919,7 +1144,7 @@ func parseContentRange(raw string) (start, end, total int64, ok bool) {
 	return start, end, total, true
 }
 
-// CacheStats 返回当前磁盘缓存条目数与字节占用（供测试与指标使用）。
+// CacheStats 返回当前磁盘缓存条目数与去重后的字节占用（供测试与指标使用）。
 func (p *Proxy) CacheStats() (items int, usedBytes int64) {
 	if p.cache == nil {
 		return 0, 0

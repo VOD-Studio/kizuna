@@ -9,6 +9,7 @@ import (
 	adapterv1 "github.com/VOD-Studio/kizuna/adapter/v1"
 	"github.com/VOD-Studio/kizuna/internal/fedid"
 	"github.com/VOD-Studio/kizuna/internal/protocol"
+	"github.com/VOD-Studio/kizuna/internal/s2s"
 	"github.com/VOD-Studio/kizuna/internal/site"
 	"github.com/VOD-Studio/kizuna/internal/store"
 )
@@ -61,6 +62,14 @@ func (e *Engine) Submit(ctx context.Context, origin, roomID string, ev protocol.
 		e.metrics.ObserveBlocked(kind)
 		e.log.Info("rejected submit from blocked sender", "kind", kind, "sender", ev.Sender, "origin", origin, "room", roomID)
 		return protocol.Event{}, protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "sender is blocked")
+	}
+	if e.userSubmitLimiter != nil {
+		if ok, wait := e.userSubmitLimiter.Allow(ev.Sender); !ok {
+			e.metrics.ObserveRateLimited(s2s.GroupUserSubmit)
+			pe := protocol.Errorf(http.StatusTooManyRequests, protocol.CodeRateLimited, true, "user %s submit rate limit exceeded", ev.Sender)
+			pe.RetryAfter = wait
+			return protocol.Event{}, pe
+		}
 	}
 
 	// 进入写事务前解析邀请/加入目标的机器人标识，避免事务内发起网络请求。

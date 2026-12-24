@@ -110,7 +110,11 @@ func (c *Client) OpenMedia(ctx context.Context, domain, mediaID, method, rangeHe
 		if err != nil {
 			return 0, nil, nil, protocol.Errorf(resp.StatusCode, protocol.CodeNetwork, true, "read media error response: %v", err)
 		}
-		return 0, nil, nil, protocol.DecodeError(resp.StatusCode, raw)
+		pe := protocol.DecodeError(resp.StatusCode, raw)
+		if ra := resp.Header.Get("Retry-After"); ra != "" {
+			pe.RetryAfter = protocol.ParseRetryAfter(ra, time.Now())
+		}
+		return 0, nil, nil, pe
 	}
 }
 
@@ -172,7 +176,11 @@ func (c *Client) do(ctx context.Context, domain, method, path string, query url.
 		return protocol.Errorf(resp.StatusCode, protocol.CodePayloadTooLarge, false, "response exceeds %d bytes", maxResponseBytes)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return protocol.DecodeError(resp.StatusCode, raw)
+		pe := protocol.DecodeError(resp.StatusCode, raw)
+		if ra := resp.Header.Get("Retry-After"); ra != "" {
+			pe.RetryAfter = protocol.ParseRetryAfter(ra, time.Now())
+		}
+		return pe
 	}
 	if out != nil {
 		if err := json.Unmarshal(raw, out); err != nil {

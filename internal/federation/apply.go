@@ -278,8 +278,10 @@ func (e *Engine) applyMessage(ctx context.Context, local string, ev protocol.Eve
 		threadRoot       string
 		resolvedMentions *adapterv1.ResolvedMentions
 	)
-	if (known && !e.capable(info.Capability)) || (extractForwarded(content) != nil && !e.capable(adapterv1.CapabilityExtForward)) {
-		// 本站未启用对应能力（含转发标记 ext.forward）：按 ADR-0004/ADR-0013 以回退文本降级为纯文本消息。
+	if (known && !e.capable(info.Capability)) ||
+		(extractForwarded(content) != nil && !e.capable(adapterv1.CapabilityExtForward)) ||
+		!e.capableForMediaItems(eventType, content) {
+		// 本站未启用对应能力（含转发标记 ext.forward 或文件/语音媒体能力）：按 ADR-0004/ADR-0012/ADR-0013 以回退文本降级为纯文本消息。
 		eventType, content = adapterv1.EventMessageText, mustJSON(adapterv1.TextMessageContent{Body: ev.FallbackText})
 	} else {
 		content = e.rewriteInboundMediaContent(eventType, content)

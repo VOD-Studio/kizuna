@@ -23,6 +23,7 @@ type Metrics struct {
 	mediaMiss      atomic.Uint64
 	mediaRejected  atomic.Uint64
 	mediaError     atomic.Uint64
+	rateLimited    map[string]*atomic.Uint64
 
 	histMu      sync.Mutex
 	bucketCount []uint64
@@ -30,9 +31,29 @@ type Metrics struct {
 	histCount   uint64
 }
 
+// rateLimitMetricGroups 定义 Prometheus 暴露的限流分组顺序。
+var rateLimitMetricGroups = []string{"submit", "deliver", "backfill", "ephemeral", "media", "profile", "user_submit"}
+
 // NewMetrics 创建指标收集器。
 func NewMetrics() *Metrics {
-	return &Metrics{bucketCount: make([]uint64, len(deliveryBuckets))}
+	rl := make(map[string]*atomic.Uint64, len(rateLimitMetricGroups))
+	for _, g := range rateLimitMetricGroups {
+		rl[g] = &atomic.Uint64{}
+	}
+	return &Metrics{
+		bucketCount: make([]uint64, len(deliveryBuckets)),
+		rateLimited: rl,
+	}
+}
+
+// ObserveRateLimited 记录一次按分组触发的限流拒绝（ADR-0011）。
+func (m *Metrics) ObserveRateLimited(group string) {
+	if m == nil {
+		return
+	}
+	if c, ok := m.rateLimited[group]; ok {
+		c.Add(1)
+	}
 }
 
 // ObserveDelivery 记录一次 S2S 投递耗时与结果。
@@ -142,6 +163,16 @@ func (m *Metrics) WritePrometheus(w io.Writer, stats Stats) {
 	fmt.Fprintf(w, "kizuna_media_proxy_requests_total{result=\"miss\"} %d\n", m.mediaMiss.Load())
 	fmt.Fprintf(w, "kizuna_media_proxy_requests_total{result=\"rejected\"} %d\n", m.mediaRejected.Load())
 	fmt.Fprintf(w, "kizuna_media_proxy_requests_total{result=\"error\"} %d\n", m.mediaError.Load())
+
+	fmt.Fprintln(w, "# HELP kizuna_rate_limited_total Total inbound S2S requests or user submissions rejected by rate limiting.")
+	fmt.Fprintln(w, "# TYPE kizuna_rate_limited_total counter")
+	for _, g := range rateLimitMetricGroups {
+		var v uint64
+		if c, ok := m.rateLimited[g]; ok {
+			v = c.Load()
+		}
+		fmt.Fprintf(w, "kizuna_rate_limited_total{group=\"%s\"} %d\n", g, v)
+	}
 
 	m.histMu.Lock()
 	buckets := make([]uint64, len(m.bucketCount))

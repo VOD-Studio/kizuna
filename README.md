@@ -23,9 +23,9 @@ Kizuna 采用**房间归属制**（每个联邦房间只由一方权威持有，
 | 模块 | 能力 |
 |---|---|
 | 核心与可靠性 | RFC 9421 签名防重放、白名单、持有方定序、退避投递、缺口/宕机补发、可从站点重建的 ID 映射、`VACUUM INTO` 定时快照 |
-| 富消息与扩展 | 多图/视频与贴纸（磁盘流式媒体代理、Range 206 与 Bearer/签名双鉴权）、群资料与准入策略全量快照同步、机器人成员标识与房间准入控制、结构化提及与 `@全体` 校验、流式草稿（节流合并与最终消息取代）、转发标记（不含联邦地址）与话题线程、跨站引用与缺失降级、持有方确认的编辑与撤回、纯文本与自定义图片表情反应按序收敛、拍一拍、持有方创建/计票/自动截止的投票、头像与昵称资料推送及 TTL/手动刷新、命名空间扩展与 `fallback_text` 能力降级 |
+| 富消息与扩展 | 多图/视频/音频/语音/文件与贴纸（按 SHA-256 校验与去重的磁盘流式媒体代理、缩略图、安全下载头、独立对外媒体域名、接收策略公开与拒收占位、Range 206 与 Bearer/签名双鉴权）、群资料与准入策略全量快照同步、机器人成员标识与房间准入控制、结构化提及与 `@全体` 校验、流式草稿（节流合并与最终消息取代）、转发标记（不含联邦地址）与话题线程、跨站引用与缺失降级、持有方确认的编辑与撤回、纯文本与自定义图片表情反应按序收敛、拍一拍、持有方创建/计票/自动截止的投票、头像与昵称资料推送及 TTL/手动刷新、命名空间扩展与 `fallback_text` 能力降级 |
 | 私聊与实时状态 | 发起方持有的跨站私聊（校验共同联邦房间与接收方开关）、已读水位（断线最终一致、关闭开关不出站）、正在输入与在线状态（瞬态通道不补发、关闭开关不出站、不外发离线时间） |
-| 治理、隐私与运维 | 持有方踢人/禁言（含时长）/角色变更/撤销邀请广播、用户与整站屏蔽（解封自动补发）、账号注销匿名化（保留历史消息）、退出联邦只读归档、内网管理接口与运维 CLI、Prometheus `/metrics` |
+| 治理、隐私与运维 | 持有方内容上限与 `well-known` 上限声明、入站按对端 × 端点分组令牌桶限流与 `Retry-After`、持有方单用户提交限流、持有方踢人/禁言（含时长）/角色变更/撤销邀请广播、用户与整站屏蔽（解封自动补发）、账号注销匿名化（保留历史消息）、退出联邦只读归档、内网管理接口与运维 CLI、Prometheus `/metrics` |
 
 ## 站点接入流程
 
@@ -38,7 +38,7 @@ Kizuna 采用**房间归属制**（每个联邦房间只由一方权威持有，
    - 使用 AI Coding Agent 接入现有站点时，可直接喂给它根目录 [llms.txt](llms.txt)，或安装随仓提供的接入技能 [skills/kizuna-adapter-integration/SKILL.md](skills/kizuna-adapter-integration/SKILL.md)。
 2. **用黑盒一致性测试套件验收**
    ```bash
-   # 先用内置参考站点确认套件本身正常（29 项用例）
+   # 先用内置参考站点确认套件本身正常（38 项用例）
    kizuna conformance --refsite
 
    # 验收你的站点适配接口，可按 --groups 逐组调试并输出 JSON 报告
@@ -98,6 +98,6 @@ make check    # 依次执行 fmt-check、tidy-check、go vet、golangci-lint 与
 | [api/adapter/v1/openapi.yaml](api/adapter/v1/openapi.yaml) | 站点适配接口 v1 完整 OpenAPI 3.1 规范 |
 | [docs/protocol/v1.md](docs/protocol/v1.md) | 服务器间协议 v1 端点、事件信封、签名与错误码 |
 | [CONTEXT.md](CONTEXT.md) | 全仓库统一领域术语表 |
-| [docs/README.md](docs/README.md) | 全部 ADR（0001–0009）、发版手册与文档索引 |
+| [docs/README.md](docs/README.md) | 全部 ADR、发版手册与文档索引 |
 | [llms.txt](llms.txt) | 面向 LLM / AI Agent 的高密度站点接入单页手册 |
 | [skills/kizuna-adapter-integration/SKILL.md](skills/kizuna-adapter-integration/SKILL.md) | 可直接安装的站点适配器 AI 接入工作流 Skill |

@@ -646,7 +646,7 @@ func (e *Engine) userDeliverStep(ctx context.Context, peer string) bool {
 		_ = e.store.Update(ctx, func(tx store.Tx) error {
 			for _, item := range due {
 				item.Attempts++
-				item.NextAttemptAt = now.Add(e.backoff(item.Attempts))
+				item.NextAttemptAt = now.Add(e.retryDelay(item.Attempts, pe.RetryAfter))
 				item.LastError = pe.Error()
 				if err := tx.UpdateUserDelivery(ctx, item); err != nil {
 					return err

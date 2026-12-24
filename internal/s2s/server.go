@@ -34,6 +34,7 @@ type Server struct {
 	verifier  *Verifier
 	handler   Handler
 	wellKnown func() protocol.WellKnown
+	limiter   *GroupLimiter
 	log       *slog.Logger
 }
 
@@ -42,17 +43,22 @@ func NewServer(v *Verifier, h Handler, wellKnown func() protocol.WellKnown, log 
 	return &Server{verifier: v, handler: h, wellKnown: wellKnown, log: log}
 }
 
+// SetRateLimiter 挂载按对端 × 端点分组的入站令牌桶限流器（ADR-0011）。
+func (s *Server) SetRateLimiter(limiter *GroupLimiter) {
+	s.limiter = limiter
+}
+
 // Routes 返回挂载全部端点的 http.Handler。
 func (s *Server) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+protocol.WellKnownPath, s.handleWellKnown)
-	mux.HandleFunc("POST "+protocol.PathPrefix+"/rooms/{room}/submit", s.signed(maxSubmitBody, s.handleSubmit))
-	mux.HandleFunc("POST "+protocol.PathPrefix+"/events/deliver", s.signed(maxDeliverBody, s.handleDeliver))
-	mux.HandleFunc("GET "+protocol.PathPrefix+"/rooms/{room}/backfill", s.signed(0, s.handleBackfill))
-	mux.HandleFunc("GET "+protocol.PathPrefix+"/users/{user}/profile", s.signed(0, s.handleProfile))
-	mux.HandleFunc("GET "+protocol.PathPrefix+"/media/{media_id}", s.signed(0, s.handleMedia))
-	mux.HandleFunc("POST "+protocol.PathPrefix+"/ephemeral", s.signed(64<<10, s.handleEphemeral))
-	mux.HandleFunc("POST "+protocol.PathPrefix+"/dm/open", s.signed(64<<10, s.handleDMOpen))
+	mux.HandleFunc("POST "+protocol.PathPrefix+"/rooms/{room}/submit", s.signed(GroupSubmit, maxSubmitBody, s.handleSubmit))
+	mux.HandleFunc("POST "+protocol.PathPrefix+"/events/deliver", s.signed(GroupDeliver, maxDeliverBody, s.handleDeliver))
+	mux.HandleFunc("GET "+protocol.PathPrefix+"/rooms/{room}/backfill", s.signed(GroupBackfill, 0, s.handleBackfill))
+	mux.HandleFunc("GET "+protocol.PathPrefix+"/users/{user}/profile", s.signed(GroupProfile, 0, s.handleProfile))
+	mux.HandleFunc("GET "+protocol.PathPrefix+"/media/{media_id}", s.signed(GroupMedia, 0, s.handleMedia))
+	mux.HandleFunc("POST "+protocol.PathPrefix+"/ephemeral", s.signed(GroupEphemeral, 64<<10, s.handleEphemeral))
+	mux.HandleFunc("POST "+protocol.PathPrefix+"/dm/open", s.signed(GroupSubmit, 64<<10, s.handleDMOpen))
 	mux.HandleFunc(protocol.PathPrefix+"/", func(w http.ResponseWriter, _ *http.Request) {
 		protocol.WriteError(w, protocol.Errorf(http.StatusNotFound, protocol.CodeInvalidRequest, false, "endpoint not supported by this server version"))
 	})
@@ -66,7 +72,7 @@ func (s *Server) handleWellKnown(w http.ResponseWriter, _ *http.Request) {
 
 type signedHandler func(w http.ResponseWriter, r *http.Request, origin string, body []byte)
 
-func (s *Server) signed(maxBody int64, next signedHandler) http.HandlerFunc {
+func (s *Server) signed(group string, maxBody int64, next signedHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		limit := maxBody
 		if limit == 0 {
@@ -87,6 +93,20 @@ func (s *Server) signed(maxBody int64, next signedHandler) http.HandlerFunc {
 			s.log.Warn("rejected server-to-server request", "path", r.URL.Path, "code", perr.Code, "reason", perr.Message)
 			protocol.WriteError(w, perr)
 			return
+		}
+		if s.limiter != nil {
+			if ok, wait := s.limiter.Allow(origin, group); !ok {
+				if group == GroupEphemeral {
+					// 瞬态通道超限直接静默丢弃并返回 204（ADR-0011）。
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				pe := protocol.Errorf(http.StatusTooManyRequests, protocol.CodeRateLimited, true, "rate limit exceeded for group %s", group)
+				pe.RetryAfter = wait
+				s.log.Warn("rate limited server-to-server request", "peer", origin, "group", group, "retry_after", wait)
+				protocol.WriteError(w, pe)
+				return
+			}
 		}
 		next(w, r, origin, body)
 	}

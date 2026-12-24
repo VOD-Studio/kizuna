@@ -12,7 +12,7 @@ description: Use when integrating an existing chat site backend (any language) w
 - 精简全局手册：Kizuna 仓库根目录 `llms.txt`
 - 完整 HTTP 契约：`api/adapter/v1/openapi.yaml`
 - Go 站点直接引用零依赖类型包：`go get github.com/VOD-Studio/kizuna/adapter/v1`
-- 参考实现（全套 29 项用例全绿）：`conformance/refsite/`
+- 参考实现（全套 38 项用例全绿）：`conformance/refsite/`
 
 ## 实施步骤
 
@@ -70,6 +70,10 @@ description: Use when integrating an existing chat site backend (any language) w
   - `POST /rooms/{room_id}/messages` 与 `PATCH /rooms/{room_id}/messages/{federation_id}` 支持读取边车解析后的 `resolved_mentions`（编辑时按 `added_users` / `added_room` 决定通知，避免重复打扰）
   - `POST /rooms/{room_id}/ephemeral` 支持 `kind: "draft"`（按 `rev` 单调保留最大帧，`cancelled` 或 `ttl_ms` 到期清除）；`POST /rooms/{room_id}/messages` 按 `txn_id` 取代同发送者的草稿
   - `POST /rooms/{room_id}/messages` 持久化 `thread_root_federation_id` 与 `forwarded`（转发消息不含联邦地址，媒体由转发方重新托管）
+
+- **阶段 G — 内容上限拒绝回调与文件/语音媒体扩展**（按实现追加 `core.media.file`、`core.media.voice`）
+  - `POST /rooms/{room_id}/messages/reject`（可选，接收持有方永久拒绝如 `CONTENT_TOO_LARGE` 的错误码与原因，按 `txn_id` 幂等返回 `204`，不回流发件箱）
+  - `kizuna.message.media` 的 `items[]` 支持 `kind`（`image`/`video`/`audio`/`voice`/`file`）、`name`、`duration_ms`、`waveform`、`sha256`、`thumbnail` 及超限拒收占位 `unavailable` / `unavailable_reason`（保留文件名与大小展示占位卡片，不影响同消息其他合规条目）
 
 ### 第 4 步：对接边车本地接口（站点 → 边车 `8449`）
 

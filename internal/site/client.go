@@ -196,6 +196,11 @@ func (c *Client) AckMessage(ctx context.Context, localRoomID string, req adapter
 	return out, c.do(ctx, http.MethodPost, roomPath(localRoomID, "/messages/ack"), req, &out)
 }
 
+// RejectMessage 将持有方永久性拒绝提交的错误码与原因回传给发送方站点（ADR-0011）。
+func (c *Client) RejectMessage(ctx context.Context, localRoomID string, req adapterv1.RejectMessageRequest) error {
+	return c.do(ctx, http.MethodPost, roomPath(localRoomID, "/messages/reject"), req, nil, http.StatusNoContent)
+}
+
 // ListRoomMessages 分页列出房间内已持久化的联邦消息映射。
 func (c *Client) ListRoomMessages(ctx context.Context, localRoomID, after string, limit int) (adapterv1.MessageListResponse, error) {
 	var out adapterv1.MessageListResponse

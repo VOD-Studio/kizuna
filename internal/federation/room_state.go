@@ -175,6 +175,12 @@ func (e *Engine) validateRoomSnapshotOwner(ctx context.Context, tx store.Tx, roo
 		if err := json.Unmarshal(ev.Content, &p); err != nil || strings.TrimSpace(p.Name) == "" {
 			return protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "room.update requires a non-empty name")
 		}
+		if e.limits.MaxRoomNameBytes > 0 && len(p.Name) > e.limits.MaxRoomNameBytes {
+			return protocol.Errorf(http.StatusUnprocessableEntity, protocol.CodeContentTooLarge, false, "room name exceeds max %d bytes", e.limits.MaxRoomNameBytes)
+		}
+		if e.limits.MaxRoomTopicBytes > 0 && len(p.Topic) > e.limits.MaxRoomTopicBytes {
+			return protocol.Errorf(http.StatusUnprocessableEntity, protocol.CodeContentTooLarge, false, "room topic exceeds max %d bytes", e.limits.MaxRoomTopicBytes)
+		}
 		if p.AvatarMediaID != "" {
 			if _, _, err := media.ParseMediaID(p.AvatarMediaID); err != nil {
 				return protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "invalid room avatar_media_id: %v", err)

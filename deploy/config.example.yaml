@@ -65,5 +65,39 @@ media:
     - image/avif
   # 签发给站点访问本地代理媒体的基址；留空默认使用 http://<local_listen>。
   # proxy_base_url: http://kizuna:8449
+  # 可选独立对外媒体域名 origin（ADR-0012）：设置后签发指向 <public_url>/media/{media_id} 的链接，与主站 Cookie 隔离。
+  # public_url: https://media.site-a.example
+  # 可选独立媒体监听地址：仅挂载签名媒体路由（绝不暴露管理接口与共享密钥鉴权），供独立媒体域名反代转发。
+  # listen: 0.0.0.0:8450
   # 签名媒体访问链接的有效期（默认 24h；站点后端同源代理可直接改用 Bearer 鉴权避免过期）。
   url_ttl: 24h
+
+# 持有方内容上限（UTF-8 字节数，0 表示不设限，ADR-0011）；非零项经 /.well-known/kizuna 的 limits 公开。
+limits:
+  max_room_name_bytes: 0
+  max_room_topic_bytes: 0
+  max_message_body_bytes: 0
+
+# 入站 S2S 按对端 × 端点分组限流与持有方单用户提交频率（令牌桶，ADR-0011）；默认值在正常流量下不触发。
+rate_limit:
+  submit:
+    rate: 2000
+    burst: 4000
+  deliver:
+    rate: 2000
+    burst: 4000
+  backfill:
+    rate: 500
+    burst: 1000
+  ephemeral:
+    rate: 2000
+    burst: 4000
+  media:
+    rate: 500
+    burst: 1000
+  profile:
+    rate: 500
+    burst: 1000
+  user_submit:
+    rate: 500
+    burst: 1000

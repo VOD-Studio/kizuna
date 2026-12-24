@@ -154,12 +154,31 @@ type MemberContent struct {
 	IsBot  bool   `json:"is_bot,omitempty"`
 }
 
+// WellKnownLimits 公开本服务器的内容上限、媒体接收策略与单用户提交频率（ADR-0011、ADR-0012）。
+type WellKnownLimits struct {
+	// MaxRoomNameBytes 是群名称最大 UTF-8 字节数；0 表示不设限（省略）。
+	MaxRoomNameBytes int `json:"max_room_name_bytes,omitempty"`
+	// MaxRoomTopicBytes 是群简介最大 UTF-8 字节数；0 表示不设限（省略）。
+	MaxRoomTopicBytes int `json:"max_room_topic_bytes,omitempty"`
+	// MaxMessageBodyBytes 是文本正文或媒体说明最大 UTF-8 字节数；0 表示不设限（省略）。
+	MaxMessageBodyBytes int `json:"max_message_body_bytes,omitempty"`
+	// MaxMediaFileBytes 是本服务器媒体代理允许接收的单个媒体最大字节数。
+	MaxMediaFileBytes int64 `json:"max_media_file_bytes,omitempty"`
+	// AllowedMediaMIME 是本服务器媒体代理允许接收的 MIME 白名单。
+	AllowedMediaMIME []string `json:"allowed_media_mime,omitempty"`
+	// UserSubmitRate 是持有方对单用户提交事件的令牌桶速率（次/秒）。
+	UserSubmitRate float64 `json:"user_submit_rate,omitempty"`
+	// UserSubmitBurst 是持有方对单用户提交事件的突发容量上限。
+	UserSubmitBurst int `json:"user_submit_burst,omitempty"`
+}
+
 // WellKnown 是 GET /.well-known/kizuna 的响应。
 type WellKnown struct {
 	Server           string            `json:"server"`
 	ProtocolVersions []string          `json:"protocol_versions"`
 	Endpoints        map[string]string `json:"endpoints"`
 	Capabilities     []string          `json:"capabilities"`
+	Limits           *WellKnownLimits  `json:"limits,omitempty"`
 	Keys             []WellKnownKey    `json:"keys"`
 }
 
@@ -336,6 +355,8 @@ func Lookup(eventType string) (TypeInfo, bool) {
 var Implemented = []string{
 	adapterv1.CapabilityCoreText,
 	adapterv1.CapabilityCoreMedia,
+	adapterv1.CapabilityCoreMediaFile,
+	adapterv1.CapabilityCoreMediaVoice,
 	adapterv1.CapabilityCoreReply,
 	adapterv1.CapabilityCoreEdit,
 	adapterv1.CapabilityCoreRedact,

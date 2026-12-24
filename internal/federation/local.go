@@ -112,6 +112,7 @@ func (e *Engine) handleLocalEvents(ctx context.Context, events []adapterv1.Outbo
 		var perm *permanentError
 		if errors.As(err, &perm) {
 			e.log.Warn("outbox event moved to dead letters", "event", ev.EventID, "type", ev.EventType, "code", perm.code, "reason", perm.msg)
+			e.notifySiteRejection(ctx, ev.FederationRoomID, ev.LocalRoomID, ev.TxnID, ev.EventID, perm.code, perm.msg)
 			err = e.store.Update(ctx, func(tx store.Tx) error {
 				if first, err := tx.MarkOutboxSeen(ctx, ev.EventID, e.now()); err != nil || !first {
 					return err

@@ -21,6 +21,7 @@ const (
 	PathDMOpen          = "/local/v1/direct-messages"
 	PathEphemeral       = "/local/v1/ephemeral"
 	PathMedia           = "/local/v1/media/{media_id}"
+	PathPublicMedia     = "/media/{media_id}"
 	PathPeers           = "/local/v1/peers"
 	PathPeerItem        = "/local/v1/peers/{domain}"
 	PathKeys            = "/local/v1/keys"
@@ -76,8 +77,9 @@ func (a *App) localRoutes() http.Handler {
 	})
 	mux.HandleFunc("GET "+PathReadiness, a.handleReady)
 	mux.HandleFunc("GET "+PathMetrics, a.handleMetrics)
-	// 签名媒体代理端点使用 HMAC-SHA256 查询参数鉴权，供站点/客户端直接渲染远端图片。
+	// 签名媒体代理端点使用 HMAC-SHA256 查询参数鉴权，供站点/客户端直接渲染远端图片与文件。
 	mux.Handle("GET "+PathMedia, a.media)
+	mux.Handle("GET "+PathPublicMedia, a.media)
 	mux.HandleFunc("POST "+PathPush, a.auth(a.handlePush))
 	mux.HandleFunc("POST "+PathFederate, a.auth(a.handleFederate))
 	mux.HandleFunc("POST "+PathUnfederate, a.auth(a.handleUnfederate))
