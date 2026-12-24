@@ -14,6 +14,7 @@ import (
 	adapterv1 "github.com/VOD-Studio/kizuna/adapter/v1"
 	"github.com/VOD-Studio/kizuna/conformance/refsite"
 	"github.com/VOD-Studio/kizuna/internal/app"
+	"github.com/VOD-Studio/kizuna/internal/config"
 	"github.com/VOD-Studio/kizuna/internal/keys"
 	"github.com/VOD-Studio/kizuna/internal/s2s"
 )
@@ -323,6 +324,8 @@ func BenchmarkInboundSignedRequests(b *testing.B) {
 	nodeB := newNode(b, "B", true)
 	a.configure(nodeB)
 	nodeB.configure(a)
+	// 默认限流（ADR-0011）低于快速机器的验签吞吐，不放宽会以 429 失败；本基准度量验签路径，不度量限流。
+	a.cfg.RateLimit.Backfill = config.RateLimitGroup{Rate: 1e6, Burst: 1e6}
 	a.start()
 	nodeB.start()
 	b.Cleanup(func() { a.stop(); nodeB.stop() })
