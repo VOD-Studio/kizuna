@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.1.2](https://github.com/VOD-Studio/kizuna/compare/v0.1.1...v0.1.2) (2026-12-24)
+
+
+### 新功能
+
+* **conformance:** 补充内容拒绝回调与文件语音媒体验收用例 ([0b5eac4](https://github.com/VOD-Studio/kizuna/commit/0b5eac48003e1b955298a2bb226bfe1aec7cb43c))
+* **conformance:** 补充房间状态快照与机器人标识验收用例 ([10bfcd8](https://github.com/VOD-Studio/kizuna/commit/10bfcd81720b3e1ded3efc90652b5fb70c94211f))
+* **conformance:** 补充提及、流式草稿、转发与话题线程验收用例 ([1fd4384](https://github.com/VOD-Studio/kizuna/commit/1fd4384898c12103372bfd8f6341a984b291c9b1))
+* **contract:** 扩展上限拒绝通知与文件语音媒体契约 ([7b73cbd](https://github.com/VOD-Studio/kizuna/commit/7b73cbd20ae1d1df36fd5bcd6b542ac34419a774))
+* **contract:** 扩展房间状态快照、准入策略与机器人标识契约 ([76a03a9](https://github.com/VOD-Studio/kizuna/commit/76a03a91815e1deb4976b7aaed94203ee8b57be1))
+* **contract:** 扩展结构化提及、流式草稿、转发与话题线程契约 ([cc827ba](https://github.com/VOD-Studio/kizuna/commit/cc827ba3300f59a58e797d0013039f69bf64533d))
+* **federation:** 实现 v1 扩展路线首批核心能力与安全媒体 ([bd7b035](https://github.com/VOD-Studio/kizuna/commit/bd7b035c0272f375666c036511eae039eb9a8652))
+* **federation:** 实现内容上限、分组限流与文件语音安全媒体 ([71881e2](https://github.com/VOD-Studio/kizuna/commit/71881e2e0868e9223a9c0fd69b9795b03764a57d))
+* **federation:** 实现房间状态快照路径、群资料同步与机器人准入 ([76c121b](https://github.com/VOD-Studio/kizuna/commit/76c121b6ca9ec8834221dfbd1e51cb574e768e2f))
+* **federation:** 实现结构化提及、流式草稿、转发与话题线程 ([723f120](https://github.com/VOD-Studio/kizuna/commit/723f120b14739a74e037c7a213a925ef87cc48fa))
+
 ## [0.1.1](https://github.com/VOD-Studio/kizuna/compare/v0.1.0...v0.1.1) (2026-12-13)
 
 
