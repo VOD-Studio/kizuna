@@ -62,6 +62,7 @@ type Remote interface {
 	DMOpen(ctx context.Context, peer string, req protocol.DMOpenRequest) (protocol.DMOpenResponse, error)
 	Knock(ctx context.Context, owner, room string, req protocol.KnockRequest) (protocol.KnockResponse, error)
 	KnockResult(ctx context.Context, peer string, req protocol.KnockResult) error
+	Directory(ctx context.Context, peer, after string, limit int) (protocol.DirectoryResponse, error)
 }
 
 // Options 配置联邦引擎。

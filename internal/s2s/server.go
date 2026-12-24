@@ -30,6 +30,7 @@ type Handler interface {
 	DMOpen(ctx context.Context, origin string, req protocol.DMOpenRequest) (protocol.DMOpenResponse, *protocol.Error)
 	Knock(ctx context.Context, origin, room string, req protocol.KnockRequest) (protocol.KnockResponse, *protocol.Error)
 	KnockResult(ctx context.Context, origin string, req protocol.KnockResult) *protocol.Error
+	Directory(ctx context.Context, after string, limit int) (protocol.DirectoryResponse, *protocol.Error)
 }
 
 // Server 挂载服务器间协议的全部端点。
@@ -64,6 +65,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST "+protocol.PathPrefix+"/ephemeral", s.signed(GroupEphemeral, 64<<10, s.handleEphemeral))
 	mux.HandleFunc("POST "+protocol.PathPrefix+"/dm/open", s.signed(GroupSubmit, 64<<10, s.handleDMOpen))
 	mux.HandleFunc("POST "+protocol.PathPrefix+"/rooms/{room}/knock", s.signed(GroupSubmit, 64<<10, s.handleKnock))
+	mux.HandleFunc("GET "+protocol.PathPrefix+"/directory", s.signed(GroupProfile, 0, s.handleDirectory))
 	mux.HandleFunc("POST "+protocol.PathPrefix+"/knocks/result", s.signed(GroupSubmit, 64<<10, s.handleKnockResult))
 	mux.HandleFunc(protocol.PathPrefix+"/", func(w http.ResponseWriter, _ *http.Request) {
 		protocol.WriteError(w, protocol.Errorf(http.StatusNotFound, protocol.CodeInvalidRequest, false, "endpoint not supported by this server version"))
@@ -247,4 +249,22 @@ func (s *Server) handleKnockResult(w http.ResponseWriter, r *http.Request, origi
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleDirectory(w http.ResponseWriter, r *http.Request, _ string, _ []byte) {
+	q := r.URL.Query()
+	limit := protocol.DefaultDirectoryLimit
+	if raw := q.Get("limit"); raw != "" {
+		var err error
+		if limit, err = strconv.Atoi(raw); err != nil || limit < 1 || limit > protocol.MaxDirectoryLimit {
+			protocol.WriteError(w, protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "limit must be 1-%d", protocol.MaxDirectoryLimit))
+			return
+		}
+	}
+	resp, perr := s.handler.Directory(r.Context(), q.Get("after"), limit)
+	if perr != nil {
+		protocol.WriteError(w, perr)
+		return
+	}
+	protocol.WriteJSON(w, http.StatusOK, resp)
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -429,4 +430,47 @@ func TestPollsBlocksUserDeliveriesAndDynamicPeers(t *testing.T) {
 		}
 		return tx.DeleteDynamicPeer(ctx, "c")
 	}))
+}
+
+// TestDirectoryPaging 验证目录只含本站持有、活跃且已列出的群房间，并可按房间 ID 翻页。
+func TestDirectoryPaging(t *testing.T) {
+	s, _ := openTest(t)
+	ctx := context.Background()
+	if err := s.Update(ctx, func(tx store.Tx) error {
+		for _, r := range []store.Room{
+			{ID: "1@a", Role: store.RoleOwner, Kind: "group", State: store.RoomActive, Listed: true},
+			{ID: "2@a", Role: store.RoleOwner, Kind: "group", State: store.RoomActive},
+			{ID: "3@a", Role: store.RoleOwner, Kind: "group", State: store.RoomArchived, Listed: true},
+			{ID: "4@b", Role: store.RoleMirror, Kind: "group", State: store.RoomActive, Listed: true},
+			{ID: "5@a", Role: store.RoleOwner, Kind: "direct", State: store.RoomActive, Listed: true},
+			{ID: "6@a", Role: store.RoleOwner, Kind: "group", State: store.RoomActive, Listed: true},
+		} {
+			r.OwnerDomain, r.Name = "a", r.ID
+			if err := tx.InsertRoom(ctx, r); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		after string
+		limit int
+		want  string
+	}{{"", 10, "1@a 6@a"}, {"", 1, "1@a"}, {"1@a", 1, "6@a"}, {"6@a", 10, ""}} {
+		var ids []string
+		if err := s.View(ctx, func(tx store.Tx) error {
+			rooms, err := tx.ListDirectoryRooms(ctx, c.after, c.limit)
+			for _, r := range rooms {
+				ids = append(ids, r.ID)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(ids, " "); got != c.want {
+			t.Fatalf("after %q limit %d = %q, want %q", c.after, c.limit, got, c.want)
+		}
+	}
 }

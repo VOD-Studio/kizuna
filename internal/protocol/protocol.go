@@ -517,4 +517,5 @@ var Implemented = []string{
 	adapterv1.CapabilityExtForward,
 	adapterv1.CapabilityExtThread,
 	adapterv1.CapabilityExtPin,
+	adapterv1.CapabilityExtDirectory,
 }

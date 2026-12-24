@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 	"github.com/VOD-Studio/kizuna/internal/config"
 	"github.com/VOD-Studio/kizuna/internal/federation"
 	"github.com/VOD-Studio/kizuna/internal/keys"
+	"github.com/VOD-Studio/kizuna/internal/protocol"
 	"github.com/VOD-Studio/kizuna/internal/store"
 )
 
@@ -179,6 +181,24 @@ func (a *App) handleKnockRoom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (a *App) handleDirectory(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	limit := protocol.DefaultDirectoryLimit
+	if raw := q.Get("limit"); raw != "" {
+		limit, _ = strconv.Atoi(raw)
+	}
+	if q.Get("peer") == "" || limit < 1 || limit > protocol.MaxDirectoryLimit {
+		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, fmt.Sprintf("peer is required and limit must be 1-%d", protocol.MaxDirectoryLimit), false)
+		return
+	}
+	page, perr := a.engine.PeerDirectory(r.Context(), q.Get("peer"), q.Get("after"), limit)
+	if perr != nil {
+		writeProtocolError(w, perr)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
 }
 
 func (a *App) handleLocalEphemeral(w http.ResponseWriter, r *http.Request) {

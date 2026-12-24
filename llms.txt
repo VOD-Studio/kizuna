@@ -62,6 +62,8 @@
 | `core.draft` | `POST /rooms/{room_id}/ephemeral` | 接收 `kind: "draft"` 流式草稿帧（按 `txn_id` + `rev` 收敛、支持 `cancelled` 与 TTL 过期）；最终消息经 `WriteMessageRequest.txn_id` 取代草稿 |
 | `ext.forward` | `POST /rooms/{room_id}/messages` | 保留 `forwarded` 转发摘要（仅原发送者显示名与时间，不含联邦地址）；媒体由转发方重新托管 |
 | `ext.thread` | `POST /rooms/{room_id}/messages` | 持久化 `thread_root_federation_id`；未协商该能力时自动按 `reply_to` 降级为引用回复 |
+| `ext.pin` | `PUT /rooms/{room_id}/state` | 接收 `pins` 置顶列表全量快照并整体替换，按 `seq` 单调；本站管理员置顶时把完整列表写入 `kizuna.room.pins` 发件箱事件 |
+| `ext.directory` | `GET /rooms/{room_id}` | 必须返回 `access`（含 `listed`）；群主或管理员切换「列入目录」时写 `kizuna.room.access` 发件箱事件。目录本身由边车提供，站点无需新增端点 |
 | `core.media` / `core.media.file` / `core.media.voice` / `ext.sticker` | `GET /media/{media_id}` | 内网返回本地图片/视频/音频/语音/文件/缩略图/贴纸/自定义表情/头像字节流与 `Content-Type`；`MediaItem` 支持 `kind`/`name`/`duration_ms`/`waveform`/`sha256`/`thumbnail` 及接收策略拒收占位 `unavailable` |
 | `core.edit` | `PATCH /rooms/{room_id}/messages/{federation_id}` | 按 `edit_federation_id` 幂等更新正文，已撤回消息返回 `409 CONFLICT` |
 | `core.redact` | `POST /rooms/{room_id}/messages/{federation_id}/redact` | 强制执行：清空 `content`/`fallback_text`，置 `redacted: true` |
@@ -81,6 +83,7 @@
 - `POST /local/v1/rooms/{local_room_id}/unfederate` — 退出联邦并归档
 - `POST /local/v1/rooms/join` — 本站用户直接加入对端 `join_rule: public` 的群房间（请求体 `{"actor_local_user_id", "federation_room_id", "owner_domain"?}`，返回 `federation_room_id`、`owner_domain`、`local_room_id`?、`join_seq`；边车自动建镜像房间并写回成员，站点不得另写发件箱；非公开房间返回 `403 PERMISSION_DENIED`）
 - `POST /local/v1/rooms/knock` — 本站用户向对端 `join_rule: knock` 的群房间提交入群申请（请求体同上，另含可选 `reason`，返回 `knock_id`、`federation_room_id`、`owner_domain`、`status`、`created_at`、`expires_at`；重复提交返回同一申请）
+- `GET /local/v1/directory?peer=<域名>&after=<联邦房间 ID>&limit=<n>` — 查询指定对端列入目录的群房间（默认 100 条，上限 500），返回 `{"items": [{"federation_room_id", "owner_domain", "name", "topic"?, "avatar_url"?, "member_count", "join_rule", "bot_admission"}], "has_more"}`；按 `join_rule` 决定调用 `rooms/join` 还是 `rooms/knock`；目录不跨站转发，对端未声明 `ext.directory` 返回 `409 CAPABILITY_UNSUPPORTED`
 - `POST /local/v1/direct-messages` — 发起跨站私聊（边车自动校验共同联邦房间与接收方 `allow_federated_dm`）
 - `POST /local/v1/ephemeral` — 低延迟发送正在输入 / 在线状态（瞬态通道，不重试不补发，遵守 `share_presence`）
 - `POST /local/v1/profiles/refresh` — 手动立即重拉指定（`{"federation_id": "..."}`）或全部未匿名影子用户资料与头像链接
@@ -125,4 +128,4 @@ kizuna conformance \
   --format json
 ```
 
-可用分组：`auth`、`capabilities`、`shadow-users`、`mirror-rooms`、`write-idempotency`、`outbox`、`queries`、`compliance`、`membership`、`rebuild`、`rich-messages`、`dm`、`read-receipts`、`ephemeral`、`governance`、`room-state`、`knocks`、`bots`、`mentions`、`drafts`、`forward`、`threads`、`limits`、`media-ext`。
+可用分组：`auth`、`capabilities`、`shadow-users`、`mirror-rooms`、`write-idempotency`、`outbox`、`queries`、`compliance`、`membership`、`rebuild`、`rich-messages`、`dm`、`read-receipts`、`ephemeral`、`governance`、`room-state`、`knocks`、`directory`、`bots`、`mentions`、`drafts`、`forward`、`threads`、`limits`、`media-ext`。

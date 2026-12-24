@@ -344,6 +344,8 @@ type RoomRepo interface {
 	InsertRoom(ctx context.Context, r Room) error
 	UpdateRoom(ctx context.Context, r Room) error
 	ListRooms(ctx context.Context) ([]Room, error)
+	// ListDirectoryRooms 返回本站持有、活跃且列入目录的群房间，按房间 ID 升序，从 after 之后开始。
+	ListDirectoryRooms(ctx context.Context, after string, limit int) ([]Room, error)
 	// ListRoomsToApply 返回存在未应用事件且退避已到期的房间。
 	ListRoomsToApply(ctx context.Context, now time.Time) ([]Room, error)
 	// ListRoomsToBackfill 返回由 owner 持有、需要补发且退避已到期的镜像房间。
@@ -368,6 +370,8 @@ type MemberRepo interface {
 	UpsertMember(ctx context.Context, m Member) error
 	GetMember(ctx context.Context, roomID, userID string) (Member, error)
 	ListMembers(ctx context.Context, roomID string, activeOnly bool) ([]Member, error)
+	// CountActiveMembers 返回房间内所有参与站点的活跃成员总数。
+	CountActiveMembers(ctx context.Context, roomID string) (int64, error)
 	// UserSharesRoomWith 判断 userID 是否与 domain 所属服务器至少同在一个联邦房间。
 	UserSharesRoomWith(ctx context.Context, userID, domain string) (bool, error)
 	// UsersShareRoom 判断 userA 与 userB 是否至少同在一个活跃联邦房间内。

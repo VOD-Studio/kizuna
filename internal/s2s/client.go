@@ -157,6 +157,18 @@ func (c *Client) KnockResult(ctx context.Context, peer string, req protocol.Knoc
 	return c.do(ctx, peer, http.MethodPost, "/knocks/result", nil, req, nil)
 }
 
+// Directory 查询对端持有且列入目录的房间。
+func (c *Client) Directory(ctx context.Context, peer, after string, limit int) (protocol.DirectoryResponse, error) {
+	q := url.Values{}
+	if after != "" {
+		q.Set("after", after)
+	}
+	q.Set("limit", strconv.Itoa(limit))
+	var resp protocol.DirectoryResponse
+	err := c.do(ctx, peer, http.MethodGet, "/directory", q, nil, &resp)
+	return resp, err
+}
+
 // resignDelay 是收到 SIGNATURE_EXPIRED 后重签前的等待：created 精确到秒，须跨过对端启动的那一秒。
 const resignDelay = time.Second
 

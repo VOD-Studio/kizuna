@@ -82,6 +82,7 @@ description: Use when integrating an existing chat site backend (any language) w
 - 群管理员点击「开启联邦 / 退出联邦」时调用 `POST /local/v1/rooms/{id}/federate` 或 `/unfederate`。
 - 用户加入对端公开群（`join_rule: public`）时调用 `POST /local/v1/rooms/join`：镜像房间与成员都由边车经适配接口写回，站点只需跳转到返回的 `local_room_id`；已有镜像房间时也可以像普通入群一样写 `kizuna.member.join` 发件箱事件。
 - 用户申请加入需审批的群（`join_rule: knock`）时调用 `POST /local/v1/rooms/knock`，保存返回的 `knock_id` 以便匹配之后的 `POST /knock-results`；获批时会像被邀请一样出现镜像房间与成员。
+- 需要「发现对端群」界面时声明 `ext.directory` 并调用 `GET /local/v1/directory?peer=<域名>`，按返回的 `join_rule` 接 `rooms/join` 或 `rooms/knock`；目录按对端逐个查询，不要把 A 的结果展示给 B。
 - 用户发起跨站私聊时调用 `POST /local/v1/direct-messages`（若边车返回 `403 DM_FORBIDDEN`，向用户提示无共同房间或对方关闭私聊）。
 - 正在输入 / 在线状态可调用 `POST /local/v1/ephemeral`（不要传任何离线时间字段）。
 - 前端渲染远端图片、视频、贴纸、自定义表情、头像时，既可使用边车写入的签名代理 `url`，也推荐由站点后端同源代理携带 `Authorization: Bearer <shared-secret>` 转发到 `/local/v1/media/{media_id}`（支持 `Range` 206 流式播放且永不过期）。

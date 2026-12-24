@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/VOD-Studio/kizuna/internal/app"
 	"github.com/VOD-Studio/kizuna/internal/config"
 	"github.com/VOD-Studio/kizuna/internal/keys"
+	"github.com/VOD-Studio/kizuna/internal/protocol"
 	"github.com/VOD-Studio/kizuna/internal/store"
 )
 
@@ -149,7 +151,7 @@ func runControl(cmd string, args []string, stdout, stderr io.Writer) int {
 	cfgPath := fs.String("config", defaultConfigPath, "配置文件路径（读取 server.local_listen 与共享密钥）")
 	room := fs.String("room", "", "room federate/unfederate：本地房间 ID；room join/knock：联邦房间 ID")
 	actor := fs.String("actor", "", "room federate/unfederate/join/knock：发起操作的本地用户 ID")
-	domain := fs.String("domain", "", "peers add/remove：对端联邦域名；room join/knock：持有方域名（可选）")
+	domain := fs.String("domain", "", "peers add/remove：对端联邦域名；room join/knock：持有方域名（可选）；room directory：要查询的对端域名")
 	endpoint := fs.String("endpoint", "", "peers add：对端边车 origin URL")
 	insecure := fs.Bool("allow-insecure-http", false, "peers add：允许该对端明文 HTTP（仅联调）")
 	kind := fs.String("kind", "", "blocks add/remove：屏蔽类型（user 或 server）")
@@ -198,6 +200,12 @@ func runControl(cmd string, args []string, stdout, stderr io.Writer) int {
 		method, path, body = http.MethodPost, app.PathRoomKnock, app.KnockRoomRequest{
 			JoinRoomRequest: app.JoinRoomRequest{ActorLocalUserID: *actor, FederationRoomID: *room, OwnerDomain: *domain}, Reason: *reason,
 		}
+	case "room directory":
+		if *domain == "" {
+			fmt.Fprintln(stderr, "用法: kizuna room directory --domain <对端联邦域名>")
+			return 2
+		}
+		method, path = http.MethodGet, app.PathDirectory+"?limit="+strconv.Itoa(protocol.MaxDirectoryLimit)+"&peer="+url.QueryEscape(*domain)
 	case "peers list":
 		method, path = http.MethodGet, app.PathPeers
 	case "peers add":
