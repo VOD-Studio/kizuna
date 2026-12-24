@@ -453,6 +453,36 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /rooms/{room_id}/state:
+    put:
+      operationId: updateRoomState
+      tags: [write-on-behalf]
+      summary: 代写同步房间状态全量快照（群资料、准入策略等）
+      description: 持有方定序 `kizuna.room.update` 或 `kizuna.room.access` 后由边车调用；站点须按状态类别单调比较 `seq`（重放旧事件绝不回滚新状态），按 `event_federation_id` 幂等，且严禁回流发件箱。
+      parameters:
+        - $ref: "#/components/parameters/RoomID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateRoomStateRequest"
+      responses:
+        "200":
+          description: 更新后的房间状态
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Room"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
   /rooms/{room_id}/members/{federation_user_id}:
     put:
       operationId: applyMemberChange
@@ -913,6 +943,11 @@ components:
       description: 房间类型：`group` 群房间，`direct` 跨站私聊房间。
       enum: [group, direct]
 
+    JoinRule:
+      type: string
+      description: 联邦群房间的入群规则：`invite` 仅邀请（默认）、`knock` 入群申请审批、`public` 公开加入。
+      enum: [invite, knock, public]
+
     FederationRole:
       type: string
       description: 站点对该联邦房间的归属角色：`none` 未开启联邦，`owner` 持有方，`mirror` 镜像方。
@@ -1112,6 +1147,9 @@ components:
         bio:
           type: string
           description: 用户简介。
+        is_bot:
+          type: boolean
+          description: 指示该远端用户是否为机器人成员。
 
     ShadowUser:
       type: object
@@ -1142,6 +1180,9 @@ components:
         bio:
           type: string
           description: 当前简介。
+        is_bot:
+          type: boolean
+          description: 指示该影子用户是否为机器人成员。
         can_login:
           type: boolean
           description: 是否允许登录；影子用户必须恒为 `false`。
@@ -1181,6 +1222,59 @@ components:
           type: string
           description: 可选匿名展示名，缺省时由站点使用「已注销用户」。
 
+    RoomAccessPolicy:
+      type: object
+      description: 联邦群房间的准入策略全量快照。
+      required: [join_rule, listed, bot_admission]
+      properties:
+        join_rule:
+          $ref: "#/components/schemas/JoinRule"
+        listed:
+          type: boolean
+          description: 是否列入对白名单对端公开的房间目录。
+        bot_admission:
+          type: boolean
+          description: 是否允许机器人成员加入该房间（默认 `false`）。
+
+    RoomProfileState:
+      type: object
+      description: 房间群资料全量快照（供边车向站点同步房间状态）。
+      required: [name]
+      properties:
+        name:
+          type: string
+          description: 群名称。
+        topic:
+          type: string
+          description: 群简介。
+        avatar_url:
+          type: string
+          description: 经本机边车签名的群头像代理访问地址。
+        avatar_media_id:
+          type: string
+          description: 群头像的联邦媒体 ID（`<id>@<origin_domain>`）。
+
+    UpdateRoomStateRequest:
+      type: object
+      description: 边车向站点推送房间状态全量快照的请求（按 `seq` 单调推进，绝不回滚旧状态，严禁回流发件箱）。
+      required: [event_federation_id, seq, actor_federation_id]
+      properties:
+        event_federation_id:
+          type: string
+          description: 状态事件联邦 ID（幂等键）。
+        seq:
+          type: integer
+          format: int64
+          minimum: 1
+          description: 持有方分配的房间序号。
+        actor_federation_id:
+          type: string
+          description: 操作者联邦地址。
+        profile:
+          $ref: "#/components/schemas/RoomProfileState"
+        access:
+          $ref: "#/components/schemas/RoomAccessPolicy"
+
     UpsertMirrorRoomRequest:
       type: object
       description: 幂等创建或更新本地镜像房间的请求。
@@ -1197,6 +1291,17 @@ components:
           description: 房间显示名称。
         kind:
           $ref: "#/components/schemas/RoomKind"
+        topic:
+          type: string
+          description: 群简介。
+        avatar_url:
+          type: string
+          description: 经边车代理后的群头像 URL。
+        avatar_media_id:
+          type: string
+          description: 群头像的联邦媒体 ID（`<id>@<origin_domain>`）。
+        access:
+          $ref: "#/components/schemas/RoomAccessPolicy"
 
     MirrorRoom:
       type: object
@@ -1224,6 +1329,17 @@ components:
           description: 房间名称。
         kind:
           $ref: "#/components/schemas/RoomKind"
+        topic:
+          type: string
+          description: 群简介。
+        avatar_url:
+          type: string
+          description: 经边车代理后的群头像 URL。
+        avatar_media_id:
+          type: string
+          description: 群头像的联邦媒体 ID。
+        access:
+          $ref: "#/components/schemas/RoomAccessPolicy"
         read_only:
           type: boolean
           description: 退出联邦后为 `true`（只读归档）。
@@ -1520,6 +1636,9 @@ components:
         reason:
           type: string
           description: 踢出或禁言原因说明。
+        is_bot:
+          type: boolean
+          description: 指示目标成员是否为机器人成员。
         seq:
           type: integer
           format: int64
@@ -1540,6 +1659,9 @@ components:
         is_shadow:
           type: boolean
           description: 是否为影子用户。
+        is_bot:
+          type: boolean
+          description: 是否为机器人成员。
         role:
           $ref: "#/components/schemas/MemberRole"
         active:
@@ -1657,6 +1779,9 @@ components:
         is_shadow:
           type: boolean
           description: 是否为影子用户。
+        is_bot:
+          type: boolean
+          description: 是否为机器人成员。
         can_login:
           type: boolean
           description: 是否允许登录；当 `is_shadow` 为 `true` 时必须恒为 `false`。
@@ -1679,6 +1804,17 @@ components:
           description: 房间名称。
         kind:
           $ref: "#/components/schemas/RoomKind"
+        topic:
+          type: string
+          description: 群简介。
+        avatar_url:
+          type: string
+          description: 群头像访问地址。
+        avatar_media_id:
+          type: string
+          description: 群头像媒体标识。
+        access:
+          $ref: "#/components/schemas/RoomAccessPolicy"
         federated:
           type: boolean
           description: 当前是否处于联邦状态。
@@ -2112,6 +2248,38 @@ components:
         bio:
           type: string
           description: 用户最新个人简介。
+        is_bot:
+          type: boolean
+          description: 指示该用户是否为机器人成员。
+
+    RoomUpdatePayload:
+      type: object
+      description: "`kizuna.room.update` 的负载，携带群资料全量快照。"
+      required: [name]
+      properties:
+        name:
+          type: string
+          description: 群名称。
+        topic:
+          type: string
+          description: 群简介。
+        avatar_media_id:
+          type: string
+          description: 群头像媒体标识（本地媒体 ID 或 `<id>@<origin_domain>`）。
+
+    RoomAccessPayload:
+      type: object
+      description: "`kizuna.room.access` 的负载，携带房间准入策略全量快照。"
+      required: [join_rule, listed, bot_admission]
+      properties:
+        join_rule:
+          $ref: "#/components/schemas/JoinRule"
+        listed:
+          type: boolean
+          description: 是否列入房间目录。
+        bot_admission:
+          type: boolean
+          description: 是否允许机器人成员加入。
 
     UserDeletedPayload:
       type: object

@@ -181,6 +181,11 @@ func TestGoTypesMatchOpenAPISchemas(t *testing.T) {
 			string(adapterv1.RoomKindGroup),
 			string(adapterv1.RoomKindDirect),
 		},
+		"JoinRule": {
+			string(adapterv1.JoinRuleInvite),
+			string(adapterv1.JoinRuleKnock),
+			string(adapterv1.JoinRulePublic),
+		},
 		"FederationRole": {
 			string(adapterv1.FederationRoleNone),
 			string(adapterv1.FederationRoleOwner),
@@ -235,6 +240,11 @@ func TestGoTypesMatchOpenAPISchemas(t *testing.T) {
 		"AnonymizeShadowUserRequest": reflect.TypeFor[adapterv1.AnonymizeShadowUserRequest](),
 		"UpsertMirrorRoomRequest":    reflect.TypeFor[adapterv1.UpsertMirrorRoomRequest](),
 		"MirrorRoom":                 reflect.TypeFor[adapterv1.MirrorRoom](),
+		"RoomAccessPolicy":           reflect.TypeFor[adapterv1.RoomAccessPolicy](),
+		"RoomProfileState":           reflect.TypeFor[adapterv1.RoomProfileState](),
+		"UpdateRoomStateRequest":     reflect.TypeFor[adapterv1.UpdateRoomStateRequest](),
+		"RoomUpdatePayload":          reflect.TypeFor[adapterv1.RoomUpdatePayload](),
+		"RoomAccessPayload":          reflect.TypeFor[adapterv1.RoomAccessPayload](),
 		"MirrorRoomListResponse":     reflect.TypeFor[adapterv1.MirrorRoomListResponse](),
 		"WriteMessageRequest":        reflect.TypeFor[adapterv1.WriteMessageRequest](),
 		"AckMessageRequest":          reflect.TypeFor[adapterv1.AckMessageRequest](),

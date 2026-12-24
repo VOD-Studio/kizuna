@@ -89,6 +89,8 @@ type UpsertShadowUserRequest struct {
 	AvatarMediaID string `json:"avatar_media_id,omitempty"`
 	// Bio 是用户简介；可选，由边车提供。
 	Bio string `json:"bio,omitempty"`
+	// IsBot 指示该远端用户是否为机器人成员；可选，由边车提供。
+	IsBot bool `json:"is_bot,omitempty"`
 }
 
 // ShadowUser 表示站点持久化的不可登录远端影子用户。
@@ -105,6 +107,8 @@ type ShadowUser struct {
 	AvatarMediaID string `json:"avatar_media_id,omitempty"`
 	// Bio 是当前简介；可选，由站点返回。
 	Bio string `json:"bio,omitempty"`
+	// IsBot 指示该影子用户是否为机器人成员；可选，由站点维护。
+	IsBot bool `json:"is_bot,omitempty"`
 	// CanLogin 表示是否允许登录；必填，影子用户必须恒为 false。
 	CanLogin bool `json:"can_login"`
 	// Anonymized 表示该影子用户是否已执行注销匿名化；必填，由站点维护。
@@ -131,6 +135,43 @@ type AnonymizeShadowUserRequest struct {
 	PlaceholderName string `json:"placeholder_name,omitempty"`
 }
 
+// RoomAccessPolicy 描述联邦群房间的准入策略全量快照。
+type RoomAccessPolicy struct {
+	// JoinRule 是入群规则（invite 默认 / knock / public）；必填，由持有方维护。
+	JoinRule JoinRule `json:"join_rule"`
+	// Listed 表示房间是否列入对白名单对端公开的房间目录；必填，由持有方维护。
+	Listed bool `json:"listed"`
+	// BotAdmission 表示房间是否允许机器人成员加入（默认 false）；必填，由持有方维护。
+	BotAdmission bool `json:"bot_admission"`
+}
+
+// RoomProfileState 描述房间群资料全量快照（用于边车向站点同步房间状态）。
+type RoomProfileState struct {
+	// Name 是群名称；必填且非空，由边车提供。
+	Name string `json:"name"`
+	// Topic 是群简介；可选，由边车提供。
+	Topic string `json:"topic,omitempty"`
+	// AvatarURL 是经本机边车签名的群头像媒体代理访问地址；可选，由边车提供。
+	AvatarURL string `json:"avatar_url,omitempty"`
+	// AvatarMediaID 是群头像的联邦媒体 ID（<id>@<origin_domain>）；可选，由边车提供。
+	AvatarMediaID string `json:"avatar_media_id,omitempty"`
+}
+
+// UpdateRoomStateRequest 是边车向站点推送房间状态全量快照（群资料、准入策略等）的请求体。
+// 站点须按快照类型单调比较 seq，重放旧事件绝不回滚新状态，且严禁回流发件箱。
+type UpdateRoomStateRequest struct {
+	// EventFederationID 是触发本次状态更新的事件联邦 ID（幂等键）；必填，由边车提供。
+	EventFederationID string `json:"event_federation_id"`
+	// Seq 是持有方分配的房间序号（>= 1）；必填，由边车提供。
+	Seq int64 `json:"seq"`
+	// ActorFederationID 是执行该变更的操作者联邦地址；必填，由边车提供。
+	ActorFederationID string `json:"actor_federation_id"`
+	// Profile 是本次变更的群资料全量快照；可选，仅 kizuna.room.update 时填充。
+	Profile *RoomProfileState `json:"profile,omitempty"`
+	// Access 是本次变更的准入策略全量快照；可选，仅 kizuna.room.access 时填充。
+	Access *RoomAccessPolicy `json:"access,omitempty"`
+}
+
 // UpsertMirrorRoomRequest 是边车请求站点幂等创建或更新本地镜像房间的载荷。
 type UpsertMirrorRoomRequest struct {
 	// FederationRoomID 是持有方分配的联邦房间 ID（<ulid>@<owner_domain>）；必填，站点必须持久化并按其幂等。
@@ -141,6 +182,14 @@ type UpsertMirrorRoomRequest struct {
 	Name string `json:"name"`
 	// Kind 是房间类别（group 或 direct）；必填，由边车提供。
 	Kind RoomKind `json:"kind"`
+	// Topic 是群简介；可选，由边车提供。
+	Topic string `json:"topic,omitempty"`
+	// AvatarURL 是经边车代理后的群头像 URL；可选，由边车提供。
+	AvatarURL string `json:"avatar_url,omitempty"`
+	// AvatarMediaID 是群头像的联邦媒体 ID（<id>@<origin_domain>）；可选，由边车提供。
+	AvatarMediaID string `json:"avatar_media_id,omitempty"`
+	// Access 是房间的当前准入策略快照；可选，由边车提供。
+	Access *RoomAccessPolicy `json:"access,omitempty"`
 }
 
 // MirrorRoom 表示站点持久化的本地镜像房间映射。
@@ -155,6 +204,14 @@ type MirrorRoom struct {
 	Name string `json:"name"`
 	// Kind 是房间类别（group 或 direct）；必填，由站点返回。
 	Kind RoomKind `json:"kind"`
+	// Topic 是群简介；可选，由站点返回。
+	Topic string `json:"topic,omitempty"`
+	// AvatarURL 是群头像代理 URL；可选，由站点返回。
+	AvatarURL string `json:"avatar_url,omitempty"`
+	// AvatarMediaID 是群头像的联邦媒体 ID；可选，由站点返回。
+	AvatarMediaID string `json:"avatar_media_id,omitempty"`
+	// Access 是房间的当前准入策略快照；可选，由站点返回。
+	Access *RoomAccessPolicy `json:"access,omitempty"`
 	// ReadOnly 指示该镜像房间是否因退出联邦已转为只读归档；必填，由站点维护。
 	ReadOnly bool `json:"read_only"`
 	// UpdatedAt 是最近更新时间（RFC 3339 UTC）；必填，由站点维护。
@@ -329,6 +386,8 @@ type MemberChangeRequest struct {
 	MutedUntil *time.Time `json:"muted_until,omitempty"`
 	// Reason 是踢出或禁言的原因说明；可选，由边车提供。
 	Reason string `json:"reason,omitempty"`
+	// IsBot 指示目标成员是否为机器人成员；可选，由边车提供。
+	IsBot bool `json:"is_bot,omitempty"`
 	// Seq 是持有方分配的房间序号（>= 1）；必填，由边车提供。
 	Seq int64 `json:"seq"`
 }
@@ -341,6 +400,8 @@ type RoomMember struct {
 	FederationID string `json:"federation_id,omitempty"`
 	// IsShadow 指示该成员是否为影子用户；必填，由站点返回。
 	IsShadow bool `json:"is_shadow"`
+	// IsBot 指示该成员是否为机器人成员；可选，由站点返回。
+	IsBot bool `json:"is_bot,omitempty"`
 	// Role 是成员在房间内的当前角色；必填，由站点返回。
 	Role MemberRole `json:"role"`
 	// Active 指示成员当前是否仍在房间内；必填，由站点返回。
@@ -415,6 +476,8 @@ type LocalUser struct {
 	Bio string `json:"bio,omitempty"`
 	// IsShadow 指示该用户是否为影子用户；必填，由站点返回。
 	IsShadow bool `json:"is_shadow"`
+	// IsBot 指示该用户是否为机器人成员；可选，由站点返回。
+	IsBot bool `json:"is_bot,omitempty"`
 	// CanLogin 指示该用户是否允许登录；必填，当 IsShadow 为 true 时必须恒为 false。
 	CanLogin bool `json:"can_login"`
 	// FederationID 是影子用户绑定的远端联邦地址；可选，影子用户必填。
@@ -431,6 +494,14 @@ type Room struct {
 	Name string `json:"name"`
 	// Kind 是房间类别（group 或 direct）；必填，由站点返回。
 	Kind RoomKind `json:"kind"`
+	// Topic 是群简介；可选，由站点返回。
+	Topic string `json:"topic,omitempty"`
+	// AvatarURL 是群头像访问 URL；可选，由站点返回。
+	AvatarURL string `json:"avatar_url,omitempty"`
+	// AvatarMediaID 是站点托管的群头像媒体 ID（本地或联邦格式）；可选，由站点返回。
+	AvatarMediaID string `json:"avatar_media_id,omitempty"`
+	// Access 是房间的当前准入策略快照；可选，由站点返回。
+	Access *RoomAccessPolicy `json:"access,omitempty"`
 	// Federated 表示房间当前是否开启联邦；必填，由站点返回。
 	Federated bool `json:"federated"`
 	// FederationRoomID 是绑定的联邦房间 ID；可选，开启联邦或历史归档房间必填。
@@ -703,6 +774,28 @@ type UserProfilePayload struct {
 	AvatarMediaID string `json:"avatar_media_id,omitempty"`
 	// Bio 是用户最新个人简介；可选，由来源方提供。
 	Bio string `json:"bio,omitempty"`
+	// IsBot 指示该用户是否为机器人成员；可选，由来源方提供。
+	IsBot bool `json:"is_bot,omitempty"`
+}
+
+// RoomUpdatePayload 是 kizuna.room.update 的负载，携带群资料全量快照。
+type RoomUpdatePayload struct {
+	// Name 是群名称；必填且非空，由发起方提供。
+	Name string `json:"name"`
+	// Topic 是群简介；可选，由发起方提供。
+	Topic string `json:"topic,omitempty"`
+	// AvatarMediaID 是群头像媒体标识（本地媒体 ID 或 <id>@<origin_domain>）；可选，由发起方提供。
+	AvatarMediaID string `json:"avatar_media_id,omitempty"`
+}
+
+// RoomAccessPayload 是 kizuna.room.access 的负载，携带房间准入策略全量快照。
+type RoomAccessPayload struct {
+	// JoinRule 是入群规则（invite 默认 / knock / public）；必填，由发起方提供。
+	JoinRule JoinRule `json:"join_rule"`
+	// Listed 表示房间是否列入房间目录；必填，由发起方提供。
+	Listed bool `json:"listed"`
+	// BotAdmission 表示是否允许机器人成员加入该房间；必填，由发起方提供。
+	BotAdmission bool `json:"bot_admission"`
 }
 
 // UserDeletedPayload 是 kizuna.user.deleted 用户级事件的负载。

@@ -22,8 +22,11 @@ const (
 	CapabilityCoreRead       = "core.read"
 	CapabilityCoreEphemeral  = "core.ephemeral"
 	CapabilityCoreDM         = "core.dm"
-	CapabilityCoreGovernance = "core.governance"
-	CapabilityExtReaction    = "ext.reaction"
+	CapabilityCoreGovernance  = "core.governance"
+	CapabilityCoreRoomProfile = "core.room.profile"
+	CapabilityCoreRoomAccess  = "core.room.access"
+	CapabilityCoreBot         = "core.bot"
+	CapabilityExtReaction     = "ext.reaction"
 	CapabilityExtSticker     = "ext.sticker"
 	CapabilityExtPat         = "ext.pat"
 	CapabilityExtPoll        = "ext.poll"
@@ -40,6 +43,8 @@ const (
 	EventRoomUnfederated   = "kizuna.room.unfederate"
 	EventRoomInvite        = "kizuna.room.invite"
 	EventRoomInviteRevoke  = "kizuna.room.invite.revoke"
+	EventRoomUpdate        = "kizuna.room.update"
+	EventRoomAccess        = "kizuna.room.access"
 	EventMemberJoin        = "kizuna.member.join"
 	EventMemberLeave       = "kizuna.member.leave"
 	EventMemberKick        = "kizuna.member.kick"
@@ -65,6 +70,15 @@ type RoomKind string
 const (
 	RoomKindGroup  RoomKind = "group"
 	RoomKindDirect RoomKind = "direct"
+)
+
+// JoinRule 表示联邦群房间的入群规则。
+type JoinRule string
+
+const (
+	JoinRuleInvite JoinRule = "invite"
+	JoinRuleKnock  JoinRule = "knock"
+	JoinRulePublic JoinRule = "public"
 )
 
 // FederationRole 表示站点对某个房间的联邦归属角色。
