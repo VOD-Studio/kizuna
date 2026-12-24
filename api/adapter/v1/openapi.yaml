@@ -971,7 +971,7 @@ components:
     EphemeralKind:
       type: string
       description: 瞬态通道事件种类。
-      enum: [typing, presence]
+      enum: [typing, presence, draft]
 
     ErrorCode:
       type: string
@@ -1364,6 +1364,68 @@ components:
           type: boolean
           description: 是否还有后续分页。
 
+    Mentions:
+      type: object
+      description: 消息中的结构化提及目标（不依赖正文字符偏移，ADR-0010）。
+      properties:
+        users:
+          type: array
+          items:
+            type: string
+          description: 被提及用户的联邦地址列表（`name@domain`）。
+        room:
+          type: boolean
+          description: 是否 `@全体成员`（仅管理员/群主允许，由持有方校验）。
+
+    ResolvedMentionUser:
+      type: object
+      description: 经接收方边车解析为本地用户或影子用户后的单个被提及成员。
+      required: [federation_id, local_user_id, is_shadow]
+      properties:
+        federation_id:
+          type: string
+          description: 被提及用户的联邦地址。
+        local_user_id:
+          type: string
+          description: 在接收方站点解析到的本地用户 ID（本地用户或影子用户）。
+        is_shadow:
+          type: boolean
+          description: 该目标在接收方站点是否为影子用户。
+
+    ResolvedMentions:
+      type: object
+      description: 经接收方边车解析后的结构化提及（编辑时额外给出新增被提及者）。
+      properties:
+        users:
+          type: array
+          items:
+            $ref: "#/components/schemas/ResolvedMentionUser"
+          description: 当前版本消息的全部已解析被提及成员。
+        room:
+          type: boolean
+          description: 当前版本是否包含 `@全体`。
+        added_users:
+          type: array
+          items:
+            $ref: "#/components/schemas/ResolvedMentionUser"
+          description: 相对上一版本新增的被提及成员（首次发送时与 `users` 相同）。
+        added_room:
+          type: boolean
+          description: 本次编辑是否新触发了 `@全体`。
+
+    ForwardedInfo:
+      type: object
+      description: 消息转发来源摘要（仅含原发送者显示名与原始时间，严禁携带联邦地址，ADR-0013）。
+      required: [original_sender_name, original_sent_at]
+      properties:
+        original_sender_name:
+          type: string
+          description: 原消息发送者的展示昵称（不得包含联邦地址）。
+        original_sent_at:
+          type: string
+          format: date-time
+          description: 原消息的发送时间（RFC 3339 UTC）。
+
     WriteMessageRequest:
       type: object
       description: 边车以影子用户身份代写入站消息的请求。
@@ -1400,6 +1462,14 @@ components:
         reply_to_federation_id:
           type: string
           description: 被引用消息的联邦 ID（可选）。
+        thread_root_federation_id:
+          type: string
+          description: 所属话题线程的根消息联邦 ID（可选，启用 `ext.thread` 时提供）。
+        txn_id:
+          type: string
+          description: 发送方原始事务 ID（可选，用于以最终消息取代同发送者的流式草稿）。
+        resolved_mentions:
+          $ref: "#/components/schemas/ResolvedMentions"
         origin_ts:
           type: integer
           format: int64
@@ -1470,6 +1540,9 @@ components:
         reply_to_federation_id:
           type: string
           description: 被引用消息的联邦 ID。
+        thread_root_federation_id:
+          type: string
+          description: 所属话题线程的根消息联邦 ID。
         txn_id:
           type: string
           description: 回声确认关联的本地事务 ID。
@@ -1523,6 +1596,8 @@ components:
         fallback_text:
           type: string
           description: 编辑后的回退文本。
+        resolved_mentions:
+          $ref: "#/components/schemas/ResolvedMentions"
 
     RedactMessageRequest:
       type: object
@@ -1724,7 +1799,7 @@ components:
 
     EphemeralEventRequest:
       type: object
-      description: 推送瞬态事件（正在输入或在线状态）的请求。
+      description: 推送瞬态事件（正在输入、在线状态或流式草稿）的请求。
       required: [kind, sender_federation_id, active]
       properties:
         kind:
@@ -1734,12 +1809,25 @@ components:
           description: 远端用户联邦地址。
         active:
           type: boolean
-          description: 正在输入或在线状态值。
+          description: 正在输入、在线状态或草稿活跃标记。
         ttl_ms:
           type: integer
           format: int64
           minimum: 1
           description: 瞬态状态建议有效期（毫秒）。
+        txn_id:
+          type: string
+          description: "流式草稿关联的事务 ID（`kind: draft` 必填）。"
+        rev:
+          type: integer
+          format: int64
+          description: 流式草稿按 `txn_id` 单调递增的修订号。
+        body:
+          type: string
+          description: 流式草稿当前的累计全文。
+        cancelled:
+          type: boolean
+          description: 是否显式取消并清除该流式草稿。
 
     UserPrivacySettings:
       type: object
@@ -1934,6 +2022,13 @@ components:
         reply_to:
           type: string
           description: 被引用消息的联邦 ID；启用 `core.reply` 时可选填写。
+        thread_root:
+          type: string
+          description: 所属话题线程的根消息联邦 ID；启用 `ext.thread` 时可选填写。
+        mentions:
+          $ref: "#/components/schemas/Mentions"
+        forwarded:
+          $ref: "#/components/schemas/ForwardedInfo"
 
     RoomFederatedPayload:
       type: object
@@ -2036,6 +2131,13 @@ components:
         reply_to:
           type: string
           description: 被引用消息的联邦 ID。
+        thread_root:
+          type: string
+          description: 所属话题线程的根消息联邦 ID。
+        mentions:
+          $ref: "#/components/schemas/Mentions"
+        forwarded:
+          $ref: "#/components/schemas/ForwardedInfo"
 
     StickerContent:
       type: object
@@ -2071,6 +2173,11 @@ components:
         reply_to:
           type: string
           description: 被引用消息的联邦 ID。
+        thread_root:
+          type: string
+          description: 所属话题线程的根消息联邦 ID。
+        forwarded:
+          $ref: "#/components/schemas/ForwardedInfo"
 
     MessageEditPayload:
       type: object
@@ -2339,13 +2446,26 @@ components:
 
     EphemeralOutboxPayload:
       type: object
-      description: "`kizuna.ephemeral.typing` 与 `kizuna.ephemeral.presence` 发件箱事件的 payload。"
+      description: "`kizuna.ephemeral.typing`、`kizuna.ephemeral.presence` 与 `kizuna.ephemeral.draft` 发件箱事件的 payload。"
       required: [active]
       properties:
         active:
           type: boolean
-          description: 是否正在输入或是否在线。
+          description: 是否正在输入、是否在线或草稿是否活跃。
         ttl_ms:
           type: integer
           format: int64
           description: 建议有效期（毫秒）。
+        txn_id:
+          type: string
+          description: 流式草稿关联的事务 ID。
+        rev:
+          type: integer
+          format: int64
+          description: 流式草稿修订号。
+        body:
+          type: string
+          description: 流式草稿累计全文。
+        cancelled:
+          type: boolean
+          description: 是否显式取消草稿。

@@ -14,22 +14,26 @@ const (
 
 // 标准联邦能力标识，用于 GET /capabilities 与 /.well-known/kizuna 能力协商。
 const (
-	CapabilityCoreText       = "core.text"
-	CapabilityCoreMedia      = "core.media"
-	CapabilityCoreReply      = "core.reply"
-	CapabilityCoreEdit       = "core.edit"
-	CapabilityCoreRedact     = "core.redact"
-	CapabilityCoreRead       = "core.read"
-	CapabilityCoreEphemeral  = "core.ephemeral"
-	CapabilityCoreDM         = "core.dm"
+	CapabilityCoreText        = "core.text"
+	CapabilityCoreMedia       = "core.media"
+	CapabilityCoreReply       = "core.reply"
+	CapabilityCoreEdit        = "core.edit"
+	CapabilityCoreRedact      = "core.redact"
+	CapabilityCoreRead        = "core.read"
+	CapabilityCoreEphemeral   = "core.ephemeral"
+	CapabilityCoreDM          = "core.dm"
 	CapabilityCoreGovernance  = "core.governance"
 	CapabilityCoreRoomProfile = "core.room.profile"
 	CapabilityCoreRoomAccess  = "core.room.access"
 	CapabilityCoreBot         = "core.bot"
+	CapabilityCoreMention     = "core.mention"
+	CapabilityCoreDraft       = "core.draft"
 	CapabilityExtReaction     = "ext.reaction"
-	CapabilityExtSticker     = "ext.sticker"
-	CapabilityExtPat         = "ext.pat"
-	CapabilityExtPoll        = "ext.poll"
+	CapabilityExtSticker      = "ext.sticker"
+	CapabilityExtPat          = "ext.pat"
+	CapabilityExtPoll         = "ext.poll"
+	CapabilityExtForward      = "ext.forward"
+	CapabilityExtThread       = "ext.thread"
 )
 
 // v1 命名空间事件类型常量。
@@ -62,6 +66,7 @@ const (
 	EventExtPollClose      = "kizuna.ext.poll.close"
 	EventEphemeralTyping   = "kizuna.ephemeral.typing"
 	EventEphemeralPresence = "kizuna.ephemeral.presence"
+	EventEphemeralDraft    = "kizuna.ephemeral.draft"
 )
 
 // RoomKind 表示房间类别。
@@ -125,6 +130,7 @@ type EphemeralKind string
 const (
 	EphemeralKindTyping   EphemeralKind = "typing"
 	EphemeralKindPresence EphemeralKind = "presence"
+	EphemeralKindDraft    EphemeralKind = "draft"
 )
 
 // ErrorCode 是适配接口统一机器可读错误码。

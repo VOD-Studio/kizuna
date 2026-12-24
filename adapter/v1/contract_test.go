@@ -211,6 +211,7 @@ func TestGoTypesMatchOpenAPISchemas(t *testing.T) {
 		"EphemeralKind": {
 			string(adapterv1.EphemeralKindTyping),
 			string(adapterv1.EphemeralKindPresence),
+			string(adapterv1.EphemeralKindDraft),
 		},
 		"ErrorCode": {
 			string(adapterv1.ErrorCodeInvalidRequest),
@@ -247,6 +248,10 @@ func TestGoTypesMatchOpenAPISchemas(t *testing.T) {
 		"RoomAccessPayload":          reflect.TypeFor[adapterv1.RoomAccessPayload](),
 		"MirrorRoomListResponse":     reflect.TypeFor[adapterv1.MirrorRoomListResponse](),
 		"WriteMessageRequest":        reflect.TypeFor[adapterv1.WriteMessageRequest](),
+		"Mentions":                   reflect.TypeFor[adapterv1.Mentions](),
+		"ResolvedMentionUser":        reflect.TypeFor[adapterv1.ResolvedMentionUser](),
+		"ResolvedMentions":           reflect.TypeFor[adapterv1.ResolvedMentions](),
+		"ForwardedInfo":              reflect.TypeFor[adapterv1.ForwardedInfo](),
 		"AckMessageRequest":          reflect.TypeFor[adapterv1.AckMessageRequest](),
 		"MessageRecord":              reflect.TypeFor[adapterv1.MessageRecord](),
 		"MessageListResponse":        reflect.TypeFor[adapterv1.MessageListResponse](),

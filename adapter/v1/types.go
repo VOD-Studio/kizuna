@@ -228,6 +228,44 @@ type MirrorRoomListResponse struct {
 	HasMore bool `json:"has_more"`
 }
 
+// Mentions 描述消息中的结构化提及目标（不依赖正文偏移，ADR-0010）。
+type Mentions struct {
+	// Users 是被提及用户的联邦地址列表（name@domain）；可选，由发送方提供。
+	Users []string `json:"users,omitempty"`
+	// Room 表示是否 @全体成员；仅房间管理员或群主允许置为 true，由持有方校验。
+	Room bool `json:"room,omitempty"`
+}
+
+// ResolvedMentionUser 表示接收方边车解析为本地用户或影子用户后的单个提及目标。
+type ResolvedMentionUser struct {
+	// FederationID 是被提及用户的联邦地址；必填，由边车提供。
+	FederationID string `json:"federation_id"`
+	// LocalUserID 是被提及用户在接收方站点的本地用户 ID（本地用户或影子用户）；必填，由边车解析。
+	LocalUserID string `json:"local_user_id"`
+	// IsShadow 表示该目标在接收方站点是否为影子用户；必填，由边车提供。
+	IsShadow bool `json:"is_shadow"`
+}
+
+// ResolvedMentions 是接收方边车解析后交给站点的提及信息；编辑消息时额外区分新增被提及者。
+type ResolvedMentions struct {
+	// Users 是当前版本消息的全部已解析被提及成员；可选，由边车提供。
+	Users []ResolvedMentionUser `json:"users,omitempty"`
+	// Room 表示当前版本消息是否包含 @全体；可选，由边车提供。
+	Room bool `json:"room,omitempty"`
+	// AddedUsers 是相较于上一版本新增的被提及成员（首次发送时与 Users 一致）；可选，由边车计算。
+	AddedUsers []ResolvedMentionUser `json:"added_users,omitempty"`
+	// AddedRoom 表示本次编辑是否新触发了 @全体（首次发送时与 Room 一致）；可选，由边车计算。
+	AddedRoom bool `json:"added_room,omitempty"`
+}
+
+// ForwardedInfo 描述消息转发来源摘要；严禁包含原发送者的联邦地址（ADR-0013）。
+type ForwardedInfo struct {
+	// OriginalSenderName 是原消息发送者的展示昵称（不得包含联邦地址）；必填，由转发方提供。
+	OriginalSenderName string `json:"original_sender_name"`
+	// OriginalSentAt 是原消息的发送时间（RFC 3339 UTC）；必填，由转发方提供。
+	OriginalSentAt time.Time `json:"original_sent_at"`
+}
+
 // WriteMessageRequest 是边车以影子用户身份向房间代写消息的请求。
 type WriteMessageRequest struct {
 	// FederationID 是全局唯一联邦消息 ID（<ulid>@<origin_domain>）；必填，由边车提供，站点必须持久化并按其幂等。
@@ -244,6 +282,12 @@ type WriteMessageRequest struct {
 	FallbackText string `json:"fallback_text"`
 	// ReplyToFederationID 是被引用消息的联邦 ID；可选，由边车提供。
 	ReplyToFederationID string `json:"reply_to_federation_id,omitempty"`
+	// ThreadRootFederationID 是所属话题线程的根消息联邦 ID；可选，启用 ext.thread 时由边车提供。
+	ThreadRootFederationID string `json:"thread_root_federation_id,omitempty"`
+	// TxnID 是发送方原始事务 ID；可选，用于以最终消息取代同发送者的流式草稿（ADR-0010）。
+	TxnID string `json:"txn_id,omitempty"`
+	// ResolvedMentions 是经接收方边车解析为本地/影子用户 ID 后的结构化提及；可选，启用 core.mention 时由边车提供。
+	ResolvedMentions *ResolvedMentions `json:"resolved_mentions,omitempty"`
 	// OriginTS 是事件产生时的 UTC 毫秒时间戳；必填，由边车提供。
 	OriginTS int64 `json:"origin_ts"`
 }
@@ -280,6 +324,8 @@ type MessageRecord struct {
 	FallbackText string `json:"fallback_text"`
 	// ReplyToFederationID 是被引用消息的联邦 ID；可选，由站点返回。
 	ReplyToFederationID string `json:"reply_to_federation_id,omitempty"`
+	// ThreadRootFederationID 是所属话题线程的根消息联邦 ID；可选，由站点返回。
+	ThreadRootFederationID string `json:"thread_root_federation_id,omitempty"`
 	// TxnID 是回声确认关联的本地事务 ID；可选，本地发出的消息落定后保留。
 	TxnID string `json:"txn_id,omitempty"`
 	// Edited 表示消息是否已执行过编辑；必填，由站点维护。
@@ -312,6 +358,8 @@ type EditMessageRequest struct {
 	Content json.RawMessage `json:"content"`
 	// FallbackText 是编辑后的新回退文本；必填，由边车提供。
 	FallbackText string `json:"fallback_text"`
+	// ResolvedMentions 是编辑后的已解析提及与相较旧版新增的被提及者；可选，启用 core.mention 时由边车提供。
+	ResolvedMentions *ResolvedMentions `json:"resolved_mentions,omitempty"`
 }
 
 // RedactMessageRequest 是代写撤回消息的请求体。
@@ -440,16 +488,24 @@ type ReadReceipt struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// EphemeralEventRequest 是向站点推送瞬态事件（正在输入或在线状态）的请求体。
+// EphemeralEventRequest 是向站点推送瞬态事件（正在输入、在线状态或流式草稿）的请求体。
 type EphemeralEventRequest struct {
-	// Kind 指定瞬态事件类别（typing 或 presence）；必填，由边车提供。
+	// Kind 指定瞬态事件类别（typing、presence 或 draft）；必填，由边车提供。
 	Kind EphemeralKind `json:"kind"`
 	// SenderFederationID 是事件来源远端用户地址；必填，由边车提供。
 	SenderFederationID string `json:"sender_federation_id"`
-	// Active 表示是否正在输入或是否在线；必填，由边车提供。
+	// Active 表示是否正在输入、是否在线或草稿是否活跃；必填，由边车提供。
 	Active bool `json:"active"`
 	// TTLMS 是瞬态状态建议有效期（单位：毫秒，> 0）；可选，由边车提供。
 	TTLMS int64 `json:"ttl_ms,omitempty"`
+	// TxnID 是流式草稿关联的事务 ID（用于与最终消息关联替换）；可选，仅 kind=draft 时必填。
+	TxnID string `json:"txn_id,omitempty"`
+	// Rev 是流式草稿按 txn_id 单调递增的修订号（>= 1）；可选，仅 kind=draft 时必填。
+	Rev int64 `json:"rev,omitempty"`
+	// Body 是流式草稿当前的累计全文；可选，仅 kind=draft 使用。
+	Body string `json:"body,omitempty"`
+	// Cancelled 表示发送方显式取消并清除该流式草稿；可选，仅 kind=draft 使用。
+	Cancelled bool `json:"cancelled,omitempty"`
 }
 
 // UserPrivacySettings 表示本地用户的联邦隐私偏好设置。
@@ -581,6 +637,12 @@ type TextMessageContent struct {
 	Body string `json:"body"`
 	// ReplyTo 是被引用消息的联邦 ID；可选，使用 core.reply 能力时填写。
 	ReplyTo string `json:"reply_to,omitempty"`
+	// ThreadRoot 是所属话题线程的根消息联邦 ID；可选，使用 ext.thread 能力时填写。
+	ThreadRoot string `json:"thread_root,omitempty"`
+	// Mentions 是结构化提及列表；可选，使用 core.mention 能力时填写。
+	Mentions *Mentions `json:"mentions,omitempty"`
+	// Forwarded 是转发来源摘要（不含联邦地址）；可选，使用 ext.forward 能力时填写。
+	Forwarded *ForwardedInfo `json:"forwarded,omitempty"`
 }
 
 // RoomFederatedPayload 是 kizuna.room.federated 发件箱事件的 payload。
@@ -642,6 +704,12 @@ type MediaMessageContent struct {
 	Caption string `json:"caption,omitempty"`
 	// ReplyTo 是被引用消息的联邦 ID；可选，由发送方提供。
 	ReplyTo string `json:"reply_to,omitempty"`
+	// ThreadRoot 是所属话题线程的根消息联邦 ID；可选，使用 ext.thread 能力时填写。
+	ThreadRoot string `json:"thread_root,omitempty"`
+	// Mentions 是结构化提及列表；可选，使用 core.mention 能力时填写。
+	Mentions *Mentions `json:"mentions,omitempty"`
+	// Forwarded 是转发来源摘要（不含联邦地址）；可选，使用 ext.forward 能力时填写。
+	Forwarded *ForwardedInfo `json:"forwarded,omitempty"`
 }
 
 // StickerContent 是 kizuna.ext.sticker 的负载。
@@ -664,6 +732,10 @@ type StickerContent struct {
 	Alt string `json:"alt,omitempty"`
 	// ReplyTo 是被引用消息的联邦 ID；可选，由发送方提供。
 	ReplyTo string `json:"reply_to,omitempty"`
+	// ThreadRoot 是所属话题线程的根消息联邦 ID；可选，使用 ext.thread 能力时填写。
+	ThreadRoot string `json:"thread_root,omitempty"`
+	// Forwarded 是转发来源摘要（不含联邦地址）；可选，使用 ext.forward 能力时填写。
+	Forwarded *ForwardedInfo `json:"forwarded,omitempty"`
 }
 
 // MessageEditPayload 是 kizuna.message.edit 的负载。
@@ -836,10 +908,18 @@ type DMOpenPayload struct {
 	FederationRoomID string `json:"federation_room_id"`
 }
 
-// EphemeralOutboxPayload 是 kizuna.ephemeral.typing 与 kizuna.ephemeral.presence 发件箱事件的 payload。
+// EphemeralOutboxPayload 是 kizuna.ephemeral.typing、kizuna.ephemeral.presence 与 kizuna.ephemeral.draft 发件箱事件的 payload。
 type EphemeralOutboxPayload struct {
-	// Active 表示是否正在输入或是否在线；必填，由发送方提供。
+	// Active 表示是否正在输入、是否在线或草稿是否活跃；必填，由发送方提供。
 	Active bool `json:"active"`
 	// TTLMS 是瞬态状态建议有效期（单位：毫秒）；可选，由发送方提供。
 	TTLMS int64 `json:"ttl_ms,omitempty"`
+	// TxnID 是流式草稿关联的事务 ID；可选，仅 kizuna.ephemeral.draft 必填。
+	TxnID string `json:"txn_id,omitempty"`
+	// Rev 是流式草稿单调递增的修订号；可选，仅 kizuna.ephemeral.draft 必填。
+	Rev int64 `json:"rev,omitempty"`
+	// Body 是流式草稿的累计全文；可选，仅 kizuna.ephemeral.draft 使用。
+	Body string `json:"body,omitempty"`
+	// Cancelled 表示显式取消并清除该流式草稿；可选，仅 kizuna.ephemeral.draft 使用。
+	Cancelled bool `json:"cancelled,omitempty"`
 }
