@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.4](https://github.com/VOD-Studio/kizuna/compare/v0.1.3...v0.1.4) (2026-12-24)
+
+
+### 新功能
+
+* **federation:** 支持查询远端机器人的命令 ([18e1bf5](https://github.com/VOD-Studio/kizuna/commit/18e1bf523b40f2a7935d43fdd5da998252931ea9))
+* **federation:** 支持查询远端机器人的命令 ([1763ec6](https://github.com/VOD-Studio/kizuna/commit/1763ec65860f2c0523c57800587c7f8eed0d5dcd))
+
 ## [0.1.3](https://github.com/VOD-Studio/kizuna/compare/v0.1.2...v0.1.3) (2026-12-24)
 
 
