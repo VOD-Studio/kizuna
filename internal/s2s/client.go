@@ -183,6 +183,37 @@ func (c *Client) BotCommands(ctx context.Context, peer, room, user string) (prot
 	return resp, err
 }
 
+// BotGrants 查询机器人在对端房间里的权限；room 为空表示对端持有的全部房间。
+func (c *Client) BotGrants(ctx context.Context, peer, bot, room string) (protocol.GrantState, error) {
+	var resp protocol.GrantState
+	err := c.do(ctx, peer, http.MethodGet, grantPath(bot), grantQuery(room), nil, &resp)
+	return resp, err
+}
+
+// RequestBotGrants 向对端站长申请权限。
+func (c *Client) RequestBotGrants(ctx context.Context, peer, bot string, req protocol.GrantRequest) (protocol.GrantState, error) {
+	var resp protocol.GrantState
+	err := c.do(ctx, peer, http.MethodPut, grantPath(bot), nil, req, &resp)
+	return resp, err
+}
+
+// WithdrawBotGrants 撤回还没得到答复的申请。
+func (c *Client) WithdrawBotGrants(ctx context.Context, peer, bot, room string) (protocol.GrantState, error) {
+	var resp protocol.GrantState
+	err := c.do(ctx, peer, http.MethodDelete, grantPath(bot), grantQuery(room), nil, &resp)
+	return resp, err
+}
+
+func grantPath(bot string) string { return "/bots/" + url.PathEscape(bot) + "/grants" }
+
+func grantQuery(room string) url.Values {
+	q := url.Values{}
+	if room != "" {
+		q.Set("room", room)
+	}
+	return q
+}
+
 // PeeringRequest 向对端提交对接申请。
 func (c *Client) PeeringRequest(ctx context.Context, peer string, req protocol.PeeringRequest) (protocol.PeeringResponse, error) {
 	var resp protocol.PeeringResponse

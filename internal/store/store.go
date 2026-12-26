@@ -403,6 +403,7 @@ type Tx interface {
 	KnockRepo
 	PeerRequestRepo
 	TransferRepo
+	GrantRepo
 }
 
 // KVRepo 保存零散的单值状态（如发件箱游标）与发件箱去重表。
@@ -573,4 +574,71 @@ type TransferRepo interface {
 	DeleteTransfer(ctx context.Context, roomID string, dir TransferDirection) error
 	// DeleteStaleInboundTransfers 删除 before 之后再无移出方查询的接任准备。
 	DeleteStaleInboundTransfers(ctx context.Context, before time.Time) error
+}
+
+// Grant 是站长授予某个远端机器人的管理操作（ADR-0019）。
+type Grant struct {
+	// Bot 是机器人的联邦地址。
+	Bot string
+	// RoomID 是适用的房间；空串表示本站持有的全部房间。
+	RoomID string
+	// DisplayName 是机器人申请时自报的名字，只用于展示。
+	DisplayName string
+	// Functions 是允许的操作名；All 为 true 时不看它。
+	Functions []string
+	// All 表示允许全部操作，包括以后新增的。
+	All bool
+	// DecidedBy 是作出决定的人：群主的联邦地址，或 "site"（授权页面与本地接口）。
+	DecidedBy string
+	UpdatedAt time.Time
+}
+
+// GrantTicket 是机器人的一次权限申请；同一机器人在同一范围内只保留最近一次。
+type GrantTicket struct {
+	Bot         string
+	RoomID      string
+	DisplayName string
+	Functions   []string
+	All         bool
+	Reason      string
+	// Code 是群主在房间里答复时用的数字，区分同一房间里的多份申请。
+	Code      string
+	Status    string
+	CreatedAt time.Time
+	ExpiresAt time.Time
+	UpdatedAt time.Time
+}
+
+// GrantUse 是机器人凭授权执行过的一次操作。
+type GrantUse struct {
+	// EventID 是执行该操作的事件。
+	EventID string
+	Bot     string
+	RoomID  string
+	// Function 是操作名。
+	Function string
+	// AskedBy 是叫它做的管理员；MessageID 是作为依据的消息。
+	AskedBy   string
+	MessageID string
+	// Summary 是该事件的回退文本，供站长查看。
+	Summary string
+	At      time.Time
+}
+
+// GrantRepo 保存机器人权限（ADR-0019）；只有持有方写入。
+type GrantRepo interface {
+	// PutGrant 写入授权；既没有操作也不是全部时删除该条。
+	PutGrant(ctx context.Context, g Grant) error
+	// GetGrant 返回指定范围内的授权，没有时返回 ErrNotFound。
+	GetGrant(ctx context.Context, bot, roomID string) (Grant, error)
+	ListGrants(ctx context.Context) ([]Grant, error)
+	PutGrantTicket(ctx context.Context, t GrantTicket) error
+	GetGrantTicket(ctx context.Context, bot, roomID string) (GrantTicket, error)
+	// ListGrantTickets 返回全部待答复申请；roomID 非空时只返回该房间的。
+	ListGrantTickets(ctx context.Context, roomID string) ([]GrantTicket, error)
+	InsertGrantUse(ctx context.Context, u GrantUse) error
+	// CountGrantUses 返回某条消息已经作为依据用过几次。
+	CountGrantUses(ctx context.Context, messageID string) (int, error)
+	// ListGrantUses 按时间倒序返回机器人最近的操作。
+	ListGrantUses(ctx context.Context, bot string, limit int) ([]GrantUse, error)
 }

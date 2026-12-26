@@ -37,6 +37,7 @@ type App struct {
 	media   *media.Proxy
 	metrics *federation.Metrics
 	engine  *federation.Engine
+	manage  *manage
 	public  http.Handler
 	local   http.Handler
 }
@@ -117,7 +118,7 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts ...Opti
 		MaxPeerRequests:   cfg.Peering.MaxPending,
 	})
 
-	a := &App{cfg: cfg, log: log, now: o.now, db: db, keys: km, peers: peers, media: mediaProxy, metrics: metrics, engine: engine}
+	a := &App{cfg: cfg, log: log, now: o.now, db: db, keys: km, peers: peers, media: mediaProxy, metrics: metrics, engine: engine, manage: newManage(cfg.Site.Secret, o.now)}
 	verifier := s2s.NewVerifier(publicOrigin, peers, keyCache, o.now)
 	verifier.SetBlockedHook(func(domain string) {
 		metrics.ObserveBlocked("server")
@@ -132,7 +133,7 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, opts ...Opti
 			OnLimited: metrics.ObserveRateLimited,
 		})
 	}
-	a.public = s2sServer.Routes()
+	a.public = a.publicRoutes(s2sServer.Routes())
 	a.local = a.localRoutes()
 	return a, nil
 }

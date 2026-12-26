@@ -24,6 +24,11 @@ const (
 	PathRoomContinue    = "/local/v1/rooms/{local_room_id}/continue"
 	PathRoomTombstone   = "/local/v1/rooms/{local_room_id}/tombstone"
 	PathBotCommands     = "/local/v1/rooms/{local_room_id}/members/{federation_id}/commands"
+	PathBotActions      = "/local/v1/rooms/{local_room_id}/bot-actions"
+	PathPeerGrants      = "/local/v1/bots/{local_user_id}/peer-grants"
+	PathBotGrants       = "/local/v1/bot-grants"
+	PathBotGrantDecide  = "/local/v1/bot-grants/decide"
+	PathBotGrantsLink   = "/local/v1/bot-grants/link"
 	PathTransfers       = "/local/v1/transfers"
 	PathRooms           = "/local/v1/rooms"
 	PathRoomJoin        = "/local/v1/rooms/join"
@@ -108,6 +113,14 @@ func (a *App) localRoutes() http.Handler {
 	mux.HandleFunc("POST "+PathRoomKnock, a.auth(a.handleKnockRoom))
 	mux.HandleFunc("GET "+PathDirectory, a.auth(a.handleDirectory))
 	mux.HandleFunc("GET "+PathBotCommands, a.auth(a.handleBotCommands))
+	mux.HandleFunc("POST "+PathBotActions, a.auth(a.handleBotAction))
+	mux.HandleFunc("GET "+PathPeerGrants, a.auth(a.handlePeerGrants(a.engine.PeerGrants)))
+	mux.HandleFunc("PUT "+PathPeerGrants, a.auth(a.handleRequestPeerGrants))
+	mux.HandleFunc("DELETE "+PathPeerGrants, a.auth(a.handlePeerGrants(a.engine.WithdrawPeerGrants)))
+	mux.HandleFunc("GET "+PathBotGrants, a.auth(a.handleListBotGrants))
+	mux.HandleFunc("PUT "+PathBotGrants, a.auth(a.handleSetBotGrant))
+	mux.HandleFunc("POST "+PathBotGrantDecide, a.auth(a.handleDecideBotGrant))
+	mux.HandleFunc("POST "+PathBotGrantsLink, a.auth(a.handleBotGrantsLink))
 	mux.HandleFunc("POST "+PathDMOpen, a.auth(a.handleOpenDM))
 	mux.HandleFunc("POST "+PathEphemeral, a.auth(a.handleLocalEphemeral))
 	mux.HandleFunc("GET "+PathPeers, a.auth(a.handleListPeers))

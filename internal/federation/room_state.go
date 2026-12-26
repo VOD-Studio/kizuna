@@ -177,7 +177,7 @@ func (e *Engine) validateRoomSnapshotOwner(ctx context.Context, tx store.Tx, roo
 	if err != nil {
 		return err
 	}
-	if !isRoomAdmin(actor.Role) {
+	if ev.Authority == nil && !isRoomAdmin(actor.Role) {
 		return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "%s lacks room admin permissions", ev.Sender)
 	}
 
@@ -250,7 +250,7 @@ func validatePins(ctx context.Context, tx store.Tx, room store.Room, ev *protoco
 		}
 		added[id] = true
 	}
-	redacted, err := anyRedacted(ctx, tx, room.ID, room.LastSeq, added)
+	redacted, err := anyRedacted(ctx, tx, room.ID, 0, room.LastSeq, added)
 	if err != nil {
 		return err
 	}

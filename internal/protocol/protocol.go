@@ -702,7 +702,7 @@ const CapabilityTransferFollow = "core.transfer_follow"
 const CapabilityBotGrants = "core.bot_grants"
 
 // SidecarCapabilities 是只取决于边车版本、不与站点能力求交集的能力。
-var SidecarCapabilities = []string{CapabilityBatchSubmit, CapabilityTransferFollow}
+var SidecarCapabilities = []string{CapabilityBatchSubmit, CapabilityTransferFollow, CapabilityBotGrants}
 
 // Implemented 是本版本边车已实现的全部标准能力；对外声明的能力是它与站点能力的交集。
 var Implemented = []string{

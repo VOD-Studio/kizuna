@@ -57,12 +57,21 @@ func (e *Engine) localGovernance(ctx context.Context, ev adapterv1.OutboxEvent) 
 }
 
 // validateGovernanceOwner 由持有方校验治理事件权限与语义约束。
-func (e *Engine) validateGovernanceOwner(ctx context.Context, tx store.Tx, room store.Room, ev *protocol.Event) error {
-	// 仅持有方管理员可以执行治理动作；镜像方提交的治理命令一律拒绝。
-	if fedid.Domain(ev.Sender) != e.domain {
-		return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "only owning server admins may execute governance actions")
+// asker 非 nil 时，事件由获得授权的机器人发出并已通过 authorizeBot，按叫它做事的管理员判断能否处置目标。
+func (e *Engine) validateGovernanceOwner(ctx context.Context, tx store.Tx, room store.Room, ev *protocol.Event, asker *store.Member) error {
+	var (
+		actor store.Member
+		err   error
+	)
+	if asker != nil {
+		actor = *asker
+	} else {
+		// 除此之外仅持有方管理员可以执行治理动作；镜像方提交的治理命令一律拒绝。
+		if fedid.Domain(ev.Sender) != e.domain {
+			return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "only owning server admins may execute governance actions")
+		}
+		actor, err = tx.GetMember(ctx, room.ID, ev.Sender)
 	}
-	actor, err := tx.GetMember(ctx, room.ID, ev.Sender)
 	if err != nil || !actor.Active || !isRoomAdmin(actor.Role) {
 		return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "%s lacks room admin permissions", ev.Sender)
 	}
