@@ -2360,6 +2360,29 @@ components:
           $ref: "#/components/schemas/Mentions"
         forwarded:
           $ref: "#/components/schemas/ForwardedInfo"
+        proposal:
+          $ref: "#/components/schemas/ActionProposal"
+
+    ActionProposal:
+      type: object
+      description: |
+        机器人征求确认的一项管理操作（ADR-0019），仅出现在机器人发送的文本消息里。
+        站点可以把它显示成确认卡片：点「同意」即以当前用户的身份在该房间发送一条正文为 `accept` 的文本消息。
+        不支持时照常显示消息正文即可，用户按正文回复同样有效。
+      required:
+        - event_type
+        - payload
+        - accept
+      properties:
+        event_type:
+          type: string
+          description: 确认后执行的事件类型，取 `kizuna.member.kick`、`kizuna.member.mute` 或 `kizuna.room.update`；不认识的类型按普通文本显示。
+        payload:
+          type: object
+          description: 该事件的内容，与管理员执行时写入发件箱的 payload 相同。
+        accept:
+          type: string
+          description: 表示同意的回复原文，6–32 字节，且原样出现在消息正文里；引用该消息回复时只需空格前的第一个词。
 
     RoomFederatedPayload:
       type: object

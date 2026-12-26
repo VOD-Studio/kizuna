@@ -270,6 +270,7 @@ func TestGoTypesMatchOpenAPISchemas(t *testing.T) {
 		"ResolvedMentionUser":        reflect.TypeFor[adapterv1.ResolvedMentionUser](),
 		"ResolvedMentions":           reflect.TypeFor[adapterv1.ResolvedMentions](),
 		"ForwardedInfo":              reflect.TypeFor[adapterv1.ForwardedInfo](),
+		"ActionProposal":             reflect.TypeFor[adapterv1.ActionProposal](),
 		"AckMessageRequest":          reflect.TypeFor[adapterv1.AckMessageRequest](),
 		"RejectMessageRequest":       reflect.TypeFor[adapterv1.RejectMessageRequest](),
 		"MessageRecord":              reflect.TypeFor[adapterv1.MessageRecord](),
