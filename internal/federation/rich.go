@@ -59,6 +59,11 @@ func (e *Engine) prepareOutboundContent(eventType string, raw json.RawMessage) (
 		if err := validateForwardedOutbound(c.Forwarded); err != nil {
 			return nil, err
 		}
+		if c.Proposal != nil {
+			if err := e.prepareProposal(c.Proposal, c.Body); err != nil {
+				return nil, err
+			}
+		}
 		return mustJSON(c), nil
 	case adapterv1.EventMessageMedia:
 		var c adapterv1.MediaMessageContent
@@ -394,6 +399,12 @@ func (e *Engine) validateAndCompleteRichOwner(ctx context.Context, tx store.Tx, 
 		if target.Sender != ev.Sender {
 			return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "only the original sender may edit a message")
 		}
+		if original, err := decodeEvent(target); err != nil {
+			return err
+		} else if t, ok := decodeContent[adapterv1.TextMessageContent](original); ok && t.Proposal != nil {
+			// 征求确认的话发出后不能改：否则用户看到的和他确认的可能不是一回事。
+			return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "a proposal cannot be edited")
+		}
 		redacted, err := isMessageRedacted(ctx, tx, room.ID, c.TargetFederationID)
 		if err != nil {
 			return err
@@ -418,7 +429,7 @@ func (e *Engine) validateAndCompleteRichOwner(ctx context.Context, tx store.Tx, 
 		if err != nil {
 			return err
 		}
-		if target.Sender != ev.Sender {
+		if target.Sender != ev.Sender && ev.Authority == nil {
 			m, err := tx.GetMember(ctx, room.ID, ev.Sender)
 			if err != nil || !m.Active || !isRoomAdmin(m.Role) {
 				return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "only sender or room admin may redact a message")
@@ -579,16 +590,16 @@ func isMessageRedacted(ctx context.Context, tx store.Tx, roomID, targetID string
 	if err != nil {
 		return false, err
 	}
-	hit, err := anyRedacted(ctx, tx, roomID, room.LastSeq, map[string]bool{targetID: true})
+	hit, err := anyRedacted(ctx, tx, roomID, 0, room.LastSeq, map[string]bool{targetID: true})
 	return hit != "", err
 }
 
-// anyRedacted 在房间序号 1..last 中查找撤回过 targets 中任一消息的事件，返回首个命中的消息 ID；没有时返回空串。
-func anyRedacted(ctx context.Context, tx store.Tx, roomID string, last int64, targets map[string]bool) (string, error) {
+// anyRedacted 在房间序号 after+1..last 中查找撤回过 targets 中任一消息的事件，返回首个命中的消息 ID；没有时返回空串。
+func anyRedacted(ctx context.Context, tx store.Tx, roomID string, after, last int64, targets map[string]bool) (string, error) {
 	if len(targets) == 0 {
 		return "", nil
 	}
-	for after := int64(0); after < last; {
+	for after < last {
 		batch, err := tx.ListEvents(ctx, roomID, after, last, 500)
 		if err != nil || len(batch) == 0 {
 			return "", err

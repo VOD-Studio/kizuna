@@ -150,7 +150,7 @@ func runControl(cmd string, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	cfgPath := fs.String("config", defaultConfigPath, "配置文件路径（读取 server.local_listen 与共享密钥）")
-	room := fs.String("room", "", "room federate/unfederate/transfer/transfer-cancel/continue/tombstone：本地房间 ID；room join/knock：联邦房间 ID")
+	room := fs.String("room", "", "room federate/unfederate/transfer/transfer-cancel/continue/tombstone：本地房间 ID；room join/knock：联邦房间 ID；grants approve/reject/set：联邦房间 ID，留空表示本站全部房间")
 	actor := fs.String("actor", "", "room federate/unfederate/transfer/continue/tombstone/join/knock：发起操作的本地用户 ID")
 	domain := fs.String("domain", "", "peers add/remove/request/approve/reject：对端联邦域名；room join/knock：持有方域名（可选）；room directory：要查询的对端域名；room tombstone：续建房间的持有方域名（可选）")
 	endpoint := fs.String("endpoint", "", "peers add/request：对端边车 origin URL（request 默认 https://<域名>）")
@@ -158,6 +158,9 @@ func runControl(cmd string, args []string, stdout, stderr io.Writer) int {
 	kind := fs.String("kind", "", "blocks add/remove：屏蔽类型（user 或 server）")
 	target := fs.String("target", "", "blocks add/remove：目标用户地址或服务器域名；room transfer：接任群主的远端用户地址")
 	successor := fs.String("successor", "", "room tombstone：续建房间的联邦房间 ID")
+	bot := fs.String("bot", "", "grants approve/reject/set：机器人的联邦地址（name@domain）")
+	functions := fs.String("functions", "", "grants approve/set：允许的操作，逗号分隔；approve 留空表示按申请的全部同意，set 留空表示收回")
+	allFunctions := fs.Bool("all", false, "grants approve/set：允许全部操作，包括以后新增的")
 	reason := fs.String("reason", "", "blocks add：屏蔽原因说明；room knock：申请理由；room tombstone：归档说明")
 	id := fs.Int64("id", 0, "dead-letters replay/delete：死信 ID")
 	message := fs.String("message", "", "peers request：给对端运维的留言")
@@ -271,6 +274,23 @@ func runControl(cmd string, args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		method, path = http.MethodPost, app.PathPeerRequests+"/"+url.PathEscape(*domain)+"/"+decision
+	case "grants list":
+		method, path = http.MethodGet, app.PathBotGrants
+	case "grants link":
+		method, path = http.MethodPost, app.PathBotGrantsLink
+	case "grants approve", "grants reject", "grants set":
+		if *bot == "" {
+			fmt.Fprintf(stderr, "用法: kizuna %s --bot <机器人联邦地址> [--room <联邦房间 ID>] [--functions <操作,操作>] [--all]\n", cmd)
+			return 2
+		}
+		grant := app.BotGrantRequest{Bot: *bot, Room: *room, All: *allFunctions}
+		if *functions != "" {
+			grant.Functions = strings.Split(*functions, ",")
+		}
+		method, path, body = http.MethodPut, app.PathBotGrants, grant
+		if cmd != "grants set" {
+			method, path, body = http.MethodPost, app.PathBotGrantDecide, app.BotGrantDecision{BotGrantRequest: grant, Approve: cmd == "grants approve"}
+		}
 	case "blocks list":
 		method, path = http.MethodGet, app.PathBlocks
 	case "blocks add":

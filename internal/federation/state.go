@@ -66,10 +66,29 @@ func (e *Engine) sequence(ctx context.Context, tx store.Tx, room store.Room, ev 
 	if prev, found, err := existingEvent(ctx, tx, ev); err != nil || found {
 		return prev, false, err
 	}
-	if err := e.completeOwnerContent(ctx, tx, room, &ev, now); err != nil {
+	var asker *store.Member
+	if fedid.Domain(ev.Sender) == e.domain {
+		ev.Authority = nil // 本站成员按自己在房间里的角色判断。
+	}
+	if ev.Authority != nil {
+		m, err := e.authorizeBot(ctx, tx, room, ev, now)
+		if err != nil {
+			return protocol.Event{}, false, err
+		}
+		asker = &m
+	}
+	if err := e.completeOwnerContent(ctx, tx, room, &ev, asker, now); err != nil {
 		return protocol.Event{}, false, err
 	}
 	if err := e.appendEvent(ctx, tx, &room, &ev, now); err != nil {
+		return protocol.Event{}, false, err
+	}
+	if asker != nil {
+		if err := recordGrantUse(ctx, tx, ev, asker.UserID, now); err != nil {
+			return protocol.Event{}, false, err
+		}
+	}
+	if err := e.answerGrantTicket(ctx, tx, room, ev, now); err != nil {
 		return protocol.Event{}, false, err
 	}
 	if unpin, ok := e.unpinRedacted(room, ev, now); ok {
@@ -95,7 +114,7 @@ func (e *Engine) appendEvent(ctx context.Context, tx store.Tx, room *store.Room,
 }
 
 // completeOwnerContent 由持有方补全并校验成员类事件的内容（邀请快照、自我加入与离开约束）。
-func (e *Engine) completeOwnerContent(ctx context.Context, tx store.Tx, room store.Room, ev *protocol.Event, now time.Time) error {
+func (e *Engine) completeOwnerContent(ctx context.Context, tx store.Tx, room store.Room, ev *protocol.Event, asker *store.Member, now time.Time) error {
 	reject := func(code, format string, args ...any) error {
 		return protocol.Errorf(http.StatusForbidden, code, false, format, args...)
 	}
@@ -193,7 +212,7 @@ func (e *Engine) completeOwnerContent(ctx context.Context, tx store.Tx, room sto
 		adapterv1.EventMemberRole,
 		adapterv1.EventRoomInviteRevoke,
 		adapterv1.EventRoomTombstone:
-		return e.validateGovernanceOwner(ctx, tx, room, ev)
+		return e.validateGovernanceOwner(ctx, tx, room, ev, asker)
 	}
 	return nil
 }

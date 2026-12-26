@@ -90,6 +90,8 @@ description: Use when integrating an existing chat site backend (any language) w
 - 用户申请加入需审批的群（`join_rule: knock`）时调用 `POST /local/v1/rooms/knock`，保存返回的 `knock_id` 以便匹配之后的 `POST /knock-results`；获批时会像被邀请一样出现镜像房间与成员。
 - 需要「发现对端群」界面时声明 `ext.directory` 并调用 `GET /local/v1/directory?peer=<域名>`，按返回的 `join_rule` 接 `rooms/join` 或 `rooms/knock`；目录按对端逐个查询，不要把 A 的结果展示给 B。
 - 输入框里提示远端机器人的命令时调用 `GET /local/v1/rooms/{id}/members/{federation_id}/commands`，由站点后端代理并短时缓存；`409 CAPABILITY_UNSUPPORTED` 表示对端不提供，界面不显示即可。
+- 本站机器人要帮对端管理房间时，用 `PUT /local/v1/bots/{local_user_id}/peer-grants` 申请，获准后用 `POST /local/v1/rooms/{id}/bot-actions` 执行；踢人、禁言、改群资料要先让机器人发一条带 `proposal` 的文本消息并等管理员原样回复确认语。站点必须原样保存并转交消息 `content` 里的 `proposal`。
+- 对端机器人申请管理本站房间时**不需要任何改动**。想给站长一个入口，就在后台放一个按钮，由后端调用 `POST /local/v1/bot-grants/link` 后跳转到返回的一次性地址；不要缓存或记录该地址。
 - 群主移交房间、为失联持有方的房间续建、归档旧房间时，写发件箱事件 `kizuna.room.transfer` / `kizuna.room.continue` / `kizuna.room.tombstone`，或调用 `POST /local/v1/rooms/{id}/transfer`、`/continue`、`/tombstone` 以便立即拿到错误提示；二者选其一，不要重复。
 - 用户发起跨站私聊时调用 `POST /local/v1/direct-messages`（若边车返回 `403 DM_FORBIDDEN`，向用户提示无共同房间或对方关闭私聊）。
 - 正在输入 / 在线状态可调用 `POST /local/v1/ephemeral`（不要传任何离线时间字段）。

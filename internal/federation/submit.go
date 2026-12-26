@@ -147,7 +147,7 @@ func (e *Engine) checkSubmit(ctx context.Context, origin string, ev protocol.Eve
 	if ev.Seq != 0 {
 		return protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "submitted events must not carry seq")
 	}
-	if !submittable(ev.Type) {
+	if _, grantable := grantFunction(ev.Type); !submittable(ev.Type) && (ev.Authority == nil || !grantable) {
 		return protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "event type %s is not supported by this server", ev.Type)
 	}
 	if kind, blocked := e.blockedKind(ctx, ev.Sender, origin); blocked {

@@ -21,6 +21,7 @@
 - [ADR-0016：归属移交、续建房间与墓碑](adr/0016-ownership-transfer-and-continuation.md)
 - [ADR-0017：性能基准与单实例高吞吐优化](adr/0017-performance-baseline-and-throughput.md)
 - [ADR-0018：机器人命令清单](adr/0018-bot-commands.md)
+- [ADR-0019：机器人权限申请](adr/0019-bot-grants.md)
 
 ## 协议与契约
 

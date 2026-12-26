@@ -14,6 +14,7 @@ import (
 var controlCommands = map[string][]string{
 	"room":         {"list", "federate", "unfederate", "join", "knock", "directory", "transfer", "transfer-cancel", "transfers", "continue", "tombstone"},
 	"peers":        {"list", "add", "remove", "request", "requests", "approve", "reject"},
+	"grants":       {"list", "link", "approve", "reject", "set"},
 	"blocks":       {"list", "add", "remove"},
 	"dead-letters": {"list", "replay", "delete"},
 	"profiles":     {"refresh"},
@@ -46,7 +47,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runKeys(args[1:], stdout, stderr)
 	case "status", "snapshot":
 		return runControl(args[0], args[1:], stdout, stderr)
-	case "room", "peers", "blocks", "dead-letters", "profiles", "mappings":
+	case "room", "peers", "grants", "blocks", "dead-letters", "profiles", "mappings":
 		if len(args) < 2 || !slices.Contains(controlCommands[args[0]], args[1]) {
 			printUsage(stderr)
 			return 2
@@ -69,6 +70,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  keys                管理签名密钥：init、prepare、activate、retire、list")
 	fmt.Fprintln(w, "  room                房间联邦管理：list、federate、unfederate、join、knock、directory、transfer、transfer-cancel、transfers、continue、tombstone")
 	fmt.Fprintln(w, "  peers               对端白名单与对接申请：list、add、remove、request、requests、approve、reject")
+	fmt.Fprintln(w, "  grants              别的网站的机器人在本站的权限：list、link（授权页面的一次性链接）、approve、reject、set")
 	fmt.Fprintln(w, "  blocks              屏蔽列表管理：list、add、remove")
 	fmt.Fprintln(w, "  dead-letters        死信管理：list、replay、delete")
 	fmt.Fprintln(w, "  profiles refresh    立即重拉远端影子用户资料与头像链接（可选 --user）")

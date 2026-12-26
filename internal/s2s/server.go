@@ -33,6 +33,9 @@ type Handler interface {
 	Transfer(ctx context.Context, origin, room string, req protocol.TransferRequest) (protocol.TransferResponse, *protocol.Error)
 	Directory(ctx context.Context, after string, limit int) (protocol.DirectoryResponse, *protocol.Error)
 	BotCommands(ctx context.Context, origin, room, user string) (protocol.BotCommandsResponse, *protocol.Error)
+	BotGrants(ctx context.Context, origin, bot, room string) (protocol.GrantState, *protocol.Error)
+	RequestBotGrants(ctx context.Context, origin, bot string, req protocol.GrantRequest) (protocol.GrantState, *protocol.Error)
+	WithdrawBotGrants(ctx context.Context, origin, bot, room string) (protocol.GrantState, *protocol.Error)
 	// PeeringCapacity 在抓取申请方公钥之前检查是否还能受理对接申请。
 	PeeringCapacity(ctx context.Context) *protocol.Error
 	// PeeringRequest 受理已验证域名所有权的对接申请；domain 尚不在白名单内。
@@ -75,6 +78,9 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST "+protocol.PathPrefix+"/rooms/{room}/transfer", s.signed(GroupSubmit, 256<<10, s.handleTransfer))
 	mux.HandleFunc("GET "+protocol.PathPrefix+"/directory", s.signed(GroupProfile, 0, s.handleDirectory))
 	mux.HandleFunc("GET "+protocol.PathPrefix+"/rooms/{room}/members/{user}/commands", s.signed(GroupProfile, 0, s.handleBotCommands))
+	mux.HandleFunc("GET "+protocol.PathPrefix+"/bots/{user}/grants", s.signed(GroupProfile, 0, s.handleBotGrants))
+	mux.HandleFunc("PUT "+protocol.PathPrefix+"/bots/{user}/grants", s.signed(GroupSubmit, 64<<10, s.handleRequestBotGrants))
+	mux.HandleFunc("DELETE "+protocol.PathPrefix+"/bots/{user}/grants", s.signed(GroupSubmit, 0, s.handleWithdrawBotGrants))
 	mux.HandleFunc("POST "+protocol.PathPrefix+"/peering/request", s.handlePeeringRequest)
 	mux.HandleFunc("POST "+protocol.PathPrefix+"/knocks/result", s.signed(GroupSubmit, 64<<10, s.handleKnockResult))
 	mux.HandleFunc(protocol.PathPrefix+"/", func(w http.ResponseWriter, _ *http.Request) {
@@ -300,4 +306,31 @@ func (s *Server) handleBotCommands(w http.ResponseWriter, r *http.Request, origi
 		return
 	}
 	protocol.WriteJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleBotGrants(w http.ResponseWriter, r *http.Request, origin string, _ []byte) {
+	writeGrantState(w)(s.handler.BotGrants(r.Context(), origin, r.PathValue("user"), r.URL.Query().Get("room")))
+}
+
+func (s *Server) handleRequestBotGrants(w http.ResponseWriter, r *http.Request, origin string, body []byte) {
+	var req protocol.GrantRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		protocol.WriteError(w, protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "invalid grant request: %v", err))
+		return
+	}
+	writeGrantState(w)(s.handler.RequestBotGrants(r.Context(), origin, r.PathValue("user"), req))
+}
+
+func (s *Server) handleWithdrawBotGrants(w http.ResponseWriter, r *http.Request, origin string, _ []byte) {
+	writeGrantState(w)(s.handler.WithdrawBotGrants(r.Context(), origin, r.PathValue("user"), r.URL.Query().Get("room")))
+}
+
+func writeGrantState(w http.ResponseWriter) func(protocol.GrantState, *protocol.Error) {
+	return func(state protocol.GrantState, perr *protocol.Error) {
+		if perr != nil {
+			protocol.WriteError(w, perr)
+			return
+		}
+		protocol.WriteJSON(w, http.StatusOK, state)
+	}
 }

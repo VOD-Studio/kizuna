@@ -48,6 +48,8 @@ type Event struct {
 	Content json.RawMessage `json:"content"`
 	// FallbackText 是必填纯文本摘要。
 	FallbackText string `json:"fallback_text"`
+	// Authority 是机器人执行管理操作的依据；可选，由机器人所在服务器填写、持有方核对（ADR-0019）。
+	Authority *Authority `json:"authority,omitempty"`
 }
 
 // Origin 返回事件来源服务器域名（取自事件 ID）。
@@ -509,6 +511,98 @@ type BotCommandsResponse struct {
 	Commands []adapterv1.BotCommand `json:"commands"`
 }
 
+// Authority 指出一项由机器人发出的管理操作依据房间里的哪条消息。持有方按自己日志中的消息核对，不采信机器人所在站点的转述。
+type Authority struct {
+	// MessageID 是叫机器人做事的消息的联邦 ID；必填。发送者须是该房间的管理员，发出不超过 10 分钟。
+	// 需要确认的操作填写确认消息，其正文须与提议的 accept 完全一致；其余操作填写提及或回复了该机器人的消息。
+	MessageID string `json:"message_id"`
+	// ProposalID 是机器人征求确认的那条消息的联邦 ID；需要确认的操作必填，其余省略。
+	ProposalID string `json:"proposal_id,omitempty"`
+}
+
+// 机器人可以申请的管理操作（ADR-0019）；名称在 v1 内只增不改。
+const (
+	GrantKick   = "member.kick"
+	GrantMute   = "member.mute"
+	GrantRedact = "message.redact"
+	GrantPins   = "room.pins"
+	GrantUpdate = "room.update"
+)
+
+// GrantFunction 是持有方开放给机器人申请的一项管理操作。
+type GrantFunction struct {
+	// Name 是操作名；必填。
+	Name string `json:"name"`
+	// EventType 是执行该操作要提交的事件类型；必填。
+	EventType string `json:"event_type"`
+	// Confirm 表示每次执行前都要由叫机器人的管理员确认；必填。
+	Confirm bool `json:"confirm"`
+}
+
+// GrantFunctions 是本版本可以申请的全部操作，按展示顺序排列。
+var GrantFunctions = []GrantFunction{
+	{GrantKick, adapterv1.EventMemberKick, true},
+	{GrantMute, adapterv1.EventMemberMute, true},
+	{GrantRedact, adapterv1.EventMessageRedact, false},
+	{GrantPins, adapterv1.EventRoomPins, false},
+	{GrantUpdate, adapterv1.EventRoomUpdate, true},
+}
+
+// 权限申请的状态（ADR-0019）。
+const (
+	GrantPending   = "pending"
+	GrantApproved  = "approved"
+	GrantRejected  = "rejected"
+	GrantWithdrawn = "withdrawn"
+	GrantExpired   = "expired"
+)
+
+// MaxGrantReasonBytes 是申请理由的长度上限（UTF-8 字节数）。
+const MaxGrantReasonBytes = 1024
+
+// GrantRequest 是权限申请端点（PUT /_kizuna/v1/bots/{user}/grants）的请求体；再次提交会取代同一范围内尚未答复的申请。
+type GrantRequest struct {
+	// Room 是申请在哪个房间使用；可选，省略表示对方持有的全部房间。
+	Room string `json:"room,omitempty"`
+	// Functions 是申请的操作名；All 为 false 时必填，不认识的名称会被拒绝。
+	Functions []string `json:"functions,omitempty"`
+	// All 表示申请全部操作，包括以后新增的；可选。
+	All bool `json:"all,omitempty"`
+	// Reason 是给站长看的理由；可选，最多 1024 字节。
+	Reason string `json:"reason,omitempty"`
+	// DisplayName 是机器人的名字，供站长辨认；可选，最多 256 字节。
+	DisplayName string `json:"display_name,omitempty"`
+}
+
+// GrantTicket 是机器人在某个范围内最近的一次权限申请。
+type GrantTicket struct {
+	// Status 是申请状态（pending、approved、rejected、withdrawn 或 expired）；必填。
+	Status string `json:"status"`
+	// Functions 与 All 是申请的内容；All 为 false 时 Functions 必填。
+	Functions []string `json:"functions,omitempty"`
+	All       bool     `json:"all,omitempty"`
+	// Reason 是申请理由；可选。
+	Reason string `json:"reason,omitempty"`
+	// ApproveText 与 RejectText 是群主在房间里答复时要发的原文；可选，仅针对单个房间且仍待答复时出现。
+	ApproveText string `json:"approve_text,omitempty"`
+	RejectText  string `json:"reject_text,omitempty"`
+	// CreatedAt 与 ExpiresAt 是申请与过期时间；必填，由持有方生成。
+	CreatedAt time.Time `json:"created_at"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// GrantState 是权限查询与申请端点的响应。
+type GrantState struct {
+	// Functions 是对方开放申请的全部操作；必填。
+	Functions []GrantFunction `json:"functions"`
+	// Granted 是此刻在所问范围内可用的操作名；必填，没有时为空数组。
+	Granted []string `json:"granted"`
+	// All 表示已获得全部操作，包括以后新增的；可选。
+	All bool `json:"all,omitempty"`
+	// Request 是该范围内最近一次申请；可选，没有申请过时省略。
+	Request *GrantTicket `json:"request,omitempty"`
+}
+
 // 对接申请的处理状态（ADR-0014）。
 const (
 	// PeeringPending 表示申请已进入待审列表。
@@ -603,8 +697,12 @@ const CapabilityBatchSubmit = "core.batch_submit"
 // 它与站点无关；存在未声明它的参与服务器时，持有方不得移交房间。
 const CapabilityTransferFollow = "core.transfer_follow"
 
+// CapabilityBotGrants 表示服务器接受机器人的权限申请，并按授权执行它发出的管理操作（ADR-0019）。
+// 执行、核对与授权页面都由边车完成，与站点无关：边车始终声明，站长不同意就什么也不能做。
+const CapabilityBotGrants = "core.bot_grants"
+
 // SidecarCapabilities 是只取决于边车版本、不与站点能力求交集的能力。
-var SidecarCapabilities = []string{CapabilityBatchSubmit, CapabilityTransferFollow}
+var SidecarCapabilities = []string{CapabilityBatchSubmit, CapabilityTransferFollow, CapabilityBotGrants}
 
 // Implemented 是本版本边车已实现的全部标准能力；对外声明的能力是它与站点能力的交集。
 var Implemented = []string{
