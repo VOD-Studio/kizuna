@@ -44,6 +44,10 @@ const (
 	CapabilityExtDirectory         = "ext.directory"
 	// CapabilityExtBotCommands 表示站点能列出本站机器人在某个房间接受的命令。
 	CapabilityExtBotCommands = "ext.bot.commands"
+	// CapabilityExtCard 表示站点能显示卡片并让用户点击答复（ADR-0019）。
+	CapabilityExtCard = "ext.card"
+	// CapabilityExtBotFunctions 表示站点登记了可供其他站点机器人申请的功能（ADR-0019）；边车只在本机使用它，不对外声明。
+	CapabilityExtBotFunctions = "ext.bot.functions"
 )
 
 // v1 命名空间事件类型常量。
@@ -68,22 +72,26 @@ const (
 	// EventRoomContinue 仅在站点发件箱内通知本机边车为失联持有方的房间发起续建，不经 S2S 协议外发。
 	EventRoomContinue = "kizuna.room.continue"
 	// EventRoomTombstone 在站点发件箱中表示持有方管理员把房间归档并指向续建房间（payload 为 RoomTombstonePayload）。
-	EventRoomTombstone     = "kizuna.room.tombstone"
-	EventMemberJoin        = "kizuna.member.join"
-	EventMemberLeave       = "kizuna.member.leave"
-	EventMemberKick        = "kizuna.member.kick"
-	EventMemberMute        = "kizuna.member.mute"
-	EventMemberRole        = "kizuna.member.role"
-	EventDMOpen            = "kizuna.dm.open"
-	EventReadAdvance       = "kizuna.read.advance"
-	EventUserProfile       = "kizuna.user.profile"
-	EventUserDeleted       = "kizuna.user.deleted"
-	EventExtReactionSet    = "kizuna.ext.reaction.set"
-	EventExtSticker        = "kizuna.ext.sticker"
-	EventExtPat            = "kizuna.ext.pat"
-	EventExtPollCreate     = "kizuna.ext.poll.create"
-	EventExtPollVote       = "kizuna.ext.poll.vote"
-	EventExtPollClose      = "kizuna.ext.poll.close"
+	EventRoomTombstone  = "kizuna.room.tombstone"
+	EventMemberJoin     = "kizuna.member.join"
+	EventMemberLeave    = "kizuna.member.leave"
+	EventMemberKick     = "kizuna.member.kick"
+	EventMemberMute     = "kizuna.member.mute"
+	EventMemberRole     = "kizuna.member.role"
+	EventDMOpen         = "kizuna.dm.open"
+	EventReadAdvance    = "kizuna.read.advance"
+	EventUserProfile    = "kizuna.user.profile"
+	EventUserDeleted    = "kizuna.user.deleted"
+	EventExtReactionSet = "kizuna.ext.reaction.set"
+	EventExtSticker     = "kizuna.ext.sticker"
+	EventExtPat         = "kizuna.ext.pat"
+	EventExtPollCreate  = "kizuna.ext.poll.create"
+	EventExtPollVote    = "kizuna.ext.poll.vote"
+	EventExtPollClose   = "kizuna.ext.poll.close"
+	// 卡片的 create 与 close 由持有方边车生成，站点只在发件箱里写 answer。
+	EventExtCardCreate     = "kizuna.ext.card.create"
+	EventExtCardAnswer     = "kizuna.ext.card.answer"
+	EventExtCardClose      = "kizuna.ext.card.close"
 	EventEphemeralTyping   = "kizuna.ephemeral.typing"
 	EventEphemeralPresence = "kizuna.ephemeral.presence"
 	EventEphemeralDraft    = "kizuna.ephemeral.draft"

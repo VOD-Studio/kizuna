@@ -159,8 +159,8 @@ func runControl(cmd string, args []string, stdout, stderr io.Writer) int {
 	target := fs.String("target", "", "blocks add/remove：目标用户地址或服务器域名；room transfer：接任群主的远端用户地址")
 	successor := fs.String("successor", "", "room tombstone：续建房间的联邦房间 ID")
 	bot := fs.String("bot", "", "grants approve/reject/set：机器人的联邦地址（name@domain）")
-	functions := fs.String("functions", "", "grants approve/set：允许的操作，逗号分隔；approve 留空表示按申请的全部同意，set 留空表示收回")
-	allFunctions := fs.Bool("all", false, "grants approve/set：允许全部操作，包括以后新增的")
+	functions := fs.String("functions", "", "grants approve/set：允许的功能，逗号分隔；approve 留空表示按申请的全部同意，set 留空表示全部收回")
+	duration := fs.String("duration", "", "grants approve/set：新增功能的期限（always、30d 或 7d），留空表示一直有效")
 	reason := fs.String("reason", "", "blocks add：屏蔽原因说明；room knock：申请理由；room tombstone：归档说明")
 	id := fs.Int64("id", 0, "dead-letters replay/delete：死信 ID")
 	message := fs.String("message", "", "peers request：给对端运维的留言")
@@ -280,17 +280,29 @@ func runControl(cmd string, args []string, stdout, stderr io.Writer) int {
 		method, path = http.MethodPost, app.PathBotGrantsLink
 	case "grants approve", "grants reject", "grants set":
 		if *bot == "" {
-			fmt.Fprintf(stderr, "用法: kizuna %s --bot <机器人联邦地址> [--room <联邦房间 ID>] [--functions <操作,操作>] [--all]\n", cmd)
+			fmt.Fprintf(stderr, "用法: kizuna %s --bot <机器人联邦地址> [--room <联邦房间 ID>] [--functions <功能,功能>] [--duration <always|30d|7d>]\n", cmd)
 			return 2
 		}
-		grant := app.BotGrantRequest{Bot: *bot, Room: *room, All: *allFunctions}
+		names := []string{}
 		if *functions != "" {
-			grant.Functions = strings.Split(*functions, ",")
+			names = strings.Split(*functions, ",")
 		}
-		method, path, body = http.MethodPut, app.PathBotGrants, grant
-		if cmd != "grants set" {
-			method, path, body = http.MethodPost, app.PathBotGrantDecide, app.BotGrantDecision{BotGrantRequest: grant, Approve: cmd == "grants approve"}
+		if cmd == "grants set" {
+			method, path, body = http.MethodPut, app.PathBotGrants, app.BotGrantRequest{Bot: *bot, Room: *room, Functions: names, Duration: *duration}
+			break
 		}
+		decision := app.BotGrantDecision{Bot: *bot, Room: *room, Action: strings.TrimPrefix(cmd, "grants "), Values: map[string]json.RawMessage{}}
+		if cmd == "grants approve" {
+			if len(names) > 0 {
+				raw, _ := json.Marshal(names) // 字符串切片不会编码失败。
+				decision.Values[adapterv1.CardValueFunctions] = raw
+			}
+			if *duration != "" {
+				raw, _ := json.Marshal(*duration)
+				decision.Values[adapterv1.CardValueDuration] = raw
+			}
+		}
+		method, path, body = http.MethodPost, app.PathBotGrantDecide, decision
 	case "blocks list":
 		method, path = http.MethodGet, app.PathBlocks
 	case "blocks add":

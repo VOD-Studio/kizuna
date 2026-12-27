@@ -41,6 +41,10 @@ func (s *Site) handleWriteRoomMessage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	senderLocalID, ok := s.shadowByFedID[req.SenderFederationID]
+	if !ok && req.EventType == adapterv1.EventExtCardCreate {
+		// 卡片由房间持有方生成，发送者可能是本站自己的机器人。
+		senderLocalID, _, _, _, ok = s.resolveMemberTargetLocked(req.SenderFederationID)
+	}
 	if !ok {
 		writeError(w, http.StatusNotFound, adapterv1.ErrorCodeNotFound, "sender shadow user not found", false)
 		return

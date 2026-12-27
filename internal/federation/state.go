@@ -63,38 +63,34 @@ func existingEvent(ctx context.Context, tx store.Tx, ev protocol.Event) (protoco
 // sequence 由持有方为事件分配序号并落库（调用方已校验发送者权限）。
 // 返回定序后的事件；若同一事件已定序，返回原事件且 created 为 false。
 func (e *Engine) sequence(ctx context.Context, tx store.Tx, room store.Room, ev protocol.Event, now time.Time) (protocol.Event, bool, error) {
+	return e.sequenceFor(ctx, tx, room, ev, nil, now)
+}
+
+// sequenceFor 同 sequence；asker 非 nil 时，事件由获得授权的机器人应 asker 的要求发出（ADR-0019），
+// 调用方已核对授权，后续按 asker 而不是机器人的角色判断能否处置目标。
+func (e *Engine) sequenceFor(ctx context.Context, tx store.Tx, room store.Room, ev protocol.Event, asker *store.Member, now time.Time) (protocol.Event, bool, error) {
 	if prev, found, err := existingEvent(ctx, tx, ev); err != nil || found {
 		return prev, false, err
-	}
-	var asker *store.Member
-	if fedid.Domain(ev.Sender) == e.domain {
-		ev.Authority = nil // 本站成员按自己在房间里的角色判断。
-	}
-	if ev.Authority != nil {
-		m, err := e.authorizeBot(ctx, tx, room, ev, now)
-		if err != nil {
-			return protocol.Event{}, false, err
-		}
-		asker = &m
 	}
 	if err := e.completeOwnerContent(ctx, tx, room, &ev, asker, now); err != nil {
 		return protocol.Event{}, false, err
 	}
-	if err := e.appendEvent(ctx, tx, &room, &ev, now); err != nil {
-		return protocol.Event{}, false, err
-	}
-	if asker != nil {
-		if err := recordGrantUse(ctx, tx, ev, asker.UserID, now); err != nil {
+	if ev.Type == adapterv1.EventRoomUnfederated {
+		// 归档后不能再定序，先了结还没有结果的卡片。
+		if err := e.withdrawCards(ctx, tx, &room, nil, now); err != nil {
 			return protocol.Event{}, false, err
 		}
 	}
-	if err := e.answerGrantTicket(ctx, tx, room, ev, now); err != nil {
+	if err := e.appendEvent(ctx, tx, &room, &ev, now); err != nil {
 		return protocol.Event{}, false, err
 	}
 	if unpin, ok := e.unpinRedacted(room, ev, now); ok {
 		if err := e.appendEvent(ctx, tx, &room, &unpin, now); err != nil {
 			return protocol.Event{}, false, err
 		}
+	}
+	if err := e.followCards(ctx, tx, &room, ev, now); err != nil {
+		return protocol.Event{}, false, err
 	}
 	return ev, true, nil
 }
@@ -187,7 +183,7 @@ func (e *Engine) completeOwnerContent(ctx context.Context, tx store.Tx, room sto
 		}
 		ev.Content = mustJSON(c)
 	case adapterv1.EventRoomUpdate, adapterv1.EventRoomAccess, adapterv1.EventRoomPins:
-		return e.validateRoomSnapshotOwner(ctx, tx, room, ev)
+		return e.validateRoomSnapshotOwner(ctx, tx, room, ev, asker)
 	case adapterv1.EventMemberLeave:
 		c, err := memberContent(*ev)
 		if err != nil {
@@ -206,7 +202,9 @@ func (e *Engine) completeOwnerContent(ctx context.Context, tx store.Tx, room sto
 		adapterv1.EventExtPollCreate,
 		adapterv1.EventExtPollVote,
 		adapterv1.EventExtPollClose:
-		return e.validateAndCompleteRichOwner(ctx, tx, room, ev, now)
+		return e.validateAndCompleteRichOwner(ctx, tx, room, ev, asker, now)
+	case adapterv1.EventExtCardAnswer:
+		return e.validateCardAnswer(ctx, tx, room, ev, now)
 	case adapterv1.EventMemberKick,
 		adapterv1.EventMemberMute,
 		adapterv1.EventMemberRole,

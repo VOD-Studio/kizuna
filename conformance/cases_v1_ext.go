@@ -80,6 +80,20 @@ func v1ExtCases() []Case {
 			Run:          caseBotCommands,
 		},
 		{
+			ID:           "bots.functions_listed",
+			Group:        "bots",
+			Description:  "GET /bot-functions 返回合规的功能清单，预览与执行不存在的功能返回 404 且不回流发件箱",
+			Capabilities: []string{adapterv1.CapabilityCoreText, adapterv1.CapabilityExtCard, adapterv1.CapabilityExtBotFunctions},
+			Run:          caseBotFunctions,
+		},
+		{
+			ID:           "cards.create_and_result",
+			Group:        "cards",
+			Description:  "代写卡片并用 PATCH 更新为处理中与最终结果，保留完整内容，幂等且不回流发件箱",
+			Capabilities: []string{adapterv1.CapabilityCoreText, adapterv1.CapabilityExtCard},
+			Run:          caseCardCreateAndResult,
+		},
+		{
 			ID:           "mentions.write_and_edit_resolved_mentions",
 			Group:        "mentions",
 			Description:  "代写消息与编辑受理已解析结构化提及（含新增被提及者），幂等且不回流发件箱",
@@ -390,6 +404,128 @@ func caseBotCommands(ctx context.Context, env *Env) error {
 		return fmt.Errorf("commands of an unknown user returned %d, want 404", resp.StatusCode)
 	}
 	return nil
+}
+
+func caseBotFunctions(ctx context.Context, env *Env) error {
+	list, raw, err := env.Client.ListBotFunctions(ctx)
+	if err != nil {
+		return err
+	}
+	if list.Items == nil {
+		return fmt.Errorf("items must be an array, got %s", raw.Body)
+	}
+	if len(list.Items) > adapterv1.MaxBotFunctions {
+		return fmt.Errorf("functions exceed %d items", adapterv1.MaxBotFunctions)
+	}
+	seen := map[string]bool{}
+	for _, f := range list.Items {
+		reserved := strings.HasPrefix(f.Name, "member.") || strings.HasPrefix(f.Name, "message.") || strings.HasPrefix(f.Name, "room.")
+		if f.Name == "" || reserved || seen[f.Name] {
+			return fmt.Errorf("function name %q is empty, reserved or duplicated", f.Name)
+		}
+		seen[f.Name] = true
+		if f.Title == "" || len(f.Title) > adapterv1.MaxBotFunctionTitleBytes || len(f.Description) > adapterv1.MaxBotFunctionDescriptionBytes {
+			return fmt.Errorf("function %s has an empty title, or its title or description is too long", f.Name)
+		}
+		if f.Risk != adapterv1.FunctionRiskConfirm && f.Risk != adapterv1.FunctionRiskDanger {
+			return fmt.Errorf("function %s has risk %q, want confirm or danger", f.Name, f.Risk)
+		}
+		if (f.Scope != adapterv1.FunctionScopeRoom && f.Scope != adapterv1.FunctionScopeSite) ||
+			(f.Ask != adapterv1.FunctionAskLocalAdmin && f.Ask != adapterv1.FunctionAskLocalUser) {
+			return fmt.Errorf("function %s has scope %q and ask %q", f.Name, f.Scope, f.Ask)
+		}
+	}
+	outboxBefore, err := drainOutboxTail(ctx, env.Client)
+	if err != nil {
+		return err
+	}
+	for _, step := range []string{"preview", "execute"} {
+		resp, err := env.Client.Do(ctx, http.MethodPost, "/bot-functions/missing."+env.RunID+"/"+step, adapterv1.BotFunctionCall{
+			CallID: fmt.Sprintf("01J9Z8FN%s00@site-b.example", strings.ToUpper(env.RunID)), BotFederationID: "bot-" + env.RunID + "@site-b.example",
+			ActorLocalUserID: env.Config.LocalUserID, LocalRoomID: env.Config.RoomID, Arguments: json.RawMessage(`{}`),
+		})
+		if err != nil {
+			return err
+		}
+		if resp.StatusCode != http.StatusNotFound {
+			return fmt.Errorf("%s of an unknown function returned %d, want 404", step, resp.StatusCode)
+		}
+	}
+	return assertNoOutboxEvents(ctx, env, outboxBefore, "unknown bot function")
+}
+
+func caseCardCreateAndResult(ctx context.Context, env *Env) error {
+	shadow, room, err := setupShadowAndMirrorRoom(ctx, env, "card")
+	if err != nil {
+		return err
+	}
+	outboxBefore, err := drainOutboxTail(ctx, env.Client)
+	if err != nil {
+		return err
+	}
+	cardID := fmt.Sprintf("01J9Z8CD%s00@site-b.example", strings.ToUpper(env.RunID))
+	expires := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	card := adapterv1.CardContent{
+		Version: adapterv1.CardVersion, Kind: adapterv1.CardKindGrant, Title: "Helper 想要 1 项权限",
+		Blocks: []adapterv1.CardBlock{
+			{Type: adapterv1.CardBlockText, Text: "帮忙整理置顶", From: shadow.FederationID},
+			{Type: adapterv1.CardBlockChecks, ID: adapterv1.CardValueFunctions, Label: "想做的事", Value: json.RawMessage(`["room.pins"]`),
+				Options: []adapterv1.CardOption{{ID: "room.pins", Text: "置顶消息", Hint: "把消息放在聊天室顶上"}}},
+		},
+		Actions:   []adapterv1.CardAction{{ID: adapterv1.CardApprove, Text: "同意"}, {ID: adapterv1.CardReject, Text: "不同意"}},
+		Answerers: adapterv1.CardAnswerers{SiteAdmin: "site-b.example"}, ExpiresAt: expires,
+	}
+	content, err := json.Marshal(card)
+	if err != nil {
+		return err
+	}
+	req := adapterv1.WriteMessageRequest{
+		FederationID: cardID, Seq: 1, SenderFederationID: shadow.FederationID, EventType: adapterv1.EventExtCardCreate,
+		Content: content, FallbackText: "[卡片] " + card.Title, OriginTS: time.Now().UnixMilli(),
+	}
+	first, _, err := env.Client.WriteRoomMessage(ctx, room.LocalRoomID, req)
+	if err != nil {
+		return err
+	}
+	again, _, err := env.Client.WriteRoomMessage(ctx, room.LocalRoomID, req)
+	if err != nil {
+		return err
+	}
+	if again.LocalMessageID != first.LocalMessageID {
+		return fmt.Errorf("writing the same card twice created another message %s", again.LocalMessageID)
+	}
+
+	for i, r := range []adapterv1.CardResult{
+		{Status: adapterv1.CardAnswering, AnsweredBy: "owner@site-b.example"},
+		{Status: adapterv1.CardApproved, AnsweredBy: "owner@site-b.example", ExpiresAt: &expires, Values: map[string]json.RawMessage{adapterv1.CardValueFunctions: json.RawMessage(`["room.pins"]`)}},
+	} {
+		state, err := json.Marshal(adapterv1.CardState{CardContent: card, Result: &r})
+		if err != nil {
+			return err
+		}
+		if _, _, err := env.Client.EditRoomMessage(ctx, room.LocalRoomID, cardID, adapterv1.EditMessageRequest{
+			EditFederationID: fmt.Sprintf("01J9Z8CD%s0%d@site-b.example", strings.ToUpper(env.RunID), i+1), SenderFederationID: shadow.FederationID,
+			Seq: int64(i + 2), Content: state, FallbackText: "[卡片] " + string(r.Status),
+		}); err != nil {
+			return err
+		}
+	}
+	list, _, err := env.Client.ListRoomMessages(ctx, room.LocalRoomID, cardID)
+	if err != nil {
+		return err
+	}
+	if len(list.Items) != 1 || list.Items[0].EventType != adapterv1.EventExtCardCreate {
+		return fmt.Errorf("card message = %+v", list.Items)
+	}
+	var got adapterv1.CardState
+	if err := json.Unmarshal(list.Items[0].Content, &got); err != nil {
+		return fmt.Errorf("card content is not readable: %w", err)
+	}
+	if got.Title != card.Title || len(got.Blocks) != len(card.Blocks) || len(got.Actions) != len(card.Actions) || got.Result == nil ||
+		got.Result.Status != adapterv1.CardApproved || got.Result.ExpiresAt == nil || !got.Result.ExpiresAt.Equal(expires) {
+		return fmt.Errorf("card did not keep its content and result: %s", list.Items[0].Content)
+	}
+	return assertNoOutboxEvents(ctx, env, outboxBefore, "card and its result")
 }
 
 func caseMentionsWriteAndEdit(ctx context.Context, env *Env) error {

@@ -88,27 +88,80 @@ func (r *botRig) say(n *node, user string, c adapterv1.TextMessageContent) strin
 	return id
 }
 
-func (r *botRig) act(eventType string, payload any, message, proposal string) (int, adapterv1.ErrorDetail) {
+// card 等卡片出现在 n 站的房间里且状态符合要求，返回站点保存的内容；want 为空表示尚未答复。
+func (r *botRig) card(n *node, id string, want adapterv1.CardStatus) adapterv1.CardState {
 	r.t.Helper()
-	raw, _ := json.Marshal(payload)
-	var out struct {
-		federation.BotActionResult
-		Error adapterv1.ErrorDetail `json:"error"`
+	room := r.home
+	if n == r.b {
+		room = r.mirror
 	}
-	code := r.b.local(http.MethodPost, strings.Replace(app.PathBotActions, "{local_room_id}", url.PathEscape(r.mirror), 1), federation.BotAction{
-		ActorLocalUserID: helperBot, EventType: eventType, Payload: raw, FallbackText: "莫芙执行了 " + eventType,
-		Authority: protocol.Authority{MessageID: message, ProposalID: proposal},
-	}, &out)
-	if code == http.StatusOK && (out.EventID == "" || out.Seq == 0) {
-		r.t.Fatalf("result = %+v", out)
-	}
-	return code, out.Error
+	var got adapterv1.CardState
+	eventually(r.t, fmt.Sprintf("card %s on %s", want, n.name), func() error {
+		items, err := n.allRecords(room)
+		if err != nil {
+			return err
+		}
+		m, ok := findByFedID(items, id)
+		if !ok || m.EventType != adapterv1.EventExtCardCreate || m.SenderFederationID != r.bot {
+			return fmt.Errorf("record = %+v", m)
+		}
+		got = adapterv1.CardState{}
+		if err := json.Unmarshal(m.Content, &got); err != nil {
+			return err
+		}
+		if want == "" && got.Result != nil || want != "" && (got.Result == nil || got.Result.Status != want) {
+			return fmt.Errorf("result = %+v", got.Result)
+		}
+		return nil
+	})
+	return got
 }
 
-func (r *botRig) denied(what, eventType string, payload any, message, proposal string) {
+func (r *botRig) answer(n *node, user, card, action string, values map[string]any) {
 	r.t.Helper()
-	if code, e := r.act(eventType, payload, message, proposal); code != http.StatusForbidden || e.Code != protocol.CodePermissionDenied {
-		r.t.Fatalf("%s = %d %+v, want PERMISSION_DENIED", what, code, e)
+	room := r.home
+	if n == r.b {
+		room = r.mirror
+	}
+	r.card(n, card, "")
+	if err := n.ref.LocalAnswerCard(room, user, card, action, values); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// call 让机器人执行一项功能；id 为空表示新的执行。
+func (r *botRig) call(id, function string, args any, message string) (int, protocol.CallState, adapterv1.ErrorDetail) {
+	r.t.Helper()
+	raw, _ := json.Marshal(args)
+	var out struct {
+		protocol.CallState
+		Error adapterv1.ErrorDetail `json:"error"`
+	}
+	code := r.b.local(http.MethodPost, strings.Replace(app.PathBotCalls, "{local_room_id}", url.PathEscape(r.mirror), 1),
+		federation.PeerCall{ActorLocalUserID: helperBot, ID: id, Function: function, Arguments: raw, MessageID: message}, &out)
+	return code, out.CallState, out.Error
+}
+
+func (r *botRig) done(function string, args any, message string) {
+	r.t.Helper()
+	if code, st, e := r.call("", function, args, message); code != http.StatusOK || st.Status != string(adapterv1.CardDone) || st.CardID != "" {
+		r.t.Fatalf("%s = %d %+v %+v", function, code, st, e)
+	}
+}
+
+func (r *botRig) proposed(function string, args any, message string) protocol.CallState {
+	r.t.Helper()
+	code, st, e := r.call("", function, args, message)
+	if code != http.StatusOK || st.Status != string(adapterv1.CardPending) || st.CardID == "" || st.ID == "" {
+		r.t.Fatalf("%s = %d %+v %+v", function, code, st, e)
+	}
+	return st
+}
+
+func (r *botRig) denied(what, function string, args any, message string) {
+	r.t.Helper()
+	if code, st, e := r.call("", function, args, message); code != http.StatusForbidden || e.Code != protocol.CodePermissionDenied {
+		r.t.Fatalf("%s = %d %+v %+v, want PERMISSION_DENIED", what, code, st, e)
 	}
 }
 
@@ -119,170 +172,292 @@ func (r *botRig) grants(method, query string, body any) (int, protocol.GrantStat
 	return code, out
 }
 
-func (r *botRig) ask(functions ...string) protocol.GrantState {
+// ask 申请只用于这个房间的功能，返回卡片 ID。
+func (r *botRig) ask(functions ...string) string {
 	r.t.Helper()
-	code, st := r.grants(http.MethodPut, "", federation.PeerGrantRequest{LocalRoomID: r.mirror, Functions: functions, Reason: "帮忙管广告"})
-	if code != http.StatusOK || st.Request == nil || st.Request.Status != protocol.GrantPending || !strings.HasPrefix(st.Request.ApproveText, "同意 ") {
+	code, st := r.grants(http.MethodPut, "", federation.PeerGrantRequest{
+		LocalRoomID: r.mirror, Functions: functions, Reason: "帮忙管广告", RequestedByLocalUserID: "spammer",
+	})
+	if code != http.StatusOK || st.Request == nil || st.Request.Status != protocol.GrantPending || st.Request.CardID == "" || st.Request.RequestedBy != r.member {
 		r.t.Fatalf("request = %d %+v", code, st)
 	}
-	return st
+	return st.Request.CardID
 }
 
 func (r *botRig) granted(want ...string) protocol.GrantState {
 	r.t.Helper()
 	code, st := r.grants(http.MethodGet, "?local_room_id="+url.QueryEscape(r.mirror), nil)
-	if code != http.StatusOK || !slices.Equal(st.Granted, append([]string{}, want...)) {
+	got := []string{}
+	for _, g := range st.Granted {
+		got = append(got, g.Name)
+	}
+	if code != http.StatusOK || !slices.Equal(got, append([]string{}, want...)) {
 		r.t.Fatalf("granted = %d %+v, want %v", code, st, want)
 	}
 	return st
 }
 
-// TestE2EBotGrantByReplyAndAct 验证机器人向群主申请、群主在房间里答复后，
-// 机器人在管理员开口且确认后才能执行，站点 A 不需要做任何事。
-func TestE2EBotGrantByReplyAndAct(t *testing.T) {
+func (r *botRig) cardAction(n *node, path, card, actor string) int {
+	r.t.Helper()
+	return n.local(http.MethodPost, strings.Replace(path, "{card_id}", url.PathEscape(card), 1), app.CardActor{ActorLocalUserID: actor}, nil)
+}
+
+// told 让 A 站的群主对着机器人说一句话。
+func (r *botRig) told(body string) string {
+	r.t.Helper()
+	return r.say(r.a, r.owner, adapterv1.TextMessageContent{Body: body, Mentions: &adapterv1.Mentions{Users: []string{r.bot}}})
+}
+
+// TestE2EBotGrantByCard 验证机器人用卡片向群主申请、群主答复后执行群管理操作，
+// 会影响成员的操作每次由叫它的人在卡片上确认，权限可以随时收回。
+func TestE2EBotGrantByCard(t *testing.T) {
 	r := newBotRig(t)
 	spam := r.say(r.b, "spammer", adapterv1.TextMessageContent{Body: "广告"})
-	call := func(body string) string {
-		return r.say(r.a, r.owner, adapterv1.TextMessageContent{Body: body, Mentions: &adapterv1.Mentions{Users: []string{r.bot}}})
-	}
 	redact := adapterv1.MessageRedactPayload{TargetFederationID: spam}
-	early := call("@莫芙 撤回那条广告")
-	r.denied("acting without a grant", adapterv1.EventMessageRedact, redact, early, "")
+	early := r.told("@莫芙 撤回那条广告")
+	r.denied("acting without a grant", "message.redact", redact, early)
 
-	st := r.ask(protocol.GrantRedact, protocol.GrantKick, protocol.GrantPins)
-	r.say(r.b, "spammer", adapterv1.TextMessageContent{Body: st.Request.ApproveText}) // 不是群主，不算数。
+	grant := r.ask("message.redact", "member.kick", "room.pins")
+	for _, n := range []*node{r.a, r.b} { // 机器人自己的站点也能看到卡片。
+		c := r.card(n, grant, "")
+		if c.Kind != adapterv1.CardKindGrant || c.RequestedBy != r.member || !slices.Equal(c.Answerers.Users, []string{r.a.user(r.owner)}) || c.Answerers.SiteAdmin != r.a.addr {
+			t.Fatalf("grant card on %s = %+v", n.name, c)
+		}
+	}
+	// 不是群主的人答复不算数。
+	r.answer(r.b, "spammer", grant, adapterv1.CardApprove, nil)
+	r.say(r.b, "spammer", adapterv1.TextMessageContent{Body: "我同意了"})
 	r.granted()
-	r.say(r.a, r.owner, adapterv1.TextMessageContent{Body: st.Request.ApproveText})
-	if st = r.granted(protocol.GrantKick, protocol.GrantRedact, protocol.GrantPins); st.Request.Status != protocol.GrantApproved || st.Request.ApproveText != "" {
-		t.Fatalf("answered request = %+v", st.Request)
+	r.answer(r.a, r.owner, grant, adapterv1.CardApprove, map[string]any{
+		adapterv1.CardValueFunctions: []string{"message.redact", "member.kick", "room.pins"}, adapterv1.CardValueDuration: "30d",
+	})
+	for _, n := range []*node{r.a, r.b} {
+		if res := r.card(n, grant, adapterv1.CardApproved).Result; res.AnsweredBy != r.a.user(r.owner) || res.ExpiresAt == nil || time.Until(*res.ExpiresAt) < 29*24*time.Hour {
+			t.Fatalf("result on %s = %+v", n.name, res)
+		}
+	}
+	if st := r.granted("member.kick", "message.redact", "room.pins"); st.Request.Status != protocol.GrantApproved || st.Granted[0].ExpiresAt == nil {
+		t.Fatalf("state = %+v", st)
 	}
 
 	// 不需要确认的操作：管理员对着机器人说过就行，别人说的、没对着它说的都不行。
-	r.denied("acting on a member's words", adapterv1.EventMessageRedact, redact, spam, "")
-	aside := r.say(r.a, r.owner, adapterv1.TextMessageContent{Body: "这条广告真烦"})
-	r.denied("acting on words not addressed to the bot", adapterv1.EventMessageRedact, redact, aside, "")
-	r.denied("an invented message", adapterv1.EventMessageRedact, redact, "01J0000000000000000000NONE@"+r.a.addr, "")
-	if code, e := r.act(adapterv1.EventMessageRedact, redact, early, ""); code != http.StatusOK {
-		t.Fatalf("redact = %d %+v", code, e)
-	}
+	r.denied("acting on a member's words", "message.redact", redact, spam)
+	r.denied("acting on words not addressed to the bot", "message.redact", redact, r.say(r.a, r.owner, adapterv1.TextMessageContent{Body: "这条广告真烦"}))
+	r.denied("an invented message", "message.redact", redact, "01J0000000000000000000NONE@"+r.a.addr)
+	r.done("message.redact", redact, early)
 	eventually(t, "spam redacted on A", func() error {
 		items, err := r.a.allRecords(r.home)
-		if err != nil {
-			return err
-		}
-		if m, ok := findByFedID(items, spam); !ok || !m.Redacted {
-			return fmt.Errorf("record = %+v", m)
+		if m, ok := findByFedID(items, spam); err != nil || !ok || !m.Redacted {
+			return fmt.Errorf("record = %+v, %w", m, err)
 		}
 		return nil
 	})
 	ann := r.say(r.a, r.owner, adapterv1.TextMessageContent{Body: "明天见面"})
-	if code, e := r.act(adapterv1.EventRoomPins, adapterv1.RoomPins{MessageIDs: []string{ann}}, call("@莫芙 置顶上一条"), ""); code != http.StatusOK {
-		t.Fatalf("pin = %d %+v", code, e)
-	}
+	r.done("room.pins", adapterv1.RoomPins{MessageIDs: []string{ann}}, r.told("@莫芙 置顶上一条"))
 	eventually(t, "pinned on A", func() error {
 		if ids, err := r.a.pins(r.home); err != nil || !slices.Equal(ids, []string{ann}) {
 			return fmt.Errorf("pins = %v %w", ids, err)
 		}
 		return nil
 	})
+	r.denied("a function outside the grant", "member.mute", map[string]any{"target": r.member, "muted": true}, r.told("@莫芙 禁言他"))
 
-	// 没申请过的操作不能做。
-	until := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
-	mute := adapterv1.GovernanceMemberPayload{TargetFederationID: r.member, Muted: true, MutedUntil: &until}
-	r.denied("an action outside the grant", adapterv1.EventMemberMute, mute, call("@莫芙 禁言他"), "")
-
-	// 需要确认的操作：提议 → 管理员原样回复确认语 → 执行一次。
-	kick := adapterv1.GovernanceMemberPayload{TargetFederationID: r.member, Reason: "发广告"}
-	raw, _ := json.Marshal(kick)
-	wanted := call("@莫芙 把他请出去")
-	propose := func(accept string) string {
-		return r.say(r.b, helperBot, adapterv1.TextMessageContent{
-			Body: "要请 Spammer 离开吗？回复「" + accept + "」", ReplyTo: wanted,
-			Proposal: &adapterv1.ActionProposal{EventType: adapterv1.EventMemberKick, Payload: raw, Accept: accept},
-		})
+	// 需要确认的操作：发出卡片，只有叫机器人的人能答复。
+	kick := map[string]any{"target": r.member, "reason": "发广告"}
+	wanted := r.told("@莫芙 把他请出去")
+	if code, _, e := r.call("", "member.kick", map[string]any{"target": r.member, "force": true}, wanted); code != http.StatusBadRequest {
+		t.Fatalf("undeclared argument = %d %+v", code, e)
 	}
-	proposal := propose("确认 4821")
-	r.denied("skipping the confirmation", adapterv1.EventMemberKick, kick, wanted, proposal)
-	forged := r.say(r.b, "spammer", adapterv1.TextMessageContent{Body: "确认 4821"})
-	r.denied("a confirmation by someone else", adapterv1.EventMemberKick, kick, forged, proposal)
-	vague := r.say(r.a, r.owner, adapterv1.TextMessageContent{Body: "先别 确认 4821"})
-	r.denied("a message that is not the confirmation", adapterv1.EventMemberKick, kick, vague, proposal)
-	yes := r.say(r.a, r.owner, adapterv1.TextMessageContent{Body: "@莫芙 确认 4821"})
-	bare := r.say(r.a, r.owner, adapterv1.TextMessageContent{Body: "确认"})
-	r.denied("a bare confirmation that quotes nothing", adapterv1.EventMemberKick, kick, bare, proposal)
-	r.denied("doing something else than proposed", adapterv1.EventMemberKick, adapterv1.GovernanceMemberPayload{TargetFederationID: r.a.user(r.owner)}, yes, proposal)
-	r.denied("answering a later proposal", adapterv1.EventMemberKick, kick, yes, propose("确认 4821"))
-	if code, e := r.act(adapterv1.EventMemberKick, kick, yes, proposal); code != http.StatusOK {
-		t.Fatalf("kick = %d %+v", code, e)
+	first := r.proposed("member.kick", kick, wanted)
+	if code, st, _ := r.call(first.ID, "member.kick", kick, wanted); code != http.StatusOK || st.CardID != first.CardID {
+		t.Fatalf("repeated call = %d %+v", code, st)
 	}
+	if code, _, _ := r.call(first.ID, "member.kick", map[string]any{"target": r.a.user(r.owner)}, wanted); code != http.StatusBadRequest {
+		t.Fatalf("changed call = %d", code)
+	}
+	if c := r.card(r.a, first.CardID, ""); c.Kind != adapterv1.CardKindConfirm || c.RequestedBy != r.a.user(r.owner) || c.ReplyTo != wanted ||
+		!slices.Equal(c.Answerers.Users, []string{r.a.user(r.owner)}) || !strings.Contains(c.Title, "Spammer") || c.Actions[0].Style != "danger" {
+		t.Fatalf("confirm card = %+v", c)
+	}
+	r.answer(r.a, r.owner, first.CardID, adapterv1.CardReject, nil)
+	r.card(r.b, first.CardID, adapterv1.CardRejected)
+	if m, err := r.a.member(r.home, r.member); err != nil || !m.Active {
+		t.Fatalf("a rejected kick still happened: %+v %v", m, err)
+	}
+	second := r.proposed("member.kick", kick, wanted)
+	r.answer(r.b, "spammer", second.CardID, adapterv1.CardApprove, nil) // 被处置的人不能替群主答复。
+	r.answer(r.a, r.owner, second.CardID, adapterv1.CardApprove, nil)
+	r.card(r.a, second.CardID, adapterv1.CardDone)
 	eventually(t, "spammer removed on A", func() error {
 		if m, err := r.a.member(r.home, r.member); err == nil && m.Active {
 			return fmt.Errorf("member = %+v", m)
 		}
 		return nil
 	})
-	if code, errCode, _ := r.b.joinRoom("spammer", r.fedRoom); code != http.StatusOK {
-		t.Fatalf("rejoin = %d %s", code, errCode)
+	if code, st, _ := r.call(second.ID, "member.kick", kick, wanted); code != http.StatusOK || st.Status != string(adapterv1.CardDone) {
+		t.Fatalf("status = %d %+v", code, st)
 	}
-	r.denied("using a confirmation twice", adapterv1.EventMemberKick, kick, yes, proposal)
-	again := propose("确认 7305")
-	quoted := r.say(r.a, r.owner, adapterv1.TextMessageContent{Body: "确认", ReplyTo: again})
-	if code, e := r.act(adapterv1.EventMemberKick, kick, quoted, again); code != http.StatusOK {
-		t.Fatalf("kick confirmed by quoting = %d %+v", code, e)
+	third := r.proposed("member.kick", kick, wanted) // 人已经不在了：执行失败要说清原因。
+	r.answer(r.a, r.owner, third.CardID, adapterv1.CardApprove, nil)
+	if res := r.card(r.a, third.CardID, adapterv1.CardFailed).Result; res.Note == "" {
+		t.Fatalf("failure = %+v", res)
 	}
 
 	// 群主自己的站点也能看到做过什么，并随时收回。
-	var list struct {
-		Items []federation.BotGrantInfo `json:"items"`
-	}
-	if code := r.a.local(http.MethodGet, app.PathBotGrants, nil, &list); code != http.StatusOK || len(list.Items) != 1 {
+	var list app.BotGrantList
+	if code := r.a.local(http.MethodGet, app.PathBotGrants, nil, &list); code != http.StatusOK || len(list.Items) != 1 || len(list.Functions) != 5 {
 		t.Fatalf("list = %d %+v", code, list)
 	}
 	got := list.Items[0]
-	if got.Bot != r.bot || got.DisplayName != "莫芙" || len(got.Uses) != 4 || got.Uses[0].Function != protocol.GrantKick || got.Uses[0].AskedBy != r.a.user(r.owner) ||
-		len(got.Grants) != 1 || got.Grants[0].DecidedBy != r.a.user(r.owner) || got.Grants[0].RoomName == "" {
+	if got.Bot != r.bot || got.DisplayName != "莫芙" || len(got.Calls) != 5 || got.Calls[0].Function != "member.kick" || got.Calls[0].AskedBy != r.a.user(r.owner) ||
+		len(got.Grants) != 1 || len(got.Grants[0].Functions) != 3 || got.Grants[0].Functions[0].DecidedBy != r.a.user(r.owner) || got.Grants[0].RoomName == "" {
 		t.Fatalf("bot info = %+v", got)
 	}
-	last := call("@莫芙 取消置顶")
-	if code := r.a.local(http.MethodPut, app.PathBotGrants, app.BotGrantRequest{Bot: r.bot, Room: r.fedRoom}, nil); code != http.StatusOK {
+	last := r.told("@莫芙 取消置顶")
+	pending := r.proposed("member.kick", map[string]any{"target": r.bot}, last)
+	if code := r.cardAction(r.a, app.PathCardRevoke, grant, "nobody"); code != http.StatusNotFound {
+		t.Fatalf("revoke by a stranger = %d", code)
+	}
+	if code := r.cardAction(r.a, app.PathCardRevoke, grant, r.owner); code != http.StatusNoContent {
 		t.Fatalf("revoke = %d", code)
 	}
+	r.card(r.b, grant, adapterv1.CardRevoked)
 	r.granted()
-	r.denied("acting after the grant is revoked", adapterv1.EventRoomPins, adapterv1.RoomPins{MessageIDs: []string{}}, last, "")
+	r.denied("acting after the grant is revoked", "room.pins", adapterv1.RoomPins{MessageIDs: []string{}}, last)
+	r.answer(r.a, r.owner, pending.CardID, adapterv1.CardApprove, nil) // 确认时授权已经收回。
+	r.card(r.a, pending.CardID, adapterv1.CardFailed)
+}
+
+// TestE2EBotFunctionsOfSite 验证站点自己登记的功能：只有站长能同意，以确认者的账号执行一次，并采用确认时修改过的参数。
+func TestE2EBotFunctionsOfSite(t *testing.T) {
+	r := newBotRig(t)
+	calls := make(chan adapterv1.BotFunctionCall, 8)
+	draft := adapterv1.BotFunction{
+		Name: "posts.create", Title: "写草稿", Description: "在本站新建一篇草稿", Risk: adapterv1.FunctionRiskConfirm,
+		Scope: adapterv1.FunctionScopeSite, Ask: adapterv1.FunctionAskLocalUser,
+		Parameters: &adapterv1.ParameterSchema{Type: "object", Required: []string{"title"}, Properties: map[string]adapterv1.ParameterSchema{
+			"title":  {Type: "string", Title: "标题", MaxLength: 40, Editable: true},
+			"pinned": {Type: "boolean", Title: "置顶"},
+		}},
+	}
+	r.a.ref.AddBotFunction(draft, refsite.BotFunctionHandler{
+		Preview: func(adapterv1.BotFunctionCall) (adapterv1.BotFunctionPreview, error) {
+			return adapterv1.BotFunctionPreview{Title: "写一篇草稿？", Approve: "写吧"}, nil
+		},
+		Execute: func(c adapterv1.BotFunctionCall) adapterv1.BotFunctionResult {
+			calls <- c
+			return adapterv1.BotFunctionResult{Status: adapterv1.CardDone, Note: "草稿写好了"}
+		},
+	})
+	if err := r.a.ref.AddLocalUser("reader", "读者"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.a.ref.LocalJoinRoom(r.home, "reader", "reader", adapterv1.MemberRoleMember); err != nil {
+		t.Fatal(err)
+	}
+
+	code, _ := r.grants(http.MethodPut, "", federation.PeerGrantRequest{LocalRoomID: r.mirror, Functions: []string{"posts.create"}})
+	if code != http.StatusBadRequest {
+		t.Fatalf("a site function for one room = %d", code)
+	}
+	code, st := r.grants(http.MethodPut, "", federation.PeerGrantRequest{LocalRoomID: r.mirror, Scope: protocol.GrantScopeSite, All: true})
+	if code != http.StatusOK || len(st.Request.Functions) != 6 || st.Request.Scope != protocol.GrantScopeSite {
+		t.Fatalf("request = %d %+v", code, st)
+	}
+	card := st.Request.CardID
+	if c := r.card(r.a, card, ""); len(c.Answerers.Users) != 0 || c.Answerers.SiteAdmin != r.a.addr {
+		t.Fatalf("answerers = %+v", c.Answerers)
+	}
+	r.answer(r.a, r.owner, card, adapterv1.CardApprove, nil) // 群主不是站长，不能给全站权限。
+	r.say(r.a, r.owner, adapterv1.TextMessageContent{Body: "我同意了"})
+	r.granted()
+	if err := r.a.ref.SetSiteAdmin(r.owner, true); err != nil {
+		t.Fatal(err)
+	}
+	r.answer(r.a, r.owner, card, adapterv1.CardApprove, map[string]any{adapterv1.CardValueFunctions: []string{"posts.create"}})
+	r.card(r.b, card, adapterv1.CardApproved)
+	r.granted("posts.create")
+
+	// 对方站点的人在这里没有账号，不能叫它做。
+	args := map[string]any{"title": "广告", "pinned": true}
+	r.denied("a remote member asking for a site function", "posts.create", args,
+		r.say(r.b, "spammer", adapterv1.TextMessageContent{Body: "写一篇", Mentions: &adapterv1.Mentions{Users: []string{r.bot}}}))
+	asked := r.say(r.a, "reader", adapterv1.TextMessageContent{Body: "@莫芙 写一篇周报", Mentions: &adapterv1.Mentions{Users: []string{r.bot}}})
+	p := r.proposed("posts.create", map[string]any{"title": "周报", "pinned": true}, asked)
+	c := r.card(r.a, p.CardID, "")
+	if c.Title != "写一篇草稿？" || c.Actions[0].Text != "写吧" || len(c.Blocks) != 2 || c.Blocks[0].Items[0] != (adapterv1.CardField{Label: "置顶", Value: "是"}) || c.Blocks[1].Type != adapterv1.CardBlockInput {
+		t.Fatalf("card = %+v", c)
+	}
+	r.answer(r.a, "reader", p.CardID, adapterv1.CardApprove, map[string]any{"title": "第 52 周周报"})
+	if res := r.card(r.b, p.CardID, adapterv1.CardDone).Result; res.Note != "草稿写好了" || res.AnsweredBy != r.a.user("reader") {
+		t.Fatalf("result = %+v", res)
+	}
+	call := <-calls
+	var got struct {
+		Title  string `json:"title"`
+		Pinned bool   `json:"pinned"`
+	}
+	if err := json.Unmarshal(call.Arguments, &got); err != nil || got.Title != "第 52 周周报" || !got.Pinned ||
+		call.CallID != p.ID || call.ActorLocalUserID != "reader" || call.BotFederationID != r.bot || call.LocalRoomID != r.home || len(calls) != 0 {
+		t.Fatalf("executed call = %+v, %d more", call, len(calls))
+	}
+
+	// 功能改了参数后，原来的同意不再算数。
+	draft.Parameters.Properties["public"] = adapterv1.ParameterSchema{Type: "boolean", Title: "公开"}
+	r.a.ref.AddBotFunction(draft, refsite.BotFunctionHandler{})
+	r.granted()
 }
 
 // TestE2EBotGrantLimits 验证撤回的话、过大的范围与身份冒用都不能换来权限。
 func TestE2EBotGrantLimits(t *testing.T) {
 	r := newBotRig(t)
-	st := r.ask(protocol.GrantPins)
-	r.say(r.a, r.owner, adapterv1.TextMessageContent{Body: st.Request.RejectText})
-	if st = r.granted(); st.Request.Status != protocol.GrantRejected {
-		t.Fatalf("request = %+v", st.Request)
-	}
-	if code, _ := r.grants(http.MethodPut, "", federation.PeerGrantRequest{LocalRoomID: r.mirror, Functions: []string{protocol.GrantPins}}); code != http.StatusTooManyRequests {
+	r.answer(r.a, r.owner, r.ask("room.pins"), adapterv1.CardReject, nil)
+	eventually(t, "rejected", func() error {
+		if st := r.granted(); st.Request.Status != protocol.GrantRejected {
+			return fmt.Errorf("request = %+v", st.Request)
+		}
+		return nil
+	})
+	if code, _ := r.grants(http.MethodPut, "", federation.PeerGrantRequest{LocalRoomID: r.mirror, Functions: []string{"room.pins"}}); code != http.StatusTooManyRequests {
 		t.Fatalf("asking again right after a rejection = %d", code)
 	}
 	if code, _ := r.grants(http.MethodPut, "", federation.PeerGrantRequest{Peer: r.a.addr, Functions: []string{"site.delete"}}); code != http.StatusBadRequest {
 		t.Fatalf("unknown function = %d", code)
 	}
 
-	// 向全站申请：只能在授权页面同意，房间里没有答复语。
+	// 新的申请取代没答复的旧申请；发起人可以撤回，别人不行。
+	site := federation.PeerGrantRequest{LocalRoomID: r.mirror, Scope: protocol.GrantScopeSite, All: true, RequestedByLocalUserID: "spammer"}
+	_, old := r.grants(http.MethodPut, "", site)
+	_, st := r.grants(http.MethodPut, "", site)
+	r.card(r.b, old.Request.CardID, adapterv1.CardWithdrawn)
+	r.card(r.b, st.Request.CardID, "")
+	if err := r.b.ref.AddLocalUser("other", "Other"); err != nil {
+		t.Fatal(err)
+	}
+	if code := r.cardAction(r.b, app.PathCardWithdraw, st.Request.CardID, "other"); code != http.StatusForbidden {
+		t.Fatalf("withdraw by another user = %d", code)
+	}
+	if code := r.cardAction(r.b, app.PathCardWithdraw, st.Request.CardID, "spammer"); code != http.StatusNoContent {
+		t.Fatalf("withdraw = %d", code)
+	}
+	r.card(r.a, st.Request.CardID, adapterv1.CardWithdrawn)
+
+	// 不经过聊天室的申请没有卡片，只出现在授权页面。
 	code, st := r.grants(http.MethodPut, "", federation.PeerGrantRequest{Peer: r.a.addr, All: true})
-	if code != http.StatusOK || st.Request == nil || st.Request.ApproveText != "" {
+	if code != http.StatusOK || st.Request == nil || st.Request.CardID != "" {
 		t.Fatalf("site-wide request = %d %+v", code, st)
 	}
 	if code, st = r.grants(http.MethodDelete, "?peer="+url.QueryEscape(r.a.addr), nil); code != http.StatusOK || st.Request.Status != protocol.GrantWithdrawn {
 		t.Fatalf("withdraw = %d %+v", code, st)
 	}
-	if code := r.a.local(http.MethodPut, app.PathBotGrants, app.BotGrantRequest{Bot: r.bot, All: true}, nil); code != http.StatusOK {
+	names := []string{"member.kick", "member.mute", "message.redact", "room.pins", "room.update"}
+	if code := r.a.local(http.MethodPut, app.PathBotGrants, app.BotGrantRequest{Bot: r.bot, Functions: names, Duration: "7d"}, nil); code != http.StatusOK {
 		t.Fatalf("grant all = %d", code)
 	}
-	if st = r.granted(protocol.GrantKick, protocol.GrantMute, protocol.GrantRedact, protocol.GrantPins, protocol.GrantUpdate); !st.All {
-		t.Fatalf("state = %+v", st)
-	}
+	r.granted(names...)
 
 	// 说完又撤回的话不算数。
-	asked := r.say(r.a, r.owner, adapterv1.TextMessageContent{Body: "@莫芙 取消置顶", Mentions: &adapterv1.Mentions{Users: []string{r.bot}}})
+	asked := r.told("@莫芙 取消置顶")
 	if err := r.a.ref.LocalRedactMessage(r.home, r.owner, asked, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +468,8 @@ func TestE2EBotGrantLimits(t *testing.T) {
 		}
 		return nil
 	})
-	r.denied("acting on a message taken back", adapterv1.EventRoomPins, adapterv1.RoomPins{MessageIDs: []string{}}, asked, "")
+	unpin := adapterv1.RoomPins{MessageIDs: []string{}}
+	r.denied("acting on a message taken back", "room.pins", unpin, asked)
 
 	// 对端站点提拔的“管理员”不能指挥机器人处置成员，即使群主给过他管理员身份。
 	if err := r.a.ref.LocalGovernanceAction(r.home, r.owner, adapterv1.EventMemberRole,
@@ -306,31 +482,45 @@ func TestE2EBotGrantLimits(t *testing.T) {
 		}
 		return nil
 	})
-	kick := adapterv1.GovernanceMemberPayload{TargetFederationID: r.a.user(r.owner)}
-	raw, _ := json.Marshal(kick)
-	p := r.say(r.b, helperBot, adapterv1.TextMessageContent{Body: "回复「确认 1111」", Proposal: &adapterv1.ActionProposal{EventType: adapterv1.EventMemberKick, Payload: raw, Accept: "确认 1111"}})
-	yes := r.say(r.b, "spammer", adapterv1.TextMessageContent{Body: "确认 1111"})
-	r.denied("moderation ordered from the bot's own site", adapterv1.EventMemberKick, kick, yes, p)
+	order := r.say(r.b, "spammer", adapterv1.TextMessageContent{Body: "@莫芙 把群主请出去", Mentions: &adapterv1.Mentions{Users: []string{r.bot}}})
+	r.denied("moderation ordered from the bot's own site", "member.kick", map[string]any{"target": r.a.user(r.owner)}, order)
 
-	// 直接调用对端接口也只能谈论自己的机器人。
+	// 同一句话不能无限沿用。
+	mute := map[string]any{"target": r.member, "muted": true}
+	loud := r.told("@莫芙 禁言他")
+	var last protocol.CallState
+	for range 5 {
+		last = r.proposed("member.mute", mute, loud)
+	}
+	r.denied("a sixth card for one message", "member.mute", mute, loud)
+	r.card(r.a, last.CardID, "")
+	if err := r.b.ref.LocalLeaveRoom(r.mirror, helperBot); err != nil { // 机器人离开后，没答复的卡片都作废。
+		t.Fatal(err)
+	}
+	r.card(r.a, last.CardID, adapterv1.CardWithdrawn)
+	if code, errCode, _ := r.b.joinRoom(helperBot, r.fedRoom); code != http.StatusOK {
+		t.Fatalf("rejoin = %d %s", code, errCode)
+	}
+
+	// 直接调用对端接口也只能谈论自己的机器人，不能伪造卡片。
 	client, _ := r.b.peerClient(t)
 	_, err := client.BotGrants(context.Background(), r.a.addr, r.a.user(r.owner), "")
 	wantCode(t, "asking about another server's user", err, protocol.CodePermissionDenied)
-	_, err = client.RequestBotGrants(context.Background(), r.a.addr, r.member, protocol.GrantRequest{Room: r.fedRoom, All: true})
+	_, err = client.RequestBotGrants(context.Background(), r.a.addr, r.member, protocol.GrantRequest{Scope: protocol.GrantScopeRoom, Room: r.fedRoom, All: true})
 	wantCode(t, "asking for a person", err, protocol.CodeSenderNotMember)
 
 	// 屏蔽机器人后授权形同虚设。
-	pin := r.say(r.a, r.owner, adapterv1.TextMessageContent{Body: "@莫芙 清空置顶", Mentions: &adapterv1.Mentions{Users: []string{r.bot}}})
+	pin := r.told("@莫芙 清空置顶")
 	if code := r.a.local(http.MethodPost, app.PathBlocks, app.BlockRequest{Kind: store.BlockKindUser, Target: r.bot}, nil); code >= 300 {
 		t.Fatalf("block = %d", code)
 	}
-	r.denied("a blocked bot", adapterv1.EventRoomPins, adapterv1.RoomPins{MessageIDs: []string{}}, pin, "")
+	r.denied("a blocked bot", "room.pins", unpin, pin)
 }
 
 // TestE2EBotGrantManagePage 验证授权页面只能用一次性链接登录，登录后可以答复与收回。
 func TestE2EBotGrantManagePage(t *testing.T) {
 	r := newBotRig(t)
-	if code, _ := r.grants(http.MethodPut, "", federation.PeerGrantRequest{Peer: r.a.addr, Functions: []string{protocol.GrantKick, protocol.GrantPins}, Reason: "帮忙"}); code != http.StatusOK {
+	if code, _ := r.grants(http.MethodPut, "", federation.PeerGrantRequest{Peer: r.a.addr, Functions: []string{"member.kick", "room.pins"}, Reason: "帮忙"}); code != http.StatusOK {
 		t.Fatalf("request = %d", code)
 	}
 	jar, _ := cookiejar.New(nil)
@@ -351,7 +541,7 @@ func TestE2EBotGrantManagePage(t *testing.T) {
 		_, _ = buf.ReadFrom(resp.Body)
 		return resp.StatusCode, buf.String()
 	}
-	for _, name := range []string{"", "manage.js", "manage.css"} {
+	for _, name := range []string{"", "kizuna-card.js", "manage.js", "manage.css"} {
 		if code, _ := call(http.MethodGet, name, nil, false); code != http.StatusOK {
 			t.Fatalf("GET %q = %d", name, code)
 		}
@@ -376,16 +566,30 @@ func TestE2EBotGrantManagePage(t *testing.T) {
 	if code, body := call(http.MethodGet, "api/bots", nil, true); code != http.StatusOK || !strings.Contains(body, r.bot) {
 		t.Fatalf("list = %d %s", code, body)
 	}
-	decision := app.BotGrantDecision{BotGrantRequest: app.BotGrantRequest{Bot: r.bot, Functions: []string{protocol.GrantPins}}, Approve: true}
+	decision := app.BotGrantDecision{Bot: r.bot, Action: adapterv1.CardApprove, Values: map[string]json.RawMessage{adapterv1.CardValueFunctions: json.RawMessage(`["room.pins"]`)}}
 	if code, _ := call(http.MethodPost, "api/decide", decision, false); code != http.StatusForbidden {
 		t.Fatalf("cross-site decision = %d", code)
 	}
 	if code, body := call(http.MethodPost, "api/decide", decision, true); code != http.StatusOK {
 		t.Fatalf("decision = %d %s", code, body)
 	}
-	r.granted(protocol.GrantPins)
+	r.granted("room.pins")
 	if code, _ := call(http.MethodPost, "api/decide", decision, true); code != http.StatusNotFound {
 		t.Fatalf("deciding twice = %d", code)
+	}
+	// 站长可以在页面上代为答复房间操作，结果同样公布在房间里，但不写是谁答复的。
+	if code, _ := call(http.MethodPut, "api/bots", app.BotGrantRequest{Bot: r.bot, Functions: []string{"member.mute"}}, true); code != http.StatusOK {
+		t.Fatalf("grant = %d", code)
+	}
+	p := r.proposed("member.mute", map[string]any{"target": r.member, "muted": true}, r.told("@莫芙 禁言他"))
+	if _, body := call(http.MethodGet, "api/bots", nil, true); !strings.Contains(body, p.ID) {
+		t.Fatalf("pending call is not listed: %s", body)
+	}
+	if code, body := call(http.MethodPost, "api/calls/decide", app.BotCallDecision{ID: p.ID, Action: adapterv1.CardApprove}, true); code != http.StatusOK {
+		t.Fatalf("decide call = %d %s", code, body)
+	}
+	if res := r.card(r.b, p.CardID, adapterv1.CardDone).Result; res.AnsweredBy != "" {
+		t.Fatalf("result = %+v", res)
 	}
 	if code, _ := call(http.MethodPut, "api/bots", app.BotGrantRequest{Bot: r.bot}, true); code != http.StatusOK {
 		t.Fatalf("revoke = %d", code)

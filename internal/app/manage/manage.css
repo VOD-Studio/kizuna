@@ -34,19 +34,15 @@ small { display: block; font-size: 14px; line-height: 21px; color: var(--mut); }
 .face { display: grid; place-items: center; flex: none; width: 48px; height: 48px; border-radius: 50%; background: var(--btn); color: #2f2a3a; font-size: 20px; font-weight: 600; }
 .dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--strong); }
 
-.ask { margin-bottom: 26px; padding: 26px 24px 22px; border-radius: 28px; background: var(--card); box-shadow: 0 8px 18px -8px rgba(47, 42, 58, .3); }
-.by { display: flex; align-items: center; gap: 12px; }
-.by b { display: block; font-size: 18px; line-height: 26px; overflow-wrap: anywhere; }
-.why { margin-top: 12px; padding: 10px 14px; border-radius: 16px; background: var(--soft); overflow-wrap: anywhere; }
-.picks { display: flex; flex-wrap: wrap; gap: 0 26px; margin-top: 10px; }
-.pick { display: flex; align-items: center; gap: 12px; min-height: 44px; }
-.pick i { display: grid; place-items: center; flex: none; width: 24px; height: 24px; border-radius: 9px; background: var(--off); color: transparent; font-style: normal; font-size: 15px; transition: background-color .2s; }
-.pick[aria-checked="true"] i { background: var(--strong); color: var(--card); }
-.acts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; max-width: 340px; margin-top: 14px; }
+.ask { margin-bottom: 26px; }
+.ask > small { margin: 0 0 8px 6px; }
+kizuna-card { --kizuna-accent: #5fbf98; }
+.long { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.long small { margin-right: 8px; }
+.long button { min-height: 40px; padding: 0 16px; border-radius: 20px; }
+.long button[aria-pressed="true"] { background: var(--mid); font-weight: 600; }
 .go { height: 46px; padding: 0 14px; border-radius: 18px; background: var(--soft); text-align: center; font-weight: 600; transition: transform .16s; }
 .go:active { transform: translateY(2px); }
-.go.yes { padding-bottom: 4px; background: var(--btn); color: #2f2a3a; box-shadow: inset 0 -5px 0 var(--edge); }
-.go:disabled, .sw:disabled { opacity: .55; cursor: default; }
 
 .sw { display: flex; align-items: center; justify-content: space-between; gap: 16px; width: 100%; min-height: 76px; padding: 12px 18px; border-radius: 22px; background: var(--soft); }
 .sw.wide { margin-top: 10px; background: var(--mid); }

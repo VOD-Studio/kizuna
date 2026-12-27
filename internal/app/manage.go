@@ -30,6 +30,8 @@ const (
 	manageContentRule = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
 
+// manage/kizuna-card.js 由 make card 从 packages/kizuna 生成，不要手工修改。
+//
 //go:embed manage
 var manageFiles embed.FS
 
@@ -107,11 +109,13 @@ func (a *App) publicRoutes(s2sRoutes http.Handler) http.Handler {
 	mux.Handle("/", s2sRoutes)
 	mux.HandleFunc("GET "+PathManage+"{$}", manageFile("index.html", "text/html; charset=utf-8"))
 	mux.HandleFunc("GET "+PathManage+"manage.js", manageFile("manage.js", "text/javascript; charset=utf-8"))
+	mux.HandleFunc("GET "+PathManage+"kizuna-card.js", manageFile("kizuna-card.js", "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET "+PathManage+"manage.css", manageFile("manage.css", "text/css; charset=utf-8"))
 	mux.HandleFunc("POST "+manageAPI+"login", a.manageGuard(a.handleManageLogin))
 	mux.HandleFunc("GET "+manageAPI+"bots", a.manageGuard(a.manageSession(a.handleListBotGrants)))
 	mux.HandleFunc("PUT "+manageAPI+"bots", a.manageGuard(a.manageSession(a.handleSetBotGrant)))
 	mux.HandleFunc("POST "+manageAPI+"decide", a.manageGuard(a.manageSession(a.handleDecideBotGrant)))
+	mux.HandleFunc("POST "+manageAPI+"calls/decide", a.manageGuard(a.manageSession(a.handleDecideBotCall)))
 	return mux
 }
 

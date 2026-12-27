@@ -159,6 +159,8 @@ func (e *Engine) handleLocal(ctx context.Context, ev adapterv1.OutboxEvent) erro
 		return e.localEphemeral(ctx, ev)
 	case adapterv1.EventUserProfile, adapterv1.EventUserDeleted:
 		return e.localUserLifecycle(ctx, ev)
+	case adapterv1.EventExtCardAnswer:
+		return e.localCardAnswer(ctx, ev)
 	case adapterv1.EventExtPollCreate, adapterv1.EventExtPollClose:
 		// 投票创建与截止由持有方本地发件箱发出；镜像方提交会被持有方拒绝。
 		return e.localMessage(ctx, ev)

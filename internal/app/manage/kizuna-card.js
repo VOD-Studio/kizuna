@@ -7,11 +7,11 @@ var STYLE = (
   --ink: var(--kizuna-ink, light-dark(#2f2a3a, #f1f1f4));
   --mut: var(--kizuna-muted, light-dark(#6b6478, #b4b4bf));
   --pa: var(--kizuna-paper, light-dark(#fff, #34363c));
-  --sh: light-dark(color-mix(in oklab, var(--ac) 42%, #fff), color-mix(in oklab, var(--ac) 28%, #2b2d33));
+  --sh: light-dark(oklch(from var(--ac) .86 calc(min(c, .12) * .45) h), oklch(from var(--ac) .4 calc(min(c, .12) * .35) h));
   --main: light-dark(oklch(from var(--ac) .45 min(c, .12) h), oklch(from var(--ac) .84 min(c, .09) h));
   --on: light-dark(#fff, #1d1e22);
-  --tint: light-dark(color-mix(in oklab, var(--ac) 20%, #fff), color-mix(in oklab, var(--ac) 22%, #34363c));
-  --ft: light-dark(color-mix(in oklab, var(--main) 72%, var(--ink)), color-mix(in oklab, var(--ac) 45%, #e6e6ea));
+  --tint: light-dark(oklch(from var(--ac) .93 calc(min(c, .12) * .22) h), oklch(from var(--ac) .42 calc(min(c, .12) * .3) h));
+  --ft: light-dark(color-mix(in oklab, var(--main) 72%, var(--ink)), oklch(from var(--ac) .86 calc(min(c, .12) * .4) h));
   --fill: color-mix(in srgb, var(--ink) 6%, var(--pa));
   --ok: light-dark(#1f7a4d, #7fd6a6);
   --no: light-dark(#b3352b, #ff9f96);

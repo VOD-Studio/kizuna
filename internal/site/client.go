@@ -232,6 +232,24 @@ func (c *Client) ListBotCommands(ctx context.Context, localUserID, localRoomID s
 	return out, c.do(ctx, http.MethodGet, "/users/"+url.PathEscape(localUserID)+"/commands"+pageQuery("", 0, q), nil, &out)
 }
 
+// ListBotFunctions 查询本站开放给其他站点机器人申请的功能。
+func (c *Client) ListBotFunctions(ctx context.Context) (adapterv1.BotFunctionListResponse, error) {
+	var out adapterv1.BotFunctionListResponse
+	return out, c.do(ctx, http.MethodGet, "/bot-functions", nil, &out)
+}
+
+// PreviewBotFunction 取得一次执行的卡片标题、图片与明细，不产生任何效果。
+func (c *Client) PreviewBotFunction(ctx context.Context, name string, call adapterv1.BotFunctionCall) (adapterv1.BotFunctionPreview, error) {
+	var out adapterv1.BotFunctionPreview
+	return out, c.do(ctx, http.MethodPost, "/bot-functions/"+url.PathEscape(name)+"/preview", call, &out)
+}
+
+// ExecuteBotFunction 以确认者的账号执行站点功能。
+func (c *Client) ExecuteBotFunction(ctx context.Context, name string, call adapterv1.BotFunctionCall) (adapterv1.BotFunctionResult, error) {
+	var out adapterv1.BotFunctionResult
+	return out, c.do(ctx, http.MethodPost, "/bot-functions/"+url.PathEscape(name)+"/execute", call, &out)
+}
+
 // ListFederatedRooms 分页列出已绑定联邦的房间。
 func (c *Client) ListFederatedRooms(ctx context.Context, after string, limit int) (adapterv1.RoomListResponse, error) {
 	var out adapterv1.RoomListResponse

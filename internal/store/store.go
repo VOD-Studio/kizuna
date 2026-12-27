@@ -576,69 +576,120 @@ type TransferRepo interface {
 	DeleteStaleInboundTransfers(ctx context.Context, before time.Time) error
 }
 
-// Grant 是站长授予某个远端机器人的管理操作（ADR-0019）。
+// Grant 是某个远端机器人获准使用的一项功能（ADR-0019）。
 type Grant struct {
 	// Bot 是机器人的联邦地址。
 	Bot string
 	// RoomID 是适用的房间；空串表示本站持有的全部房间。
 	RoomID string
+	// Function 是功能名；Revision 是同意时的功能版本，与当前版本不同时授权不再有效。
+	Function string
+	Revision string
 	// DisplayName 是机器人申请时自报的名字，只用于展示。
 	DisplayName string
-	// Functions 是允许的操作名；All 为 true 时不看它。
-	Functions []string
-	// All 表示允许全部操作，包括以后新增的。
-	All bool
-	// DecidedBy 是作出决定的人：群主的联邦地址，或 "site"（授权页面与本地接口）。
+	// DecidedBy 是作出决定的人：联邦地址，或 "site"（授权页面与本地接口）。
 	DecidedBy string
+	// CardID 是据以获准的申请卡片；站长直接授予时为空。
+	CardID string
+	// ExpiresAt 是到期时间；零值表示没有期限。
+	ExpiresAt time.Time
 	UpdatedAt time.Time
+}
+
+// GrantFunction 是申请中的一项功能与当时的版本。
+type GrantFunction struct {
+	Name     string `json:"name"`
+	Revision string `json:"revision"`
 }
 
 // GrantTicket 是机器人的一次权限申请；同一机器人在同一范围内只保留最近一次。
 type GrantTicket struct {
-	Bot         string
+	Bot string
+	// RoomID 是申请的范围；空串表示本站持有的全部房间。
 	RoomID      string
 	DisplayName string
-	Functions   []string
-	All         bool
+	Functions   []GrantFunction
 	Reason      string
-	// Code 是群主在房间里答复时用的数字，区分同一房间里的多份申请。
-	Code      string
+	// RequestedBy 是让机器人提出申请的用户；来源方没有说明时为空。
+	RequestedBy string
+	// CardID 是申请卡片；没有发到房间里时为空。
+	CardID    string
 	Status    string
 	CreatedAt time.Time
 	ExpiresAt time.Time
 	UpdatedAt time.Time
 }
 
-// GrantUse 是机器人凭授权执行过的一次操作。
-type GrantUse struct {
-	// EventID 是执行该操作的事件。
-	EventID string
-	Bot     string
-	RoomID  string
-	// Function 是操作名。
+// BotCall 是机器人请求执行的一项功能。
+type BotCall struct {
+	// ID 由机器人来源方生成，全局唯一。
+	ID       string
+	Bot      string
+	RoomID   string
 	Function string
-	// AskedBy 是叫它做的管理员；MessageID 是作为依据的消息。
+	// Arguments 是参数 JSON；需要确认的，确认后替换为实际采用的值。
+	Arguments string
+	// AskedBy 是叫机器人做事的成员；MessageID 是作为依据的消息。
 	AskedBy   string
 	MessageID string
-	// Summary 是该事件的回退文本，供站长查看。
-	Summary string
-	At      time.Time
+	// CardID 是确认卡片；不需要确认时为空。
+	CardID string
+	Status string
+	// Summary 是这项操作的标题，Note 是结果说明，供站长查看。
+	Summary   string
+	Note      string
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
-// GrantRepo 保存机器人权限（ADR-0019）；只有持有方写入。
+// Card 是本站作为持有方发出的一张卡片。
+type Card struct {
+	// ID 是卡片事件的联邦 ID。
+	ID     string
+	RoomID string
+	Bot    string
+	// Content 是卡片内容 JSON。
+	Content string
+	Status  string
+	// Action、AnsweredBy 与 Values 是已采用的答复；尚未答复时为空。
+	Action     string
+	AnsweredBy string
+	Values     string
+	ExpiresAt  time.Time
+	// NextAt 是执行失败后下次重试的时间。
+	NextAt    time.Time
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// GrantRepo 保存机器人权限、执行记录与卡片（ADR-0019）；只有持有方写入。
 type GrantRepo interface {
-	// PutGrant 写入授权；既没有操作也不是全部时删除该条。
 	PutGrant(ctx context.Context, g Grant) error
-	// GetGrant 返回指定范围内的授权，没有时返回 ErrNotFound。
-	GetGrant(ctx context.Context, bot, roomID string) (Grant, error)
-	ListGrants(ctx context.Context) ([]Grant, error)
+	DeleteGrant(ctx context.Context, bot, roomID, function string) error
+	// ListGrants 返回授权，含已到期的；bot 为空时返回全部。
+	ListGrants(ctx context.Context, bot string) ([]Grant, error)
 	PutGrantTicket(ctx context.Context, t GrantTicket) error
 	GetGrantTicket(ctx context.Context, bot, roomID string) (GrantTicket, error)
-	// ListGrantTickets 返回全部待答复申请；roomID 非空时只返回该房间的。
-	ListGrantTickets(ctx context.Context, roomID string) ([]GrantTicket, error)
-	InsertGrantUse(ctx context.Context, u GrantUse) error
-	// CountGrantUses 返回某条消息已经作为依据用过几次。
-	CountGrantUses(ctx context.Context, messageID string) (int, error)
-	// ListGrantUses 按时间倒序返回机器人最近的操作。
-	ListGrantUses(ctx context.Context, bot string, limit int) ([]GrantUse, error)
+	// GetGrantTicketByCard 按申请卡片查找；已被新申请取代时返回 ErrNotFound。
+	GetGrantTicketByCard(ctx context.Context, cardID string) (GrantTicket, error)
+	// ListGrantTickets 返回全部待答复申请，按申请时间排列。
+	ListGrantTickets(ctx context.Context) ([]GrantTicket, error)
+	// PutBotCall 写入执行记录；已存在时更新参数、状态与说明。
+	PutBotCall(ctx context.Context, c BotCall) error
+	GetBotCall(ctx context.Context, id string) (BotCall, error)
+	GetBotCallByCard(ctx context.Context, cardID string) (BotCall, error)
+	// CountBotCalls 返回凭某条消息直接执行的次数与发出的卡片数。
+	CountBotCalls(ctx context.Context, messageID string) (direct, cards int, err error)
+	// ListBotCalls 按时间倒序返回机器人最近的执行记录。
+	ListBotCalls(ctx context.Context, bot string, limit int) ([]BotCall, error)
+	// ListCallBots 返回有执行记录的机器人。
+	ListCallBots(ctx context.Context) ([]string, error)
+	PutCard(ctx context.Context, c Card) error
+	GetCard(ctx context.Context, id string) (Card, error)
+	// ListOpenCards 返回房间里尚无结果的卡片。
+	ListOpenCards(ctx context.Context, roomID string) ([]Card, error)
+	// ListExpiredCards 返回到期仍未答复的卡片。
+	ListExpiredCards(ctx context.Context, now time.Time) ([]Card, error)
+	// ListDueCards 返回已答复、等待执行且退避已到期的卡片。
+	ListDueCards(ctx context.Context, now time.Time) ([]Card, error)
 }

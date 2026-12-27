@@ -147,7 +147,10 @@ func (e *Engine) checkSubmit(ctx context.Context, origin string, ev protocol.Eve
 	if ev.Seq != 0 {
 		return protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "submitted events must not carry seq")
 	}
-	if _, grantable := grantFunction(ev.Type); !submittable(ev.Type) && (ev.Authority == nil || !grantable) {
+	if ev.Type == adapterv1.EventExtCardCreate || ev.Type == adapterv1.EventExtCardClose {
+		return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "only the owning server may issue or close cards")
+	}
+	if !submittable(ev.Type) {
 		return protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "event type %s is not supported by this server", ev.Type)
 	}
 	if kind, blocked := e.blockedKind(ctx, ev.Sender, origin); blocked {

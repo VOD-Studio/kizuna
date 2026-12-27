@@ -36,6 +36,7 @@ type Handler interface {
 	BotGrants(ctx context.Context, origin, bot, room string) (protocol.GrantState, *protocol.Error)
 	RequestBotGrants(ctx context.Context, origin, bot string, req protocol.GrantRequest) (protocol.GrantState, *protocol.Error)
 	WithdrawBotGrants(ctx context.Context, origin, bot, room string) (protocol.GrantState, *protocol.Error)
+	CallBotFunction(ctx context.Context, origin, bot string, req protocol.CallRequest) (protocol.CallState, *protocol.Error)
 	// PeeringCapacity 在抓取申请方公钥之前检查是否还能受理对接申请。
 	PeeringCapacity(ctx context.Context) *protocol.Error
 	// PeeringRequest 受理已验证域名所有权的对接申请；domain 尚不在白名单内。
@@ -81,6 +82,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET "+protocol.PathPrefix+"/bots/{user}/grants", s.signed(GroupProfile, 0, s.handleBotGrants))
 	mux.HandleFunc("PUT "+protocol.PathPrefix+"/bots/{user}/grants", s.signed(GroupSubmit, 64<<10, s.handleRequestBotGrants))
 	mux.HandleFunc("DELETE "+protocol.PathPrefix+"/bots/{user}/grants", s.signed(GroupSubmit, 0, s.handleWithdrawBotGrants))
+	mux.HandleFunc("POST "+protocol.PathPrefix+"/bots/{user}/calls", s.signed(GroupSubmit, 64<<10, s.handleBotCall))
 	mux.HandleFunc("POST "+protocol.PathPrefix+"/peering/request", s.handlePeeringRequest)
 	mux.HandleFunc("POST "+protocol.PathPrefix+"/knocks/result", s.signed(GroupSubmit, 64<<10, s.handleKnockResult))
 	mux.HandleFunc(protocol.PathPrefix+"/", func(w http.ResponseWriter, _ *http.Request) {
@@ -323,6 +325,20 @@ func (s *Server) handleRequestBotGrants(w http.ResponseWriter, r *http.Request, 
 
 func (s *Server) handleWithdrawBotGrants(w http.ResponseWriter, r *http.Request, origin string, _ []byte) {
 	writeGrantState(w)(s.handler.WithdrawBotGrants(r.Context(), origin, r.PathValue("user"), r.URL.Query().Get("room")))
+}
+
+func (s *Server) handleBotCall(w http.ResponseWriter, r *http.Request, origin string, body []byte) {
+	var req protocol.CallRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		protocol.WriteError(w, protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "invalid call: %v", err))
+		return
+	}
+	state, perr := s.handler.CallBotFunction(r.Context(), origin, r.PathValue("user"), req)
+	if perr != nil {
+		protocol.WriteError(w, perr)
+		return
+	}
+	protocol.WriteJSON(w, http.StatusOK, state)
 }
 
 func writeGrantState(w http.ResponseWriter) func(protocol.GrantState, *protocol.Error) {

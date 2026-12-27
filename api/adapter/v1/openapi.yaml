@@ -685,6 +685,88 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /bot-functions:
+    get:
+      operationId: listBotFunctions
+      tags: [queries]
+      summary: 列出站点开放给对端机器人的功能
+      description: |
+        声明 `ext.bot.functions` 的站点必须实现，并须同时声明 `ext.card`。对端机器人只能申请清单里的功能，站长同意后才能使用（ADR-0019）；群管理功能由边车自带，不必列出。
+        边车按 `parameters`、`risk`、`scope` 与 `ask` 计算版本，其中任何一项变化后，已有授权不再包含该功能。
+      responses:
+        "200":
+          description: 功能清单
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BotFunctionListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /bot-functions/{name}/preview:
+    post:
+      operationId: previewBotFunction
+      tags: [queries]
+      summary: 说明一次执行会做什么
+      description: |
+        发出确认卡片之前调用，返回卡片的标题、图片与明细。不得产生任何改动。
+        站点以 `actor_local_user_id` 的身份核对权限，不允许时返回 `403`，卡片不会发出。返回的内容对房间全体成员可见。
+      parameters:
+        - $ref: "#/components/parameters/BotFunctionName"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BotFunctionCall"
+      responses:
+        "200":
+          description: 卡片上的说明
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BotFunctionPreview"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /bot-functions/{name}/execute:
+    post:
+      operationId: executeBotFunction
+      tags: [write-on-behalf]
+      summary: 以确认者的账号执行一项功能
+      description: |
+        叫机器人做事的本站用户在卡片上确认后调用。站点须再次以 `actor_local_user_id` 的身份核对权限，并按 `call_id` 幂等：重复请求返回首次的结果，不得重复执行。
+        做不成时返回 `200` 与 `status: failed`，`note` 写给成员看。没有响应或 `5xx` 时边车按退避重试，10 分钟后放弃。
+      parameters:
+        - $ref: "#/components/parameters/BotFunctionName"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BotFunctionCall"
+      responses:
+        "200":
+          description: 执行结果
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BotFunctionResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /rooms:
     get:
       operationId: listFederatedRooms
@@ -1062,6 +1144,15 @@ components:
       schema:
         type: string
         minLength: 1
+    BotFunctionName:
+      name: name
+      in: path
+      required: true
+      description: 功能名，取自 `GET /bot-functions`。
+      schema:
+        type: string
+        minLength: 2
+        maxLength: 64
     MessageFederationID:
       name: federation_id
       in: path
@@ -1171,6 +1262,36 @@ components:
       description: 媒体条目展示与交互类型；缺省时按 `mime_type` 推断。
       enum: [image, video, audio, voice, file]
 
+    CardKind:
+      type: string
+      enum: [grant, confirm]
+      description: 卡片用途：`grant` 权限申请，`confirm` 执行前确认。
+
+    CardBlockType:
+      type: string
+      enum: [text, fields, checks, choice, switch, number, input]
+      description: 卡片元素类型；`checks` 及以后的可以由答复者填写。
+
+    CardStatus:
+      type: string
+      enum: [pending, answering, approved, rejected, done, failed, expired, withdrawn, revoked]
+      description: 卡片状态：`answering` 已有人答复、正在处理；`revoked` 曾经获准的权限已全部被收回。
+
+    FunctionRisk:
+      type: string
+      enum: [write, confirm, danger]
+      description: "`write` 直接执行，仅边车自带的功能可用；`confirm` 每次先确认；`danger` 同 `confirm` 并提示难以撤销。"
+
+    FunctionScope:
+      type: string
+      enum: [room, site]
+      description: 功能作用于当前房间或持有方站点。
+
+    FunctionAsk:
+      type: string
+      enum: [room_admin, local_admin, local_user]
+      description: 谁能叫机器人使用：任一站点的群主或管理员（仅边车自带的功能可用）、本站的群主或管理员、本站的任何成员。
+
     ErrorCode:
       type: string
       description: 适配接口统一机器可读错误码。
@@ -1224,7 +1345,7 @@ components:
             - 消息：`core.media`、`core.media.file`、`core.media.voice`、`core.reply`、`core.edit`、`core.redact`、`core.mention`、`core.draft`
             - 状态与私聊：`core.read`、`core.ephemeral`、`core.dm`
             - 房间：`core.governance`、`core.room.profile`、`core.room.access`、`core.room.transfer`、`core.room.continuation`、`core.bot`
-            - 扩展：`ext.reaction`、`ext.sticker`、`ext.pat`、`ext.poll`、`ext.forward`、`ext.thread`、`ext.pin`、`ext.directory`、`ext.bot.commands`
+            - 扩展：`ext.reaction`、`ext.sticker`、`ext.pat`、`ext.poll`、`ext.forward`、`ext.thread`、`ext.pin`、`ext.directory`、`ext.bot.commands`、`ext.card`、`ext.bot.functions`
 
             `core.batch_submit` 与 `core.transfer_follow` 由边车自行声明，站点不得声明。
           items:
@@ -1279,6 +1400,7 @@ components:
             - `kizuna.message.text`：`TextMessageContent`；`kizuna.message.media`：`MediaMessageContent`；`kizuna.ext.sticker`：`StickerContent`
             - `kizuna.message.edit`：`MessageEditPayload`；`kizuna.message.redact`：`MessageRedactPayload`；`kizuna.ext.reaction.set`：`ReactionSetPayload`
             - `kizuna.ext.pat`：`PatContent`；`kizuna.ext.poll.create` / `vote` / `close`：`PollCreateContent` / `PollVoteContent` / `PollCloseContent`
+            - `kizuna.ext.card.answer`：`CardAnswerContent`，用户点击卡片按钮时写入；`create` 与 `close` 由边车生成，站点不得写入
             - `kizuna.room.federated`：`RoomFederatedPayload`；`kizuna.room.unfederate`：`RoomUnfederatedPayload`
             - `kizuna.room.invite`：`RoomInvitePayload`；`kizuna.room.invite.revoke`：`RoomInviteRevokePayload`
             - `kizuna.room.update`：`RoomUpdatePayload`；`kizuna.room.access`：`RoomAccessPayload`；`kizuna.room.pins`：`RoomPins`
@@ -1723,14 +1845,16 @@ components:
           description: 持有方分配的房间内单调序号。
         sender_federation_id:
           type: string
-          description: 发送者影子用户的联邦地址（`name@domain`）。
+          description: |
+            发送者影子用户的联邦地址（`name@domain`）。
+            `kizuna.ext.card.create` 由房间持有方生成，发送者可能是本站自己的机器人，此时为本站用户的联邦地址，照常写入并归在该机器人名下。
         event_type:
           type: string
           description: 命名空间化事件类型。
         content:
           type: object
           additionalProperties: true
-          description: 消息负载 JSON 对象。
+          description: 消息负载 JSON 对象；`kizuna.ext.card.create` 为 `CardContent`，须原样保存。
         fallback_text:
           type: string
           description: 必填纯文本回退摘要。
@@ -1885,7 +2009,7 @@ components:
         content:
           type: object
           additionalProperties: true
-          description: 编辑后的消息内容对象。
+          description: 编辑后的消息内容对象。卡片有人答复或得出结果后，边车以 `CardState` 调用本接口，整份替换原内容；不必显示“已编辑”。
         fallback_text:
           type: string
           description: 编辑后的回退文本。
@@ -2163,6 +2287,9 @@ components:
         is_bot:
           type: boolean
           description: 是否为机器人成员。
+        is_site_admin:
+          type: boolean
+          description: 是否为站点管理员；声明 `ext.card` 的站点必须如实返回，站长据此可以答复对端机器人的权限申请。影子用户恒为 `false`。
         can_login:
           type: boolean
           description: 是否允许登录；当 `is_shadow` 为 `true` 时必须恒为 `false`。
@@ -2360,29 +2487,383 @@ components:
           $ref: "#/components/schemas/Mentions"
         forwarded:
           $ref: "#/components/schemas/ForwardedInfo"
-        proposal:
-          $ref: "#/components/schemas/ActionProposal"
 
-    ActionProposal:
+    CardContent:
       type: object
-      description: |
-        机器人征求确认的一项管理操作（ADR-0019），仅出现在机器人发送的文本消息里。
-        站点可以把它显示成确认卡片：点「同意」即以当前用户的身份在该房间发送一条正文为 `accept` 的文本消息。
-        不支持时照常显示消息正文即可，用户按正文回复同样有效。
-      required:
-        - event_type
-        - payload
-        - accept
+      description: "`kizuna.ext.card.create` 的内容（ADR-0019）。站点原样保存，建议用 `@violetjs/kizuna` 的 `<kizuna-card>` 显示；文字一律按纯文本处理。"
+      required: [version, kind, title, blocks, actions, answerers, expires_at]
       properties:
-        event_type:
+        version:
+          type: integer
+          minimum: 1
+          description: 卡片格式版本，目前为 1；遇到不认识的版本时只显示 `fallback_text`。
+        kind:
+          $ref: "#/components/schemas/CardKind"
+        title:
           type: string
-          description: 确认后执行的事件类型，取 `kizuna.member.kick`、`kizuna.member.mute` 或 `kizuna.room.update`；不认识的类型按普通文本显示。
-        payload:
+          description: 标题，由边车生成，最多 128 字节。
+        image:
+          $ref: "#/components/schemas/CardImage"
+        blocks:
+          type: array
+          maxItems: 20
+          description: 自上而下显示的元素。
+          items:
+            $ref: "#/components/schemas/CardBlock"
+        actions:
+          type: array
+          description: 按钮。
+          items:
+            $ref: "#/components/schemas/CardAction"
+        answerers:
+          $ref: "#/components/schemas/CardAnswerers"
+        requested_by:
+          type: string
+          description: 发起人的联邦地址；权限申请没有说明发起人时省略。
+        expires_at:
+          type: string
+          format: date-time
+          description: 答复期限。
+        reply_to:
+          type: string
+          description: 叫机器人做事的消息的联邦 ID；仅执行确认携带。
+
+    CardState:
+      type: object
+      description: 卡片消息当前的内容：收到时没有 `result`，有人答复或得出结果后由边车经编辑消息接口写入。
+      required: [version, kind, title, blocks, actions, answerers, expires_at]
+      properties:
+        version:
+          type: integer
+          minimum: 1
+          description: 卡片格式版本，目前为 1；遇到不认识的版本时只显示 `fallback_text`。
+        kind:
+          $ref: "#/components/schemas/CardKind"
+        title:
+          type: string
+          description: 标题，由边车生成，最多 128 字节。
+        image:
+          $ref: "#/components/schemas/CardImage"
+        blocks:
+          type: array
+          maxItems: 20
+          description: 自上而下显示的元素。
+          items:
+            $ref: "#/components/schemas/CardBlock"
+        actions:
+          type: array
+          description: 按钮。
+          items:
+            $ref: "#/components/schemas/CardAction"
+        answerers:
+          $ref: "#/components/schemas/CardAnswerers"
+        requested_by:
+          type: string
+          description: 发起人的联邦地址；权限申请没有说明发起人时省略。
+        expires_at:
+          type: string
+          format: date-time
+          description: 答复期限。
+        reply_to:
+          type: string
+          description: 叫机器人做事的消息的联邦 ID；仅执行确认携带。
+        result:
+          $ref: "#/components/schemas/CardResult"
+
+    CardImage:
+      type: object
+      description: 卡片上的图片；`user` 与 `media_id` 恰有一个。
+      properties:
+        user:
+          type: string
+          description: 使用该用户的头像，值为联邦地址。
+        media_id:
+          type: string
+          description: 持有方的联邦媒体 ID；站点在功能预览里填写本站的媒体 ID。
+        alt:
+          type: string
+          description: 图片的说明文字；使用 `media_id` 时必填。
+        url:
+          type: string
+          description: 经本机边车签名的访问地址，由边车填写，会过期；也可以经站点的媒体代理按 `media_id` 取得。
+
+    CardBlock:
+      type: object
+      description: 卡片中的一个元素；各字段是否出现取决于 `type`。遇到不认识的类型时整张卡片只显示 `fallback_text`。
+      required: [type]
+      properties:
+        type:
+          $ref: "#/components/schemas/CardBlockType"
+        id:
+          type: string
+          description: 可填写元素的标识，也是答复里 `values` 的键。
+        label:
+          type: string
+          description: 可填写元素的名称。
+        text:
+          type: string
+          description: "`text` 元素的正文。"
+        from:
+          type: string
+          description: 说这句话的用户的联邦地址；出现时须标明是对方的说法。
+        items:
+          type: array
+          description: "`fields` 元素的明细。"
+          items:
+            $ref: "#/components/schemas/CardField"
+        options:
+          type: array
+          description: "`checks` 与 `choice` 元素的选项。"
+          items:
+            $ref: "#/components/schemas/CardOption"
+        value:
+          description: 可填写元素的当前值；`checks` 为字符串数组，`choice` 与 `input` 为字符串，`switch` 为布尔值，`number` 为数字。
+        min:
+          type: [number, "null"]
+          description: "`number` 元素的最小值。"
+        max:
+          type: [number, "null"]
+          description: "`number` 元素的最大值。"
+        unit:
+          type: string
+          description: "`number` 元素的单位。"
+        max_length:
+          type: integer
+          minimum: 1
+          description: "`input` 元素的长度上限（字符）。"
+
+    CardField:
+      type: object
+      description: 一行明细，纯文本。
+      required: [label, value]
+      properties:
+        label:
+          type: string
+          description: 名称。
+        value:
+          type: string
+          description: 内容。
+
+    CardOption:
+      type: object
+      description: 一个选项。
+      required: [id, text]
+      properties:
+        id:
+          type: string
+          description: 选项标识。
+        text:
+          type: string
+          description: 选项名称。
+        hint:
+          type: string
+          description: 补充说明。
+
+    CardAction:
+      type: object
+      description: 一个按钮。
+      required: [id, text]
+      properties:
+        id:
+          type: string
+          description: "`approve` 或 `reject`；遇到不认识的值时整张卡片只显示 `fallback_text`。"
+        text:
+          type: string
+          description: 按钮文字。
+        style:
+          type: string
+          description: "`danger` 表示警示样式。"
+
+    CardAnswerers:
+      type: object
+      description: 可以答复的人；两个字段至少有一个。只决定界面是否显示按钮，以持有方核对为准。
+      properties:
+        users:
+          type: array
+          description: 可以答复的用户的联邦地址。
+          items:
+            type: string
+        site_admin:
+          type: string
+          description: 其站长可以答复的服务器域名；等于本站域名时，本站的站点管理员可以答复。
+
+    CardAnswerContent:
+      type: object
+      description: "`kizuna.ext.card.answer` 的负载。站点核对登录状态后写入发件箱，结果随后经编辑消息接口到达。"
+      required: [card_id, action]
+      properties:
+        card_id:
+          type: string
+          description: 卡片消息的联邦 ID。
+        action:
+          type: string
+          description: "`approve` 或 `reject`。"
+        values:
           type: object
-          description: 该事件的内容，与管理员执行时写入发件箱的 payload 相同。
-        accept:
+          additionalProperties: true
+          description: 可填写元素的值，以元素 `id` 为键；同意时省略的元素采用卡片上的当前值。
+
+    CardResult:
+      type: object
+      description: 一张卡片当前的结果。
+      required: [status]
+      properties:
+        status:
+          $ref: "#/components/schemas/CardStatus"
+        answered_by:
           type: string
-          description: 表示同意的回复原文，6–32 字节，且原样出现在消息正文里；引用该消息回复时只需空格前的第一个词。
+          description: 答复者的联邦地址；无人答复或经授权页面答复时省略。
+        values:
+          type: object
+          additionalProperties: true
+          description: 实际采用的值。
+        expires_at:
+          type: [string, "null"]
+          format: date-time
+          description: 授权到期时间；省略表示一直有效。到期不另行通知，由站点自行显示为已到期。
+        note:
+          type: string
+          description: 给成员看的结果说明。
+
+    BotFunction:
+      type: object
+      description: 开放给对端机器人申请的一项功能。
+      required: [name, title, risk, scope, ask]
+      properties:
+        name:
+          type: string
+          pattern: '^[a-z][a-z0-9_.]{1,63}$'
+          description: 功能名。`member.`、`message.` 与 `room.` 开头的名称留给边车。
+        title:
+          type: string
+          description: 给人看的名称，最多 64 字节。
+        description:
+          type: string
+          description: 给人和模型看的说明，最多 512 字节。
+        parameters:
+          $ref: "#/components/schemas/ParameterSchema"
+        risk:
+          $ref: "#/components/schemas/FunctionRisk"
+        scope:
+          $ref: "#/components/schemas/FunctionScope"
+        ask:
+          $ref: "#/components/schemas/FunctionAsk"
+        revision:
+          type: string
+          description: 由边车计算，站点省略。
+
+    ParameterSchema:
+      type: object
+      description: 参数的 JSON Schema 子集：顶层为 `object`，属性为 `string`、`integer`、`number`、`boolean` 或它们的 `array`。未声明的参数一律拒绝。
+      required: [type]
+      properties:
+        type:
+          type: string
+          description: 值的类型。
+        title:
+          type: string
+          description: 给人看的名称，显示在卡片上。
+        description:
+          type: string
+          description: 给模型看的说明。
+        format:
+          type: string
+          description: "`kizuna-user` 为用户的联邦地址，`kizuna-message` 为消息的联邦 ID。"
+        enum:
+          type: array
+          description: 允许的字符串。
+          items:
+            type: string
+        minimum:
+          type: [number, "null"]
+          description: 数字的最小值。
+        maximum:
+          type: [number, "null"]
+          description: 数字的最大值。
+        maxLength:
+          type: integer
+          description: 字符串的长度上限（字符）。
+        maxItems:
+          type: integer
+          description: 数组的长度上限。
+        items:
+          $ref: "#/components/schemas/ParameterSchema"
+        properties:
+          type: object
+          description: 各参数的定义；仅顶层使用。
+          additionalProperties:
+            $ref: "#/components/schemas/ParameterSchema"
+        required:
+          type: array
+          description: 必填参数名；卡片先按此顺序显示，其余按名称排序。
+          items:
+            type: string
+        editable:
+          type: boolean
+          description: 答复者可以在确认卡片上修改；不能用于 `array` 与带 `format` 的字符串。
+
+    BotFunctionListResponse:
+      type: object
+      description: 站点开放的功能清单。
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          description: 没有时为空数组。
+          items:
+            $ref: "#/components/schemas/BotFunction"
+
+    BotFunctionCall:
+      type: object
+      description: 预览与执行一项功能的请求体。
+      required: [call_id, bot_federation_id, actor_local_user_id, local_room_id, arguments]
+      properties:
+        call_id:
+          type: string
+          description: 本次执行的联邦 ID，也是执行接口的幂等键。
+        bot_federation_id:
+          type: string
+          description: 提出操作的机器人的联邦地址。
+        actor_local_user_id:
+          type: string
+          description: 叫机器人做事并负责确认的本站用户。
+        local_room_id:
+          type: string
+          description: 发生对话的本地房间。
+        arguments:
+          type: object
+          additionalProperties: true
+          description: 已按 `parameters` 校验过的参数。
+
+    BotFunctionPreview:
+      type: object
+      description: 确认卡片上的说明，全部可选。内容对房间全体成员可见。
+      properties:
+        title:
+          type: string
+          description: 卡片标题；省略时用功能的 `title`。不要写进答复者可以修改的参数。
+        image:
+          $ref: "#/components/schemas/CardImage"
+        fields:
+          type: array
+          description: 不可修改参数的明细；省略时由边车按参数定义逐项列出。
+          items:
+            $ref: "#/components/schemas/CardField"
+        approve:
+          type: string
+          description: 同意按钮的文字，最多 32 字节；省略时为“确认”。
+
+    BotFunctionResult:
+      type: object
+      description: 一次执行的结果。
+      required: [status]
+      properties:
+        status:
+          $ref: "#/components/schemas/CardStatus"
+        note:
+          type: string
+          description: 给成员看的结果说明，最多 512 字节。
 
     RoomFederatedPayload:
       type: object

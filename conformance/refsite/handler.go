@@ -47,6 +47,9 @@ func (s *Site) Handler() http.Handler {
 
 	mux.HandleFunc("GET /users/{local_user_id}", s.requireAuth(s.handleGetLocalUser))
 	mux.HandleFunc("GET /users/{local_user_id}/commands", s.requireAuth(s.handleListBotCommands))
+	mux.HandleFunc("GET /bot-functions", s.requireAuth(s.handleListBotFunctions))
+	mux.HandleFunc("POST /bot-functions/{name}/preview", s.requireAuth(s.handlePreviewBotFunction))
+	mux.HandleFunc("POST /bot-functions/{name}/execute", s.requireAuth(s.handleExecuteBotFunction))
 	mux.HandleFunc("GET /rooms", s.requireAuth(s.handleListFederatedRooms))
 	mux.HandleFunc("GET /rooms/{room_id}", s.requireAuth(s.handleGetRoom))
 	mux.HandleFunc("GET /rooms/{room_id}/members", s.requireAuth(s.handleListRoomMembers))

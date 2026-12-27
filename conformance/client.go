@@ -372,3 +372,8 @@ func (c *Client) ListBotCommands(ctx context.Context, localUserID, localRoomID s
 	path := "/users/" + url.PathEscape(localUserID) + "/commands?" + url.Values{"local_room_id": []string{localRoomID}}.Encode()
 	return doJSON[adapterv1.BotCommandListResponse](ctx, c, http.MethodGet, path, nil, http.StatusOK)
 }
+
+// ListBotFunctions 查询站点开放给机器人的功能。
+func (c *Client) ListBotFunctions(ctx context.Context) (adapterv1.BotFunctionListResponse, RawResponse, error) {
+	return doJSON[adapterv1.BotFunctionListResponse](ctx, c, http.MethodGet, "/bot-functions", nil, http.StatusOK)
+}

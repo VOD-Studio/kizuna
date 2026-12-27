@@ -59,11 +59,6 @@ func (e *Engine) prepareOutboundContent(eventType string, raw json.RawMessage) (
 		if err := validateForwardedOutbound(c.Forwarded); err != nil {
 			return nil, err
 		}
-		if c.Proposal != nil {
-			if err := e.prepareProposal(c.Proposal, c.Body); err != nil {
-				return nil, err
-			}
-		}
 		return mustJSON(c), nil
 	case adapterv1.EventMessageMedia:
 		var c adapterv1.MediaMessageContent
@@ -364,7 +359,8 @@ func extractReplyTo(raw json.RawMessage) string {
 }
 
 // validateAndCompleteRichOwner 由持有方在定序前校验编辑、撤回、反应、拍一拍与投票事件并补全权威计票。
-func (e *Engine) validateAndCompleteRichOwner(ctx context.Context, tx store.Tx, room store.Room, ev *protocol.Event, now time.Time) error {
+// asker 非 nil 时，事件由获得授权的机器人应该管理员的要求发出。
+func (e *Engine) validateAndCompleteRichOwner(ctx context.Context, tx store.Tx, room store.Room, ev *protocol.Event, asker *store.Member, now time.Time) error {
 	switch ev.Type {
 	case adapterv1.EventMessageText, adapterv1.EventMessageMedia, adapterv1.EventExtSticker:
 		if err := validateMessageBodyLimit(ev.Content, e.limits.MaxMessageBodyBytes); err != nil {
@@ -399,11 +395,9 @@ func (e *Engine) validateAndCompleteRichOwner(ctx context.Context, tx store.Tx, 
 		if target.Sender != ev.Sender {
 			return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "only the original sender may edit a message")
 		}
-		if original, err := decodeEvent(target); err != nil {
-			return err
-		} else if t, ok := decodeContent[adapterv1.TextMessageContent](original); ok && t.Proposal != nil {
-			// 征求确认的话发出后不能改：否则用户看到的和他确认的可能不是一回事。
-			return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "a proposal cannot be edited")
+		if target.Type == adapterv1.EventExtCardCreate {
+			// 卡片发出后不能改：否则用户看到的和他同意的可能不是一回事。
+			return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "cards cannot be edited")
 		}
 		redacted, err := isMessageRedacted(ctx, tx, room.ID, c.TargetFederationID)
 		if err != nil {
@@ -429,7 +423,7 @@ func (e *Engine) validateAndCompleteRichOwner(ctx context.Context, tx store.Tx, 
 		if err != nil {
 			return err
 		}
-		if target.Sender != ev.Sender && ev.Authority == nil {
+		if target.Sender != ev.Sender && asker == nil {
 			m, err := tx.GetMember(ctx, room.ID, ev.Sender)
 			if err != nil || !m.Active || !isRoomAdmin(m.Role) {
 				return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "only sender or room admin may redact a message")
@@ -789,6 +783,9 @@ func (e *Engine) applyRichControlEvent(ctx context.Context, room store.Room, loc
 			return nil
 		}
 		return e.applyPollResultToSite(ctx, room, local, ev)
+
+	case adapterv1.EventExtCardAnswer, adapterv1.EventExtCardClose:
+		return e.applyCardResult(ctx, room, local, ev)
 
 	case adapterv1.EventReadAdvance:
 		if !e.capable(adapterv1.CapabilityCoreRead) || ev.Origin() == e.domain {

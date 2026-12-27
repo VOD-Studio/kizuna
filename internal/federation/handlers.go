@@ -31,11 +31,15 @@ func submittable(eventType string) bool {
 		adapterv1.EventMessageRedact,
 		adapterv1.EventExtReactionSet,
 		adapterv1.EventExtPollVote,
+		adapterv1.EventExtCardAnswer,
 		adapterv1.EventReadAdvance,
 		adapterv1.EventRoomUnfederated:
 		return true
 	case adapterv1.EventExtPollCreate, adapterv1.EventExtPollClose:
 		// 投票仅由房间持有方创建与截止，镜像方只能提交投票请求。
+		return false
+	case adapterv1.EventExtCardCreate, adapterv1.EventExtCardClose:
+		// 卡片只由持有方边车生成，站点与镜像方都不能提交。
 		return false
 	}
 	return info.Class == protocol.ClassMessage

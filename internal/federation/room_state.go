@@ -165,8 +165,8 @@ func (e *Engine) prepareOutboundRoomSnapshot(eventType string, raw json.RawMessa
 }
 
 // validateRoomSnapshotOwner 是通用「持有方校验后定序房间状态全量快照」入口：
-// 拒绝私聊房间；允许任一站点具备 owner 或 admin 角色的活跃成员发起。
-func (e *Engine) validateRoomSnapshotOwner(ctx context.Context, tx store.Tx, room store.Room, ev *protocol.Event) error {
+// 拒绝私聊房间；允许任一站点具备 owner 或 admin 角色的活跃成员发起。asker 非 nil 时由获得授权的机器人代其发起。
+func (e *Engine) validateRoomSnapshotOwner(ctx context.Context, tx store.Tx, room store.Room, ev *protocol.Event, asker *store.Member) error {
 	if room.Kind == string(adapterv1.RoomKindDirect) {
 		return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "room state snapshots are not allowed in direct message rooms")
 	}
@@ -177,7 +177,7 @@ func (e *Engine) validateRoomSnapshotOwner(ctx context.Context, tx store.Tx, roo
 	if err != nil {
 		return err
 	}
-	if ev.Authority == nil && !isRoomAdmin(actor.Role) {
+	if asker == nil && !isRoomAdmin(actor.Role) {
 		return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "%s lacks room admin permissions", ev.Sender)
 	}
 
