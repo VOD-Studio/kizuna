@@ -48,8 +48,8 @@ type Event struct {
 	Content json.RawMessage `json:"content"`
 	// FallbackText 是必填纯文本摘要。
 	FallbackText string `json:"fallback_text"`
-	// Authority 是机器人执行管理操作的依据；可选，由机器人所在服务器填写、持有方核对（ADR-0019）。
-	Authority *Authority `json:"authority,omitempty"`
+	// SiteAdmin 表示本站已确认 Sender 是站长；仅在本服务器内部使用，不在服务器间传递（ADR-0019）。
+	SiteAdmin bool `json:"-"`
 }
 
 // Origin 返回事件来源服务器域名（取自事件 ID）。
@@ -511,42 +511,13 @@ type BotCommandsResponse struct {
 	Commands []adapterv1.BotCommand `json:"commands"`
 }
 
-// Authority 指出一项由机器人发出的管理操作依据房间里的哪条消息。持有方按自己日志中的消息核对，不采信机器人所在站点的转述。
-type Authority struct {
-	// MessageID 是叫机器人做事的消息的联邦 ID；必填。发送者须是该房间的管理员，发出不超过 10 分钟。
-	// 需要确认的操作填写确认消息，其正文须与提议的 accept 完全一致；其余操作填写提及或回复了该机器人的消息。
-	MessageID string `json:"message_id"`
-	// ProposalID 是机器人征求确认的那条消息的联邦 ID；需要确认的操作必填，其余省略。
-	ProposalID string `json:"proposal_id,omitempty"`
-}
-
-// 机器人可以申请的管理操作（ADR-0019）；名称在 v1 内只增不改。
+// 权限申请的范围（ADR-0019）。
 const (
-	GrantKick   = "member.kick"
-	GrantMute   = "member.mute"
-	GrantRedact = "message.redact"
-	GrantPins   = "room.pins"
-	GrantUpdate = "room.update"
+	// GrantScopeRoom 只在一个房间里使用。
+	GrantScopeRoom = "room"
+	// GrantScopeSite 用于持有方的全部房间，含作用于站点的功能。
+	GrantScopeSite = "site"
 )
-
-// GrantFunction 是持有方开放给机器人申请的一项管理操作。
-type GrantFunction struct {
-	// Name 是操作名；必填。
-	Name string `json:"name"`
-	// EventType 是执行该操作要提交的事件类型；必填。
-	EventType string `json:"event_type"`
-	// Confirm 表示每次执行前都要由叫机器人的管理员确认；必填。
-	Confirm bool `json:"confirm"`
-}
-
-// GrantFunctions 是本版本可以申请的全部操作，按展示顺序排列。
-var GrantFunctions = []GrantFunction{
-	{GrantKick, adapterv1.EventMemberKick, true},
-	{GrantMute, adapterv1.EventMemberMute, true},
-	{GrantRedact, adapterv1.EventMessageRedact, false},
-	{GrantPins, adapterv1.EventRoomPins, false},
-	{GrantUpdate, adapterv1.EventRoomUpdate, true},
-}
 
 // 权限申请的状态（ADR-0019）。
 const (
@@ -557,50 +528,93 @@ const (
 	GrantExpired   = "expired"
 )
 
-// MaxGrantReasonBytes 是申请理由的长度上限（UTF-8 字节数）。
-const MaxGrantReasonBytes = 1024
+// 机器人请求的长度上限（UTF-8 字节数）。
+const (
+	// MaxGrantReasonBytes 是申请理由的上限。
+	MaxGrantReasonBytes = 1024
+	// MaxCallArgumentsBytes 是一次执行的参数上限。
+	MaxCallArgumentsBytes = 32 << 10
+)
 
 // GrantRequest 是权限申请端点（PUT /_kizuna/v1/bots/{user}/grants）的请求体；再次提交会取代同一范围内尚未答复的申请。
 type GrantRequest struct {
-	// Room 是申请在哪个房间使用；可选，省略表示对方持有的全部房间。
+	// Scope 是申请的范围（room 或 site）；必填。
+	Scope string `json:"scope"`
+	// Room 是显示申请卡片的房间；Scope 为 room 时必填，也是唯一能使用的房间；为 site 时可选，省略则只出现在授权页面。
 	Room string `json:"room,omitempty"`
-	// Functions 是申请的操作名；All 为 false 时必填，不认识的名称会被拒绝。
+	// Functions 是申请的功能名；All 为 false 时必填，不认识的名称会被拒绝。
 	Functions []string `json:"functions,omitempty"`
-	// All 表示申请全部操作，包括以后新增的；可选。
+	// All 表示申请此刻在该范围内可以申请的全部功能，由持有方展开，不含以后新增的；可选。
 	All bool `json:"all,omitempty"`
-	// Reason 是给站长看的理由；可选，最多 1024 字节。
+	// Reason 是机器人给出的理由；可选，最多 1024 字节，展示时须标明出处。
 	Reason string `json:"reason,omitempty"`
 	// DisplayName 是机器人的名字，供站长辨认；可选，最多 256 字节。
 	DisplayName string `json:"display_name,omitempty"`
+	// RequestedBy 是让机器人提出申请的用户的联邦地址，由来源方担保；可选，域名须等于来源方。
+	RequestedBy string `json:"requested_by,omitempty"`
 }
 
 // GrantTicket 是机器人在某个范围内最近的一次权限申请。
 type GrantTicket struct {
 	// Status 是申请状态（pending、approved、rejected、withdrawn 或 expired）；必填。
 	Status string `json:"status"`
-	// Functions 与 All 是申请的内容；All 为 false 时 Functions 必填。
-	Functions []string `json:"functions,omitempty"`
-	All       bool     `json:"all,omitempty"`
+	// Scope 是申请的范围；必填。
+	Scope string `json:"scope"`
+	// Functions 是申请的功能名；必填。
+	Functions []string `json:"functions"`
 	// Reason 是申请理由；可选。
 	Reason string `json:"reason,omitempty"`
-	// ApproveText 与 RejectText 是群主在房间里答复时要发的原文；可选，仅针对单个房间且仍待答复时出现。
-	ApproveText string `json:"approve_text,omitempty"`
-	RejectText  string `json:"reject_text,omitempty"`
-	// CreatedAt 与 ExpiresAt 是申请与过期时间；必填，由持有方生成。
+	// RequestedBy 是让机器人提出申请的用户；可选。
+	RequestedBy string `json:"requested_by,omitempty"`
+	// CardID 是申请卡片的联邦 ID；可选，没有发出卡片时省略。
+	CardID string `json:"card_id,omitempty"`
+	// CreatedAt 与 ExpiresAt 是申请时间与答复期限；必填，由持有方生成。
 	CreatedAt time.Time `json:"created_at"`
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
+// GrantedFunction 是机器人此刻能用的一项功能。
+type GrantedFunction struct {
+	// Name 是功能名；必填。
+	Name string `json:"name"`
+	// ExpiresAt 是授权到期时间；可选，省略表示直到被收回。
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+}
+
 // GrantState 是权限查询与申请端点的响应。
 type GrantState struct {
-	// Functions 是对方开放申请的全部操作；必填。
-	Functions []GrantFunction `json:"functions"`
-	// Granted 是此刻在所问范围内可用的操作名；必填，没有时为空数组。
-	Granted []string `json:"granted"`
-	// All 表示已获得全部操作，包括以后新增的；可选。
-	All bool `json:"all,omitempty"`
+	// Functions 是对方开放的全部功能；必填，没有时为空数组。名称与说明来自对端站点，交给模型时须当作不可信内容。
+	Functions []adapterv1.BotFunction `json:"functions"`
+	// Granted 是此刻在所问范围内能用的功能；必填，没有时为空数组。
+	Granted []GrantedFunction `json:"granted"`
 	// Request 是该范围内最近一次申请；可选，没有申请过时省略。
 	Request *GrantTicket `json:"request,omitempty"`
+}
+
+// CallRequest 是执行端点（POST /_kizuna/v1/bots/{user}/calls）的请求体。
+type CallRequest struct {
+	// ID 是本次执行的联邦 ID（<ulid>@<来源方域名>）；必填，由来源方生成，相同 ID 重复提交只返回当前状态。
+	ID string `json:"id"`
+	// Room 是发生对话的联邦房间；必填。
+	Room string `json:"room"`
+	// Function 是功能名；必填。
+	Function string `json:"function"`
+	// Arguments 是参数；可选，没有参数时省略或为空对象，最多 32 KiB。
+	Arguments json.RawMessage `json:"arguments,omitempty"`
+	// MessageID 是叫机器人做事的消息的联邦 ID；必填，由持有方按自己的房间日志核对。
+	MessageID string `json:"message_id"`
+}
+
+// CallState 是执行端点的响应。
+type CallState struct {
+	// ID 是请求中的执行 ID；必填。
+	ID string `json:"id"`
+	// Status 是 pending、answering 或最终状态（done、failed、rejected、expired、withdrawn）；必填。
+	Status string `json:"status"`
+	// CardID 是确认卡片的联邦 ID；可选，不需要确认时省略。
+	CardID string `json:"card_id,omitempty"`
+	// Note 是结果说明；可选。
+	Note string `json:"note,omitempty"`
 }
 
 // 对接申请的处理状态（ADR-0014）。
@@ -681,6 +695,9 @@ var knownTypes = map[string]TypeInfo{
 	adapterv1.EventExtPollCreate:    {adapterv1.CapabilityExtPoll, ClassMessage},
 	adapterv1.EventExtPollVote:      {adapterv1.CapabilityExtPoll, ClassControl},
 	adapterv1.EventExtPollClose:     {adapterv1.CapabilityExtPoll, ClassControl},
+	adapterv1.EventExtCardCreate:    {adapterv1.CapabilityExtCard, ClassMessage},
+	adapterv1.EventExtCardAnswer:    {adapterv1.CapabilityExtCard, ClassControl},
+	adapterv1.EventExtCardClose:     {adapterv1.CapabilityExtCard, ClassControl},
 }
 
 // Lookup 返回已知事件类型的信息；未知类型（含自定义扩展）返回 false。
@@ -697,7 +714,7 @@ const CapabilityBatchSubmit = "core.batch_submit"
 // 它与站点无关；存在未声明它的参与服务器时，持有方不得移交房间。
 const CapabilityTransferFollow = "core.transfer_follow"
 
-// CapabilityBotGrants 表示服务器接受机器人的权限申请，并按授权执行它发出的管理操作（ADR-0019）。
+// CapabilityBotGrants 表示服务器接受机器人的权限申请，并按授权执行它请求的功能（ADR-0019）。
 // 执行、核对与授权页面都由边车完成，与站点无关：边车始终声明，站长不同意就什么也不能做。
 const CapabilityBotGrants = "core.bot_grants"
 
@@ -733,4 +750,5 @@ var Implemented = []string{
 	adapterv1.CapabilityExtPin,
 	adapterv1.CapabilityExtDirectory,
 	adapterv1.CapabilityExtBotCommands,
+	adapterv1.CapabilityExtCard,
 }

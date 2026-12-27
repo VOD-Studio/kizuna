@@ -204,6 +204,13 @@ func (c *Client) WithdrawBotGrants(ctx context.Context, peer, bot, room string) 
 	return resp, err
 }
 
+// CallBotFunction 请对端执行一项已获准的功能，或查询同一次执行的状态。
+func (c *Client) CallBotFunction(ctx context.Context, peer, bot string, req protocol.CallRequest) (protocol.CallState, error) {
+	var resp protocol.CallState
+	err := c.do(ctx, peer, http.MethodPost, "/bots/"+url.PathEscape(bot)+"/calls", nil, req, &resp)
+	return resp, err
+}
+
 func grantPath(bot string) string { return "/bots/" + url.PathEscape(bot) + "/grants" }
 
 func grantQuery(room string) url.Values {

@@ -214,8 +214,12 @@ func (e *Engine) applyEvent(ctx context.Context, room store.Room, local string, 
 		adapterv1.EventExtReactionSet,
 		adapterv1.EventExtPollVote,
 		adapterv1.EventExtPollClose,
+		adapterv1.EventExtCardAnswer,
+		adapterv1.EventExtCardClose,
 		adapterv1.EventReadAdvance:
 		return e.applyRichControlEvent(ctx, room, local, ev)
+	case adapterv1.EventExtCardCreate:
+		return e.applyCard(ctx, local, ev)
 	}
 	info, known := protocol.Lookup(ev.Type)
 	if known && info.Class != protocol.ClassMessage {

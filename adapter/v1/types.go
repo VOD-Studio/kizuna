@@ -55,18 +55,6 @@ type OutboxEvent struct {
 	FallbackText string `json:"fallback_text"`
 }
 
-// ActionProposal 是机器人在文本消息里附带的、等待确认的一项管理操作。支持它的站点可以显示成确认卡片，
-// 不支持的站点照常显示消息正文，用户按正文回复即可确认。
-type ActionProposal struct {
-	// EventType 是确认后要发出的事件类型（如 "kizuna.member.kick"）；必填，由机器人所在站点生成。
-	EventType string `json:"event_type"`
-	// Payload 是该事件的内容；必填。确认后发出的事件内容须与它一致。
-	Payload json.RawMessage `json:"payload"`
-	// Accept 是表示同意的回复原文，如「确认 4821」；必填，6–32 字节，且须原样出现在消息正文中。
-	// 引用该消息回复时只需空格前的第一个词。
-	Accept string `json:"accept"`
-}
-
 // OutboxResponse 是 GET /outbox 长轮询拉取的响应体。
 type OutboxResponse struct {
 	// Events 是按游标严格递增排序的事件列表；必填（无事件时须序列化为 []），由站点生成。
@@ -330,6 +318,7 @@ type WriteMessageRequest struct {
 	// Seq 是持有方分配的房间序号（>= 1）；必填，由边车提供。
 	Seq int64 `json:"seq"`
 	// SenderFederationID 是发送者影子用户的联邦地址（name@domain）；必填，由边车提供。
+	// kizuna.ext.card.create 由房间持有方生成，发送者可能是本站自己的机器人，此时为本站用户的联邦地址。
 	SenderFederationID string `json:"sender_federation_id"`
 	// EventType 是命名空间化事件类型；必填，由边车提供。
 	EventType string `json:"event_type"`
@@ -605,6 +594,8 @@ type LocalUser struct {
 	IsBot bool `json:"is_bot,omitempty"`
 	// CanLogin 指示该用户是否允许登录；必填，当 IsShadow 为 true 时必须恒为 false。
 	CanLogin bool `json:"can_login"`
+	// IsSiteAdmin 指示该用户是否为站长，可以同意其他站点机器人的权限申请（ADR-0019）；可选，启用 ext.card 的站点须据实返回。
+	IsSiteAdmin bool `json:"is_site_admin,omitempty"`
 	// FederationID 是影子用户绑定的远端联邦地址；可选，影子用户必填。
 	FederationID string `json:"federation_id,omitempty"`
 	// Privacy 是用户的联邦隐私开关；必填，由站点返回。
@@ -738,8 +729,6 @@ type TextMessageContent struct {
 	Mentions *Mentions `json:"mentions,omitempty"`
 	// Forwarded 是转发来源摘要（不含联邦地址）；可选，使用 ext.forward 能力时填写。
 	Forwarded *ForwardedInfo `json:"forwarded,omitempty"`
-	// Proposal 是等待确认的管理操作（ADR-0019）；可选，仅机器人发送的消息携带，由发送方生成。
-	Proposal *ActionProposal `json:"proposal,omitempty"`
 }
 
 // RoomFederatedPayload 是 kizuna.room.federated 发件箱事件的 payload。

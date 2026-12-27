@@ -149,6 +149,23 @@ jobs:
           key: redocly-${{ runner.os }}-${{ env.REDOCLY_CLI_VERSION }}
       - run: make openapi-lint
 
+  card:
+    name: Web component
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: packages/kizuna/package-lock.json
+      - run: make card
+      - name: 授权页面内嵌的组件须与源码一致
+        run: git diff --exit-code -- internal/app/manage/kizuna-card.js
+
   # 用与正式发版相同的配置演练构建，推送到本地镜像仓库并组装多架构索引，
   # 再用正式发版同一个验收脚本校验标签 digest 一致性与双架构冒烟；只跳过签名与推送 ghcr。
   release-dryrun:
@@ -303,7 +320,7 @@ jobs:
   ci-ok:
     name: CI OK
     if: always()
-    needs: [changes, lint, test, vuln, openapi, workflows, release-dryrun, commits, compat]
+    needs: [changes, lint, test, vuln, openapi, card, workflows, release-dryrun, commits, compat]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -323,6 +340,7 @@ jobs:
             and .test.result == "success"
             and .vuln.result == "success"
             and .openapi.result == "success"
+            and .card.result == "success"
             and .workflows.result == "success"
             and (if $event == "pull_request" then .commits.result == "success" else (.commits.result == "success" or .commits.result == "skipped") end)
             and (if $event == "pull_request" then .compat.result == "success" else (.compat.result == "success" or .compat.result == "skipped") end)

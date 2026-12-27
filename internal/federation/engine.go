@@ -42,6 +42,9 @@ type Site interface {
 	PushEphemeral(ctx context.Context, localRoomID string, req adapterv1.EphemeralEventRequest) error
 	GetLocalUser(ctx context.Context, localUserID string) (adapterv1.LocalUser, error)
 	ListBotCommands(ctx context.Context, localUserID, localRoomID string) (adapterv1.BotCommandListResponse, error)
+	ListBotFunctions(ctx context.Context) (adapterv1.BotFunctionListResponse, error)
+	PreviewBotFunction(ctx context.Context, name string, call adapterv1.BotFunctionCall) (adapterv1.BotFunctionPreview, error)
+	ExecuteBotFunction(ctx context.Context, name string, call adapterv1.BotFunctionCall) (adapterv1.BotFunctionResult, error)
 	ListFederatedRooms(ctx context.Context, after string, limit int) (adapterv1.RoomListResponse, error)
 	GetRoom(ctx context.Context, localRoomID string) (adapterv1.Room, error)
 	ListRoomMembers(ctx context.Context, localRoomID string) (adapterv1.RoomMemberListResponse, error)
@@ -71,6 +74,7 @@ type Remote interface {
 	BotGrants(ctx context.Context, peer, bot, room string) (protocol.GrantState, error)
 	RequestBotGrants(ctx context.Context, peer, bot string, req protocol.GrantRequest) (protocol.GrantState, error)
 	WithdrawBotGrants(ctx context.Context, peer, bot, room string) (protocol.GrantState, error)
+	CallBotFunction(ctx context.Context, peer, bot string, req protocol.CallRequest) (protocol.CallState, error)
 	PeeringRequest(ctx context.Context, peer string, req protocol.PeeringRequest) (protocol.PeeringResponse, error)
 }
 
@@ -141,6 +145,7 @@ type Engine struct {
 	knockWake    chan struct{}
 	transferWake chan struct{}
 	applyWake    chan struct{}
+	cardWake     chan struct{}
 	refreshWake  chan struct{}
 	deliverWake  map[string]chan struct{}
 	submitWake   map[string]chan struct{}
@@ -199,6 +204,7 @@ func New(o Options) *Engine {
 		maxPeerRequests:   maxPeerRequests,
 		knockWake:         make(chan struct{}, 1),
 		transferWake:      make(chan struct{}, 1),
+		cardWake:          make(chan struct{}, 1),
 		applyWake:         make(chan struct{}, 1), refreshWake: make(chan struct{}, 1),
 		deliverWake: map[string]chan struct{}{}, submitWake: map[string]chan struct{}{},
 		backfillWake: map[string]chan struct{}{}, peerCancel: map[string]context.CancelFunc{},
@@ -240,6 +246,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	start("profiles", func(ctx context.Context) { e.loop(ctx, e.refreshWake, e.refreshProfilesStep) })
 	start("knocks", func(ctx context.Context) { e.loop(ctx, e.knockWake, e.knockStep) })
 	start("transfers", func(ctx context.Context) { e.loop(ctx, e.transferWake, e.transferStep) })
+	start("cards", func(ctx context.Context) { e.loop(ctx, e.cardWake, e.cardStep) })
 	start("capabilities", e.runCapabilityRefresh)
 	start("maintenance", e.runMaintenance)
 	for _, p := range initialPeers {
@@ -392,7 +399,12 @@ func notify(ch chan struct{}) {
 	}
 }
 
-func (e *Engine) wakeApply() { notify(e.applyWake) }
+// wakeApply 在有新事件定序后唤醒写站点的工作者；其中可能有卡片答复，因此一并唤醒执行。
+func (e *Engine) wakeApply() {
+	notify(e.applyWake)
+	notify(e.cardWake)
+}
+
 func (e *Engine) wakeDeliver(p string) {
 	e.peersMu.RLock()
 	ch := e.deliverWake[p]
@@ -478,6 +490,13 @@ func (e *Engine) peerCapable(ctx context.Context, peer, capability string) bool 
 	return err == nil && slices.Contains(caps, capability)
 }
 
+// siteDeclares 判断站点适配接口是否声明了某能力，含只在本机使用、不对外声明的能力。
+func (e *Engine) siteDeclares(capability string) bool {
+	e.capsMu.RLock()
+	defer e.capsMu.RUnlock()
+	return slices.Contains(e.siteCaps, capability)
+}
+
 func (e *Engine) capable(capability string) bool {
 	return slices.Contains(e.Capabilities(), capability)
 }
@@ -498,6 +517,7 @@ func (e *Engine) runMaintenance(ctx context.Context) {
 			return
 		case <-t.C:
 			e.closeExpiredPollsStep(ctx)
+			e.closeExpiredCards(ctx)
 			e.purgeKnocks(ctx)
 			e.purgeTransfers(ctx)
 			e.purgePeerRequests(ctx)

@@ -8,6 +8,7 @@
 | 服务器间协议变化 | `docs/adr/` 新 ADR 或补充既有 ADR；协议参考文档 | 消息类型、字段、版本号；破坏性变化写明迁移方式 |
 | 适配接口变化 | OpenAPI 文件、适配接口类型包、一致性测试套件 | 三者在同一笔提交内保持一致 |
 | 配置项、部署方式、本地接口或 CLI 变化 | `docs/guides/deployment.md` + `deploy/config.example.yaml` | 配置项含义、接线方式、运维命令；示例配置由测试保证可解析 |
+| 网页组件的属性、事件或外观变化 | `packages/kizuna/README.md` + `packages/kizuna/CHANGELOG.md` | 用法、属性与事件表；新版本的更新日志与 `package.json` 版本一致 |
 | CI、发版流程或版本规则变化 | `docs/guides/release.md` + `AGENTS.md`「版本与发版」节 | 版本规则、发版步骤、重试与校验命令 |
 | 架构调整 | `AGENTS.md` 架构节 + 根 `README.md` | 两处在同一笔提交内保持一致 |
 | 新增面向开发者的指南 | [docs/README.md](../README.md) | 文档索引登记 |

@@ -181,6 +181,18 @@ func TestGoTypesMatchOpenAPISchemas(t *testing.T) {
 			string(adapterv1.RoomKindGroup),
 			string(adapterv1.RoomKindDirect),
 		},
+		"CardKind": {string(adapterv1.CardKindGrant), string(adapterv1.CardKindConfirm)},
+		"CardBlockType": {
+			string(adapterv1.CardBlockText), string(adapterv1.CardBlockFields), string(adapterv1.CardBlockChecks), string(adapterv1.CardBlockChoice),
+			string(adapterv1.CardBlockSwitch), string(adapterv1.CardBlockNumber), string(adapterv1.CardBlockInput),
+		},
+		"CardStatus": {
+			string(adapterv1.CardPending), string(adapterv1.CardAnswering), string(adapterv1.CardApproved), string(adapterv1.CardRejected), string(adapterv1.CardDone),
+			string(adapterv1.CardFailed), string(adapterv1.CardExpired), string(adapterv1.CardWithdrawn), string(adapterv1.CardRevoked),
+		},
+		"FunctionRisk":  {string(adapterv1.FunctionRiskWrite), string(adapterv1.FunctionRiskConfirm), string(adapterv1.FunctionRiskDanger)},
+		"FunctionScope": {string(adapterv1.FunctionScopeRoom), string(adapterv1.FunctionScopeSite)},
+		"FunctionAsk":   {string(adapterv1.FunctionAskRoomAdmin), string(adapterv1.FunctionAskLocalAdmin), string(adapterv1.FunctionAskLocalUser)},
 		"JoinRule": {
 			string(adapterv1.JoinRuleInvite),
 			string(adapterv1.JoinRuleKnock),
@@ -270,7 +282,22 @@ func TestGoTypesMatchOpenAPISchemas(t *testing.T) {
 		"ResolvedMentionUser":        reflect.TypeFor[adapterv1.ResolvedMentionUser](),
 		"ResolvedMentions":           reflect.TypeFor[adapterv1.ResolvedMentions](),
 		"ForwardedInfo":              reflect.TypeFor[adapterv1.ForwardedInfo](),
-		"ActionProposal":             reflect.TypeFor[adapterv1.ActionProposal](),
+		"CardContent":                reflect.TypeFor[adapterv1.CardContent](),
+		"CardState":                  reflect.TypeFor[adapterv1.CardState](),
+		"CardImage":                  reflect.TypeFor[adapterv1.CardImage](),
+		"CardBlock":                  reflect.TypeFor[adapterv1.CardBlock](),
+		"CardField":                  reflect.TypeFor[adapterv1.CardField](),
+		"CardOption":                 reflect.TypeFor[adapterv1.CardOption](),
+		"CardAction":                 reflect.TypeFor[adapterv1.CardAction](),
+		"CardAnswerers":              reflect.TypeFor[adapterv1.CardAnswerers](),
+		"CardAnswerContent":          reflect.TypeFor[adapterv1.CardAnswerContent](),
+		"CardResult":                 reflect.TypeFor[adapterv1.CardResult](),
+		"BotFunction":                reflect.TypeFor[adapterv1.BotFunction](),
+		"ParameterSchema":            reflect.TypeFor[adapterv1.ParameterSchema](),
+		"BotFunctionListResponse":    reflect.TypeFor[adapterv1.BotFunctionListResponse](),
+		"BotFunctionCall":            reflect.TypeFor[adapterv1.BotFunctionCall](),
+		"BotFunctionPreview":         reflect.TypeFor[adapterv1.BotFunctionPreview](),
+		"BotFunctionResult":          reflect.TypeFor[adapterv1.BotFunctionResult](),
 		"AckMessageRequest":          reflect.TypeFor[adapterv1.AckMessageRequest](),
 		"RejectMessageRequest":       reflect.TypeFor[adapterv1.RejectMessageRequest](),
 		"MessageRecord":              reflect.TypeFor[adapterv1.MessageRecord](),
@@ -374,9 +401,8 @@ func TestGoTypesMatchOpenAPISchemas(t *testing.T) {
 		}
 
 		seenGoFields := make(map[string]bool, goType.NumField())
-		for i := range goType.NumField() {
-			field := goType.Field(i)
-			if !field.IsExported() {
+		for _, field := range reflect.VisibleFields(goType) {
+			if !field.IsExported() || field.Anonymous {
 				continue
 			}
 			jsonName, omitempty := parseJSONTag(field.Tag.Get("json"))
@@ -444,7 +470,7 @@ func verifyFieldType(t *testing.T, path string, goType reflect.Type, schema open
 			t.Errorf("%s: Go time.Time expects OpenAPI string(date-time), got type=%q format=%q", path, baseType, schema.Format)
 		}
 	case goType == rawJSONType:
-		if baseType != "object" {
+		if baseType != "object" && schema.Type != nil { // 省略 type 表示任意 JSON 值。
 			t.Errorf("%s: Go json.RawMessage expects OpenAPI object, got type=%q", path, baseType)
 		}
 	case goType.Kind() == reflect.String:
@@ -458,6 +484,18 @@ func verifyFieldType(t *testing.T, path string, goType reflect.Type, schema open
 	case goType.Kind() == reflect.Int64:
 		if baseType != "integer" || schema.Format != "int64" {
 			t.Errorf("%s: Go int64 expects OpenAPI integer(int64), got type=%q format=%q", path, baseType, schema.Format)
+		}
+	case goType.Kind() == reflect.Int:
+		if baseType != "integer" {
+			t.Errorf("%s: Go int expects OpenAPI integer, got %q", path, baseType)
+		}
+	case goType.Kind() == reflect.Float64:
+		if baseType != "number" {
+			t.Errorf("%s: Go float64 expects OpenAPI number, got %q", path, baseType)
+		}
+	case goType.Kind() == reflect.Map:
+		if baseType != "object" || schema.AdditionalProperties == nil {
+			t.Errorf("%s: Go map expects OpenAPI object with additionalProperties, got %q", path, baseType)
 		}
 	case goType.Kind() == reflect.Slice:
 		if baseType != "array" || schema.Items == nil {

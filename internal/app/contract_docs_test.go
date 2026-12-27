@@ -191,7 +191,8 @@ func TestDocsCoverCapabilitiesEventsAndEndpoints(t *testing.T) {
 	}
 	mentions(t, spec, constants(t, "internal/protocol/protocol.go", "Capability"))
 	for _, c := range caps {
-		if !slices.Contains(protocol.Implemented, c) {
+		// ext.bot.functions 只用于站点与边车之间，不在服务器间声明。
+		if c != adapterv1.CapabilityExtBotFunctions && !slices.Contains(protocol.Implemented, c) {
 			t.Errorf("capability %s is not implemented by the sidecar", c)
 		}
 	}
@@ -298,6 +299,9 @@ var eventContents = map[string]any{
 	adapterv1.EventExtPollCreate:    adapterv1.PollCreateContent{},
 	adapterv1.EventExtPollVote:      adapterv1.PollVoteContent{},
 	adapterv1.EventExtPollClose:     adapterv1.PollCloseContent{},
+	adapterv1.EventExtCardCreate:    adapterv1.CardContent{},
+	adapterv1.EventExtCardAnswer:    adapterv1.CardAnswerContent{},
+	adapterv1.EventExtCardClose:     adapterv1.CardCloseContent{},
 }
 
 type jsonField struct {
@@ -431,7 +435,7 @@ func TestProtocolBodyExamplesMatchTypes(t *testing.T) {
 		"### 归属移交":                                      {protocol.TransferRequest{}, protocol.TransferResponse{}},
 		"### 房间目录":                                      {protocol.DirectoryResponse{}},
 		"### 机器人命令":                                     {protocol.BotCommandsResponse{}},
-		"### 机器人权限":                                     {protocol.GrantRequest{}, protocol.GrantState{}, protocol.Event{}},
+		"### 机器人权限":                                     {protocol.GrantRequest{}, protocol.GrantState{}, protocol.CallRequest{}, protocol.CallState{}},
 		"### 对接申请":                                      {protocol.PeeringRequest{}, protocol.PeeringResponse{}},
 		"### `POST /_kizuna/v1/dm/open` 请求与响应":          {protocol.DMOpenRequest{}, protocol.DMOpenResponse{}},
 	}

@@ -1,0 +1,125 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { type CardAnswerDetail, type CardState, type CardViewer, KizunaCard } from '../src/index.js';
+import { ASKER, BOT, confirm, grant, NOW, OTHER, OWNER, people } from './fixtures.js';
+
+beforeEach(() => void vi.useFakeTimers({ now: NOW, toFake: ['Date', 'setTimeout', 'clearTimeout'] }));
+afterEach(() => {
+  document.body.replaceChildren();
+  vi.useRealTimers();
+});
+
+const settle = async () => {
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+};
+
+async function mount(card: CardState, viewer: CardViewer | null) {
+  const node = document.createElement('kizuna-card');
+  Object.assign(node, { card, viewer, bot: BOT, resolveUser: people, fallback: '机器人发来一张卡片' });
+  document.body.append(node);
+  await settle();
+  const $ = (q: string) => node.shadowRoot!.querySelector<HTMLElement>(q);
+  return { node, $, click: (key: string) => $(`[data-key="${key}"]`)!.click() };
+}
+
+it('把选择的内容交给网站，成功后等结果，不能再点', async () => {
+  const { node, $, click } = await mount(grant(), OWNER);
+  const got: CardAnswerDetail[] = [];
+  node.addEventListener('kizuna-answer', (e) => {
+    got.push(e.detail);
+    e.detail.waitUntil(Promise.resolve());
+  });
+  click('functions:member.kick');
+  click('duration:7d');
+  click('approve');
+  await settle();
+  expect(got[0]).toMatchObject({ action: 'approve', values: { functions: ['message.redact'], duration: '7d' } });
+  expect(($('[data-key="approve"]') as HTMLButtonElement).disabled).toBe(true);
+  click('approve');
+  expect(got).toHaveLength(1);
+  node.card = grant({ result: { status: 'approved', answered_by: OWNER.user, values: { functions: ['message.redact'] } } });
+  await settle();
+  expect($('h3')!.textContent).toBe('你同意了');
+  expect(($('[data-key="revoke"]') as HTMLButtonElement).disabled).toBe(false);
+});
+
+it('不同意时不带填写内容', async () => {
+  const { node, click } = await mount(grant(), OWNER);
+  const on = vi.fn();
+  node.addEventListener('kizuna-answer', (e) => on(e.detail.action, e.detail.values));
+  click('reject');
+  expect(on).toHaveBeenCalledWith('reject', undefined);
+});
+
+it('失败时恢复按钮、说明原因，保留已选内容', async () => {
+  const { node, $, click } = await mount(grant(), OWNER);
+  node.addEventListener('kizuna-answer', (e) => e.detail.waitUntil(Promise.reject(new Error('网络断开了'))));
+  click('duration:30d');
+  click('approve');
+  await settle();
+  expect($('.error')!.textContent).toBe('网络断开了');
+  expect(($('[data-key="approve"]') as HTMLButtonElement).disabled).toBe(false);
+  expect($('[data-key="duration:30d"]')!.getAttribute('aria-checked')).toBe('true');
+});
+
+it('一项都没选时不提交', async () => {
+  const { node, $, click } = await mount(grant(), OWNER);
+  const on = vi.fn();
+  node.addEventListener('kizuna-answer', on);
+  click('functions:member.kick');
+  click('functions:message.redact');
+  click('approve');
+  expect(on).not.toHaveBeenCalled();
+  expect($('.error')!.textContent).toBe('至少选一项');
+});
+
+it('其他成员没有任何按钮', async () => {
+  const { node } = await mount(grant(), OTHER);
+  expect(node.shadowRoot!.querySelectorAll('button')).toHaveLength(0);
+  expect(node.answerable).toBe(false);
+});
+
+it('重复传入同一张卡片时保留填写内容与焦点', async () => {
+  const { node, $, click } = await mount(grant(), OWNER);
+  click('functions:member.kick');
+  $('[data-key="functions:member.kick"]')!.focus();
+  node.card = grant();
+  await settle();
+  expect($('[data-key="functions:member.kick"]')!.getAttribute('aria-checked')).toBe('false');
+  expect(node.shadowRoot!.activeElement?.getAttribute('data-key')).toBe('functions:member.kick');
+});
+
+it('方向键切换单选', async () => {
+  const { $ } = await mount(grant(), OWNER);
+  $('[data-key="duration:always"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', cancelable: true }));
+  expect($('[data-key="duration:7d"]')!.getAttribute('aria-checked')).toBe('true');
+});
+
+it('到期时自己收起按钮', async () => {
+  const { $ } = await mount(confirm(), ASKER);
+  expect($('[data-key="approve"]')).not.toBeNull();
+  vi.advanceTimersByTime(30 * 60_000 + 100);
+  expect($('[data-key="approve"]')).toBeNull();
+  expect($('h3')!.textContent).toBe('过期了，没有做');
+});
+
+it('对方给的文字不会变成 HTML', async () => {
+  const { node, $ } = await mount(confirm({ title: '<img src=x onerror=alert(1)>', blocks: [{ type: 'text', text: '<b>x</b>', from: BOT }] }), ASKER);
+  expect(node.shadowRoot!.querySelector('img, b')).toBeNull();
+  expect($('h3')!.textContent).toBe('<img src=x onerror=alert(1)>');
+  expect($('.say small')!.textContent).toBe('小助手 说');
+});
+
+it('不认识的卡片只显示回退文本', async () => {
+  const { node, $ } = await mount(grant({ version: 9 }), OWNER);
+  expect($('.fallback')!.textContent).toBe('机器人发来一张卡片');
+  expect(node.shadowRoot!.querySelector('button')).toBeNull();
+});
+
+it('注册之前设置的属性仍然有效', async () => {
+  const node = document.createElement('kizuna-card');
+  for (const [key, value] of Object.entries({ card: grant(), viewer: OWNER, bot: BOT })) Object.defineProperty(node, key, { value, configurable: true, writable: true, enumerable: true });
+  document.body.append(node);
+  await settle();
+  expect(node.shadowRoot!.querySelector('h3')!.textContent).toBe('小助手想要 2 项权限');
+  expect(node).toBeInstanceOf(KizunaCard);
+});

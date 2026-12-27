@@ -1,0 +1,39 @@
+{
+  "name": "@violetjs/kizuna",
+  "version": "0.1.0",
+  "description": "Kizuna 的网页组件：在任意网站的聊天里显示机器人的权限申请与执行确认",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/VOD-Studio/kizuna.git",
+    "directory": "packages/kizuna"
+  },
+  "homepage": "https://github.com/VOD-Studio/kizuna/tree/main/packages/kizuna#readme",
+  "files": ["dist", "CHANGELOG.md"],
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "sideEffects": ["./dist/index.js"],
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && esbuild src/index.ts --bundle --format=esm --target=es2022 --charset=utf8 --legal-comments=none --outfile=dist/index.js",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "jsdom": "31.3.0",
+    "typescript": "7.1.2",
+    "vitest": "5.1.2"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  }
+}
