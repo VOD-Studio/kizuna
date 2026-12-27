@@ -16,19 +16,22 @@ on:
 permissions:
   contents: read
 
+env:
+  NPM_CONFIG_REGISTRY: https://registry.npmjs.org
+
 concurrency:
   group: publish-npm
   cancel-in-progress: false
 
 jobs:
   package:
-    name: Verify and publish
+    name: Verify and pack
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    environment: npm
-    permissions:
-      contents: read
-      id-token: write # npm provenance 签发需要
+    outputs:
+      node_version: ${{ steps.tools.outputs.NPM_NODE_VERSION }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      sha256: ${{ steps.pack.outputs.sha256 }}
     defaults:
       run:
         working-directory: packages/kizuna
@@ -39,26 +42,70 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
-        with:
-          node-version: "22"
-          registry-url: https://registry.npmjs.org
-      - name: 核对版本与分支
+      - name: 核对包名、版本与分支
         run: |
           set -euo pipefail
+          test "$(jq -r .name package.json)" = '@violetjs/kizuna' || { echo "::error::包名不匹配"; exit 1; }
           test "$(jq -r .version package.json)" = "$EXPECTED_VERSION" || { echo "::error::版本与 package.json 不一致"; exit 1; }
           grep -qxF "## $EXPECTED_VERSION" CHANGELOG.md || { echo "::error::CHANGELOG.md 缺少该版本"; exit 1; }
           if [ "$SHOULD_PUBLISH" = true ] && [ "$GITHUB_REF" != refs/heads/main ]; then
             echo "::error::只能从 main 发布"; exit 1
           fi
-      - run: npm ci
+      - name: 加载工具版本
+        id: tools
+        working-directory: .
+        run: make -s ci-env >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: ${{ steps.tools.outputs.NPM_NODE_VERSION }}
+          package-manager-cache: false
+      - run: npm ci --no-fund --no-audit
       - run: npm run typecheck
       - run: npm test
-      - run: npm publish --dry-run --access public
-      - name: 发布
-        if: inputs.publish
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: 打包并演练发布
+        id: pack
         run: |
-          test -n "$NODE_AUTH_TOKEN" || { echo "::error::请先在 npm environment 里配置 NPM_TOKEN"; exit 1; }
-          npm publish --access public --provenance
+          set -euo pipefail
+          npm pack --pack-destination "$RUNNER_TEMP"
+          mv "$RUNNER_TEMP/violetjs-kizuna-$EXPECTED_VERSION.tgz" "$RUNNER_TEMP/kizuna.tgz"
+          npm publish "$RUNNER_TEMP/kizuna.tgz" --dry-run --offline --ignore-scripts --access public
+          digest=$(sha256sum "$RUNNER_TEMP/kizuna.tgz")
+          echo "sha256=${digest%% *}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: upload
+        if: inputs.publish
+        with:
+          name: kizuna-npm-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/kizuna.tgz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  # 只有发布作业能请求 OIDC 身份；不检出源码，不再运行 prepack。
+  publish:
+    name: Publish to npm
+    needs: package
+    if: inputs.publish && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: ${{ needs.package.outputs.node_version }}
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.package.outputs.artifact_id }}
+          merge-multiple: true
+          digest-mismatch: error
+      - name: 校验并发布演练过的包
+        env:
+          SHA256: ${{ needs.package.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          printf '%s  kizuna.tgz\n' "$SHA256" | sha256sum --check -
+          npm publish ./kizuna.tgz --ignore-scripts --access public --provenance
