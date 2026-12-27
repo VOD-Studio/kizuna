@@ -49,11 +49,14 @@ PR 的 `API compatibility` 检查会用 apidiff 比较 `adapter/v1` 类型包、
 
 ## 发布网页组件
 
-`@violetjs/kizuna` 的版本与边车无关，以 [`packages/kizuna/package.json`](../../packages/kizuna/package.json) 为准，由 `Publish npm package` workflow 手动发布：
+`@violetjs/kizuna` 的版本与边车无关，以 [`packages/kizuna/package.json`](../../packages/kizuna/package.json) 为准，由 [Publish npm package](../../.github/workflows/publish-npm.yml) 手动发布：
 
 1. 改好 `package.json` 的版本，并在 [`CHANGELOG.md`](../../packages/kizuna/CHANGELOG.md) 顶部加上同一版本的说明，随改动合并到 `main`。
-2. 运行 workflow，填写版本号；默认只检查和演练，不会发布。
-3. 确认无误后勾选 `publish` 再运行一次。仓库的 `npm` environment 须已配置 `NPM_TOKEN`。
+2. 运行工作流，填写版本号，保持 `publish` 关闭。默认只做类型检查、测试、打包和离线发布演练，不验证 npm 授权。
+3. 首次切换时，确认 GitHub 的 `npm` 环境只允许 `main`，再到该包的 npm Settings → [Trusted publishing](https://docs.npmjs.com/trusted-publishers/) 添加 GitHub Actions：组织 `VOD-Studio`、仓库 `kizuna`、工作流 `publish-npm.yml`、环境 `npm`，允许 `npm publish`。新绑定须在 2 天内首次成功发布，演练不算。
+4. 在 `main` 上勾选 `publish` 再运行一次。工作流重新验收，发布作业核对本次演练产物的 SHA-256 后通过 OIDC 发布，不重新构建。
+
+用 `npm view @violetjs/kizuna@<版本号> version dist.integrity` 核对发布结果。已发布的版本不能覆盖；如未发布且鉴权失败，先检查绑定再重试。确认 OIDC 发布成功且旧令牌无人使用后，再撤销旧令牌并移除对应的 GitHub secret。
 
 改动组件源码后运行 `make card`，把构建结果更新到授权页面内嵌的 `internal/app/manage/kizuna-card.js`；两者不一致时 CI 会失败。
 
