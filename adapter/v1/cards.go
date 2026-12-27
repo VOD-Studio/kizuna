@@ -87,6 +87,24 @@ type CardContent struct {
 	ExpiresAt time.Time `json:"expires_at"`
 	// ReplyTo 是叫机器人做事的消息；可选，仅执行确认携带。
 	ReplyTo string `json:"reply_to,omitempty"`
+	// Scope 是申请的范围（room 或 site）；可选，仅权限申请携带。
+	Scope FunctionScope `json:"scope,omitempty"`
+	// Function 是要执行的功能的名称，例如「禁言」；可选，仅执行确认携带。
+	Function string `json:"function,omitempty"`
+	// Subject 是这次操作的动宾说法，例如「禁言「路过」」，用来组成「正在…」「已…」；可选，仅执行确认携带。
+	Subject string `json:"subject,omitempty"`
+	// Continue 说明获准后会接着办理的原要求；可选，仅权限申请携带，省略表示获准后不会自动做任何事。
+	Continue *CardContinue `json:"continue,omitempty"`
+}
+
+// CardContinue 是权限申请背后的原要求。它只供显示：是否接着办由机器人所在站点决定，获准不等于已经执行。
+type CardContinue struct {
+	// Until 是原要求的截止时间（RFC 3339 UTC）；必填。在此之后获准，原要求也不会补做。
+	Until time.Time `json:"until"`
+	// AskedBy 是提出要求的人的联邦地址；可选，为房间成员。
+	AskedBy string `json:"asked_by,omitempty"`
+	// Confirm 表示执行前还要请 AskedBy 确认；由持有方按功能的风险填写。
+	Confirm bool `json:"confirm,omitempty"`
 }
 
 // CardImage 是卡片上的图片；User 与 MediaID 恰有一个。
@@ -132,6 +150,8 @@ type CardField struct {
 	// Label 与 Value 都是纯文本；必填。
 	Label string `json:"label"`
 	Value string `json:"value"`
+	// At 是 Value 所说的时间（RFC 3339 UTC）；可选。能按查看者的时区显示时用它代替 Value。
+	At *time.Time `json:"at,omitempty"`
 }
 
 // CardOption 是一个选项。
@@ -191,6 +211,10 @@ type CardResult struct {
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 	// Note 是给成员看的结果说明；可选。
 	Note string `json:"note,omitempty"`
+	// At 是得出结果的时间（RFC 3339 UTC）；可选，旧版边车不提供。
+	At *time.Time `json:"at,omitempty"`
+	// EffectUntil 是执行结果持续到的时间（RFC 3339 UTC），例如解除禁言的时间；可选，仅 done 携带。
+	EffectUntil *time.Time `json:"effect_until,omitempty"`
 }
 
 // CardState 是站点保存的卡片消息内容：收到时没有 Result，有人答复或得出结果后，边车用编辑消息接口写入带 Result 的完整内容。

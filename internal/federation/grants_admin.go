@@ -205,7 +205,7 @@ func (e *Engine) ticketCard(ctx context.Context, tx store.Tx, t store.GrantTicke
 		}
 	}
 	name, _, _ := fedid.ParseUser(t.Bot)
-	return e.grantCard(t, cmp.Or(t.DisplayName, name), wanted, nil), nil
+	return e.grantCard(t, cmp.Or(t.DisplayName, name), wanted, nil, nil), nil
 }
 
 // SetBotGrant 由站长直接设定机器人在一个范围内能用的功能；functions 为空表示全部收回。

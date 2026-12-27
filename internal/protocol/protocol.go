@@ -552,6 +552,16 @@ type GrantRequest struct {
 	DisplayName string `json:"display_name,omitempty"`
 	// RequestedBy 是让机器人提出申请的用户的联邦地址，由来源方担保；可选，域名须等于来源方。
 	RequestedBy string `json:"requested_by,omitempty"`
+	// Continue 是获准后会接着办理的原要求，显示在卡片上；可选，只用于 room 范围内的单项申请。
+	Continue *GrantContinue `json:"continue,omitempty"`
+}
+
+// GrantContinue 是权限申请背后的原要求；只影响显示，不改变授权与执行的核对。
+type GrantContinue struct {
+	// Until 是原要求的截止时间（RFC 3339 UTC）；必填，持有方只接受不超过 10 分钟的将来。
+	Until time.Time `json:"until"`
+	// AskedBy 是提出要求的人的联邦地址；可选，须是房间成员，可以来自任一站点。
+	AskedBy string `json:"asked_by,omitempty"`
 }
 
 // GrantTicket 是机器人在某个范围内最近的一次权限申请。

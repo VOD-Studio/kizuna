@@ -152,6 +152,7 @@ func (e *Engine) closeCard(ctx context.Context, tx store.Tx, room *store.Room, c
 		return err
 	}
 	r.Note = singleLine(r.Note, maxNoteBytes)
+	r.At = optionalTime(now.UTC().Truncate(time.Second))
 	ev := protocol.Event{
 		ID: fedid.NewEventID(e.domain, now), Type: adapterv1.EventExtCardClose, Room: room.ID, Sender: card.Bot, OriginTS: now.UnixMilli(),
 		Content:      mustJSON(adapterv1.CardCloseContent{CardID: card.ID, CardResult: r}),
@@ -194,9 +195,12 @@ func closeText(c adapterv1.CardContent, r adapterv1.CardResult) string {
 	var state string
 	switch r.Status {
 	case adapterv1.CardApproved:
-		state = "已经同意"
+		state = "已授权"
 	case adapterv1.CardRejected:
 		state = "没有同意"
+		if c.Kind == adapterv1.CardKindGrant {
+			state = "没有授权"
+		}
 	case adapterv1.CardDone:
 		state = "已经完成"
 	case adapterv1.CardFailed:
@@ -472,7 +476,7 @@ func (e *Engine) applyCardResult(ctx context.Context, room store.Room, local str
 		return permanent("INVALID_EVENT", "invalid card result")
 	}
 	if ev.Type == adapterv1.EventExtCardAnswer {
-		c.Status, c.AnsweredBy = adapterv1.CardAnswering, ev.Sender
+		c.Status, c.AnsweredBy, c.At = adapterv1.CardAnswering, ev.Sender, optionalTime(time.UnixMilli(ev.OriginTS).UTC())
 	}
 	var created protocol.Event
 	err := e.store.View(ctx, func(tx store.Tx) error {

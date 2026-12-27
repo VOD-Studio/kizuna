@@ -155,7 +155,7 @@ func (e *Engine) CallBotFunction(ctx context.Context, origin, bot string, req pr
 		if call, err = e.authorizeCall(ctx, tx, bot, req.Room, req.MessageID, f, e.now()); err != nil || !isBuiltin(f.Name) {
 			return err
 		}
-		if _, _, err := builtinEvent(f.Name, call.room, args); err != nil {
+		if _, _, err := builtinEvent(f.Name, call.room, args, e.now()); err != nil {
 			return protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "%v", err)
 		}
 		return nil
@@ -242,7 +242,7 @@ func (e *Engine) previewCall(ctx context.Context, call botCall, args map[string]
 	if len(p.Fields) == 0 {
 		p.Fields = argumentFields(call.function, args)
 	}
-	return functionPreview{BotFunctionPreview: p}, nil
+	return functionPreview{BotFunctionPreview: p, function: call.function.Title}, nil
 }
 
 // siteCall 生成预览与执行站点功能的请求。
@@ -321,14 +321,19 @@ func confirmCard(call botCall, args map[string]any, p functionPreview, now time.
 		Version: adapterv1.CardVersion, Kind: adapterv1.CardKindConfirm, Title: p.Title, Image: p.Image, Blocks: []adapterv1.CardBlock{},
 		Actions:   []adapterv1.CardAction{approve, {ID: adapterv1.CardReject, Text: "算了"}},
 		Answerers: adapterv1.CardAnswerers{Users: []string{call.asker.UserID}}, RequestedBy: call.asker.UserID,
-		ExpiresAt: now.Add(callCardTTL).Truncate(time.Second), ReplyTo: call.messageID,
+		ExpiresAt: now.Add(callCardTTL).Truncate(time.Second), ReplyTo: call.messageID, Function: p.function, Subject: p.subject,
 	}
 	if len(p.Fields) > 0 {
 		items := make([]adapterv1.CardField, 0, len(p.Fields))
 		for _, f := range p.Fields {
-			items = append(items, adapterv1.CardField{Label: singleLine(f.Label, 64), Value: truncateValue(f.Value)})
+			items = append(items, adapterv1.CardField{Label: singleLine(f.Label, 64), Value: truncateValue(f.Value), At: f.At})
 		}
 		c.Blocks = append(c.Blocks, adapterv1.CardBlock{Type: adapterv1.CardBlockFields, Items: items})
+	}
+	if p.timed {
+		c.Blocks = append(c.Blocks, adapterv1.CardBlock{
+			Type: adapterv1.CardBlockText, Text: "点「" + approve.Text + "」后马上执行，从那时开始计时。点「算了」只取消这一次。",
+		})
 	}
 	for _, name := range parameterOrder(call.function.Parameters) {
 		s := call.function.Parameters.Properties[name]
@@ -463,7 +468,10 @@ func (e *Engine) performDirect(ctx context.Context, call botCall, req protocol.C
 
 // performBuiltin 由持有方定序自带功能对应的事件；失败时事务内不留下任何改动。
 func (e *Engine) performBuiltin(ctx context.Context, tx store.Tx, room *store.Room, bot string, asker store.Member, name string, args map[string]any, done string, now time.Time) error {
-	eventType, content, err := builtinEvent(name, *room, args)
+	eventType, content, err := builtinEvent(name, *room, args, now)
+	if errors.Is(err, errMuteOver) {
+		return protocol.Errorf(http.StatusConflict, codeMuteOver, false, "%v", err)
+	}
 	if err != nil {
 		return protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "%v", err)
 	}
@@ -480,9 +488,14 @@ func (e *Engine) performBuiltin(ctx context.Context, tx store.Tx, room *store.Ro
 	return err
 }
 
+// codeMuteOver 只在本包内区分失败原因，不返回给对端。
+const codeMuteOver = "MUTE_OVER"
+
 // failureNote 把执行失败的原因翻译成给成员看的说明。
 func failureNote(pe *protocol.Error) string {
 	switch pe.Code {
+	case codeMuteOver:
+		return "原定的解除时间已经过了"
 	case protocol.CodeSenderNotMember:
 		return "对方已经不在聊天室里"
 	case protocol.CodePermissionDenied:
@@ -541,6 +554,19 @@ func cardResult(card store.Card, status adapterv1.CardStatus, note string) adapt
 	return r
 }
 
+// noteRevoked 是确认期间授权已经收回或到期时的说明。
+const noteRevoked = "权限已收回，这次操作不会执行"
+
+// grantGone 判断一次执行所需的授权是否已经不在。
+func (e *Engine) grantGone(ctx context.Context, tx store.Tx, call store.BotCall, f adapterv1.BotFunction, now time.Time) (bool, error) {
+	grants, err := tx.ListGrants(ctx, call.Bot)
+	if err != nil {
+		return false, err
+	}
+	_, ok := activeGrant(grants, f, call.RoomID, now)
+	return !ok, nil
+}
+
 // executeCard 再次核对后执行，并公布结果。返回错误表示应稍后重试。
 func (e *Engine) executeCard(ctx context.Context, card store.Card) error {
 	var call store.BotCall
@@ -572,11 +598,21 @@ func (e *Engine) executeCard(ctx context.Context, card store.Card) error {
 		p := e.previewBuiltin(ctx, f.Name, args)
 		return e.updateCard(ctx, card.ID, adapterv1.CardAnswering, func(tx store.Tx, room *store.Room, card store.Card) error {
 			now := e.now()
+			if revoked, err := e.grantGone(ctx, tx, call, f, now); err != nil || revoked {
+				if err != nil {
+					return err
+				}
+				return e.closeCard(ctx, tx, room, card, cardResult(card, adapterv1.CardWithdrawn, noteRevoked), now)
+			}
 			asker, err := e.checkCaller(ctx, tx, *room, call.Bot, call.AskedBy, f, now)
 			if err == nil {
 				err = e.performBuiltin(ctx, tx, room, call.Bot, asker, f.Name, args, p.done, now)
 			}
 			r := cardResult(card, adapterv1.CardDone, p.done)
+			if muted, _ := args["muted"].(bool); err == nil && f.Name == fnMute && muted {
+				until, _ := muteUntil(args, now)
+				r.EffectUntil = optionalTime(until)
+			}
 			var pe *protocol.Error
 			if errors.As(err, &pe) && !pe.Retryable {
 				r.Status, r.Note = adapterv1.CardFailed, failureNote(pe)
@@ -590,15 +626,24 @@ func (e *Engine) executeCard(ctx context.Context, card store.Card) error {
 		})
 	}
 
-	var denied *protocol.Error
+	var (
+		denied  *protocol.Error
+		revoked bool
+	)
 	err = e.store.View(ctx, func(tx store.Tx) error {
 		room, err := tx.GetRoom(ctx, call.RoomID)
 		if err != nil {
 			return err
 		}
+		if revoked, err = e.grantGone(ctx, tx, call, f, e.now()); err != nil || revoked {
+			return err
+		}
 		_, err = e.checkCaller(ctx, tx, room, call.Bot, call.AskedBy, f, e.now())
 		return err
 	})
+	if revoked {
+		return finish(adapterv1.CardWithdrawn, noteRevoked)
+	}
 	if errors.As(err, &denied) && !denied.Retryable {
 		return finish(adapterv1.CardFailed, failureNote(denied))
 	}

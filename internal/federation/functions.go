@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -35,6 +36,11 @@ const (
 	// maxFunctionParameters 是一项功能的参数上限；maxEditableParameters 使确认卡片不超过 20 个元素。
 	maxFunctionParameters = 50
 	maxEditableParameters = 19
+	// maxMuteMinutes 是按时长禁言的上限（一年）。
+	maxMuteMinutes = 365 * 24 * 60
+	// muteRevision 是禁言没有 minutes 参数时的版本。minutes 只是截止时间的另一种写法，不扩大权限，
+	// 因此沿用原来的版本，已有的授权继续有效。以后真正改变禁言能做的事时必须换掉它。
+	muteRevision = "5ddfc74c8907"
 )
 
 var (
@@ -59,7 +65,10 @@ var builtinFunctions = func() []adapterv1.BotFunction {
 	user := adapterv1.ParameterSchema{Type: "string", Title: "对象", Format: adapterv1.ParameterFormatUser}
 	message := adapterv1.ParameterSchema{Type: "string", Title: "消息", Format: adapterv1.ParameterFormatMessage}
 	until := text("到什么时候", 64)
-	until.Description = "RFC 3339 时间，省略表示一直"
+	until.Description = "RFC 3339 时间，省略表示一直；要从执行时开始计时请改用 minutes"
+	minutes := adapterv1.ParameterSchema{
+		Type: "integer", Title: "多少分钟", Description: "从执行时开始计时，不能与 muted_until 同时使用", Minimum: new(1.0), Maximum: new(float64(maxMuteMinutes)),
+	}
 	avatar := text("头像", 256)
 	avatar.Description = "联邦媒体 ID，省略表示不改"
 	name, topic := text("名称", 100), text("简介", 500)
@@ -73,7 +82,7 @@ var builtinFunctions = func() []adapterv1.BotFunction {
 		{
 			Name: fnMute, Title: "禁言", Description: "让人暂时不能说话，也可以解除",
 			Parameters: object([]string{"target", "muted"}, map[string]adapterv1.ParameterSchema{
-				"target": user, "muted": {Type: "boolean", Title: "禁言", Description: "false 表示解除"}, "muted_until": until, "reason": text("原因", 512),
+				"target": user, "muted": {Type: "boolean", Title: "禁言", Description: "false 表示解除"}, "muted_until": until, "minutes": minutes, "reason": text("原因", 512),
 			}),
 			Risk: adapterv1.FunctionRiskConfirm, Scope: adapterv1.FunctionScopeRoom, Ask: adapterv1.FunctionAskLocalAdmin,
 		},
@@ -98,6 +107,7 @@ var builtinFunctions = func() []adapterv1.BotFunction {
 	for i := range fs {
 		fs[i].Revision = functionRevision(fs[i])
 	}
+	fs[1].Revision = muteRevision
 	return fs
 }()
 
@@ -324,8 +334,34 @@ func parameterOrder(p *adapterv1.ParameterSchema) []string {
 	return out
 }
 
-// builtinEvent 把自带功能的参数整理成要定序的事件类型与内容；没有给出的群资料沿用当前值。
-func builtinEvent(name string, room store.Room, args map[string]any) (eventType string, content json.RawMessage, err error) {
+// muteUntil 返回从 now 起执行禁言的解除时间；零值表示一直。解除时间已经过去的禁言没有任何效果，返回错误而不是当作办好了。
+func muteUntil(args map[string]any, now time.Time) (time.Time, error) {
+	text, _ := args["muted_until"].(string)
+	minutes, timed := args["minutes"].(json.Number)
+	switch {
+	case timed && text != "":
+		return time.Time{}, fmt.Errorf("minutes and muted_until cannot be used together")
+	case timed:
+		n, err := minutes.Int64()
+		return now.Add(time.Duration(n) * time.Minute).UTC().Truncate(time.Second), err
+	case text == "":
+		return time.Time{}, nil
+	}
+	t, err := time.Parse(time.RFC3339, text)
+	if err != nil {
+		return t, fmt.Errorf("muted_until must be an RFC 3339 time")
+	}
+	if !t.After(now) {
+		return t, errMuteOver
+	}
+	return t.UTC(), nil
+}
+
+// errMuteOver 表示说好的解除时间在执行之前就过了。
+var errMuteOver = errors.New("muted_until has already passed")
+
+// builtinEvent 把自带功能的参数整理成要在 now 定序的事件类型与内容；没有给出的群资料沿用当前值。
+func builtinEvent(name string, room store.Room, args map[string]any, now time.Time) (eventType string, content json.RawMessage, err error) {
 	raw := mustJSON(args)
 	switch name {
 	case fnKick, fnMute:
@@ -336,12 +372,13 @@ func builtinEvent(name string, room store.Room, args map[string]any) (eventType 
 		if name == fnKick {
 			return adapterv1.EventMemberKick, mustJSON(p), nil
 		}
-		if p.MutedUntil != nil {
-			utc := p.MutedUntil.UTC()
-			p.MutedUntil = &utc
-		}
-		if !p.Muted {
-			p.MutedUntil = nil
+		p.MutedUntil = nil
+		if p.Muted {
+			until, err := muteUntil(args, now)
+			if err != nil {
+				return "", nil, err
+			}
+			p.MutedUntil = optionalTime(until)
 		}
 		return adapterv1.EventMemberMute, mustJSON(p), nil
 	case fnRedact:
@@ -359,6 +396,17 @@ func builtinEvent(name string, room store.Room, args map[string]any) (eventType 
 		return adapterv1.EventRoomUpdate, mustJSON(p), nil
 	}
 	return "", nil, fmt.Errorf("unknown function %q", name)
+}
+
+// span 用整的单位说出一段时长。
+func span(minutes int64) string {
+	switch {
+	case minutes%(24*60) == 0:
+		return fmt.Sprintf("%d 天", minutes/(24*60))
+	case minutes%60 == 0:
+		return fmt.Sprintf("%d 小时", minutes/60)
+	}
+	return fmt.Sprintf("%d 分钟", minutes)
 }
 
 // displayName 返回用户在本站显示的名字；取不到时用地址里的名称。
@@ -389,6 +437,10 @@ func (e *Engine) displayName(ctx context.Context, user string) string {
 // functionPreview 是一次执行在卡片与记录里的说法。
 type functionPreview struct {
 	adapterv1.BotFunctionPreview
+	// function 与 subject 是功能名称与这次操作的说法，见 CardContent。
+	function, subject string
+	// timed 表示操作有时长，从执行时起算。
+	timed bool
 	// done 是执行成功后的说明；站点功能由执行结果给出，此处为空。
 	done string
 }
@@ -404,31 +456,40 @@ func (e *Engine) previewBuiltin(ctx context.Context, name string, args map[strin
 	text := func(key string) string { v, _ := args[key].(string); return v }
 	target := func() string {
 		out.Image = &adapterv1.CardImage{User: text("target")}
-		return "“" + e.displayName(ctx, text("target")) + "”"
+		return "「" + e.displayName(ctx, text("target")) + "」"
 	}
 	switch name {
 	case fnKick:
 		who := target()
-		out.Title, out.Approve, out.done = "请"+who+"离开？", "请出去", who+"已经离开"
+		out.function, out.subject = "请人离开", "请"+who+"离开"
+		out.Title, out.Approve, out.done = out.subject+"？", "请出去", "已"+out.subject
 		field("原因", text("reason"))
 	case fnMute:
 		who := target()
 		if muted, _ := args["muted"].(bool); !muted {
-			out.Title, out.Approve, out.done = "让"+who+"恢复说话？", "解除禁言", who+"可以说话了"
+			out.function, out.subject = "解除禁言", "解除"+who+"的禁言"
+			out.Title, out.Approve, out.done = out.subject+"？", "解除禁言", "已"+out.subject
 			break
 		}
-		out.Title, out.Approve, out.done = "让"+who+"先不说话？", "禁言", who+"暂时不能说话"
+		out.function, out.subject = "禁言", "禁言"+who
+		out.Title, out.Approve, out.done = out.subject+"？", "禁言", "已"+out.subject
 		field("原因", text("reason"))
-		until := "一直"
-		if t, err := time.Parse(time.RFC3339, text("muted_until")); err == nil {
-			until = t.UTC().Format("2006-01-02 15:04") + " UTC"
+		if minutes, ok := args["minutes"].(json.Number); ok {
+			n, _ := minutes.Int64()
+			out.Title, out.Approve, out.timed = out.subject+span(n)+"？", "禁言 "+span(n), true
+			break
 		}
-		field("到什么时候", until)
+		until := adapterv1.CardField{Label: "解除时间", Value: "不自动解除"}
+		if t, err := time.Parse(time.RFC3339, text("muted_until")); err == nil {
+			until.Value, until.At = t.UTC().Format("2006-01-02 15:04")+" UTC", optionalTime(t.UTC())
+		}
+		out.Fields = append(out.Fields, until)
 	case fnRedact:
 		out.Title, out.done = "撤回一条消息", "撤回了一条消息"
 	case fnPins:
 		out.Title, out.done = "更换置顶消息", "更换了置顶消息"
 	case fnUpdate:
+		out.function, out.subject = "改聊天室资料", "改聊天室资料"
 		out.Title, out.Approve, out.done = "改聊天室资料？", "修改", "聊天室资料已经改好"
 		field("头像", text("avatar_media_id"))
 	}

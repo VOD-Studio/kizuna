@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	adapterv1 "github.com/VOD-Studio/kizuna/adapter/v1"
 	"github.com/VOD-Studio/kizuna/internal/fedid"
@@ -29,6 +30,8 @@ const (
 	GrantBySite = "site"
 	// durationAlways 表示授权没有期限。
 	durationAlways = "always"
+	// durationDefault 是申请卡片上默认选中的期限。
+	durationDefault = "7d"
 )
 
 // grantDurations 是授权期限的选项，按展示顺序排列；0 表示一直有效。
@@ -36,9 +39,9 @@ var grantDurations = []struct {
 	id, text string
 	d        time.Duration
 }{
-	{durationAlways, "一直", 0},
+	{durationDefault, "7 天", 7 * 24 * time.Hour},
 	{"30d", "30 天", 30 * 24 * time.Hour},
-	{"7d", "7 天", 7 * 24 * time.Hour},
+	{durationAlways, "一直", 0},
 }
 
 // grantExpiry 返回从 now 起授权 duration 的到期时间；一直有效时为零值。
@@ -213,12 +216,41 @@ func requestedFunctions(functions []adapterv1.BotFunction, req protocol.GrantReq
 	return out, nil
 }
 
+// grantTitle 是权限申请的标题，说清给谁、在哪里、能做什么。
+func grantTitle(name, scope string, functions []adapterv1.BotFunction) string {
+	where := "全部聊天室"
+	if scope == protocol.GrantScopeRoom {
+		where = "本群"
+	}
+	what := fmt.Sprintf("使用 %d 项功能", len(functions))
+	if len(functions) == 1 {
+		what = functions[0].Title
+	}
+	return "允许" + spaced(name) + "在" + where + what + "？"
+}
+
+// spaced 在以西文开头或结尾的名字与中文之间留一格。
+func spaced(name string) string {
+	ascii := func(r rune) bool { return r > ' ' && r < utf8.RuneSelf }
+	if r, _ := utf8.DecodeRuneInString(name); ascii(r) {
+		name = " " + name
+	}
+	if r, _ := utf8.DecodeLastRuneInString(name); ascii(r) {
+		name += " "
+	}
+	return name
+}
+
 // grantCard 生成权限申请的卡片内容。
-func (e *Engine) grantCard(t store.GrantTicket, name string, functions []adapterv1.BotFunction, owners []string) adapterv1.CardContent {
+func (e *Engine) grantCard(t store.GrantTicket, name string, functions []adapterv1.BotFunction, owners []string, cont *protocol.GrantContinue) adapterv1.CardContent {
 	c := adapterv1.CardContent{
-		Version: adapterv1.CardVersion, Kind: adapterv1.CardKindGrant, Title: fmt.Sprintf("%s想要 %d 项权限", name, len(functions)),
-		Actions:   []adapterv1.CardAction{{ID: adapterv1.CardApprove, Text: "同意"}, {ID: adapterv1.CardReject, Text: "不同意"}},
+		Version: adapterv1.CardVersion, Kind: adapterv1.CardKindGrant, Title: grantTitle(name, ticketScope(t), functions),
+		Actions:   []adapterv1.CardAction{{ID: adapterv1.CardApprove, Text: "授予权限"}, {ID: adapterv1.CardReject, Text: "不授权"}},
 		Answerers: adapterv1.CardAnswerers{SiteAdmin: e.domain}, RequestedBy: t.RequestedBy, ExpiresAt: t.ExpiresAt,
+		Scope: adapterv1.FunctionScope(ticketScope(t)),
+	}
+	if cont != nil {
+		c.Continue = &adapterv1.CardContinue{Until: cont.Until, AskedBy: cont.AskedBy, Confirm: functions[0].Risk != adapterv1.FunctionRiskWrite}
 	}
 	if t.Reason != "" {
 		c.Blocks = append(c.Blocks, adapterv1.CardBlock{Type: adapterv1.CardBlockText, Text: t.Reason, From: t.Bot})
@@ -228,12 +260,12 @@ func (e *Engine) grantCard(t store.GrantTicket, name string, functions []adapter
 	} else if !slices.ContainsFunc(functions, func(f adapterv1.BotFunction) bool { return !isBuiltin(f.Name) }) {
 		c.Answerers.Users = owners // 只管这一个房间，群主本来就能做这些操作。
 	}
-	checks := adapterv1.CardBlock{Type: adapterv1.CardBlockChecks, ID: adapterv1.CardValueFunctions, Label: "想做的事"}
+	checks := adapterv1.CardBlock{Type: adapterv1.CardBlockChecks, ID: adapterv1.CardValueFunctions, Label: "功能"}
 	for _, f := range functions {
 		checks.Options = append(checks.Options, adapterv1.CardOption{ID: f.Name, Text: f.Title, Hint: f.Description})
 	}
 	checks.Value = mustJSON(ticketNames(t))
-	duration := adapterv1.CardBlock{Type: adapterv1.CardBlockChoice, ID: adapterv1.CardValueDuration, Label: "给多久", Value: mustJSON(durationAlways)}
+	duration := adapterv1.CardBlock{Type: adapterv1.CardBlockChoice, ID: adapterv1.CardValueDuration, Label: "有效期", Value: mustJSON(durationDefault)}
 	for _, o := range grantDurations {
 		duration.Options = append(duration.Options, adapterv1.CardOption{ID: o.id, Text: o.text})
 	}
@@ -338,6 +370,9 @@ func (e *Engine) RequestBotGrants(ctx context.Context, origin, bot string, req p
 	for _, f := range wanted {
 		t.Functions = append(t.Functions, store.GrantFunction{Name: f.Name, Revision: f.Revision})
 	}
+	if req.Continue != nil && (req.Scope != protocol.GrantScopeRoom || len(wanted) != 1 || !now.Before(req.Continue.Until) || req.Continue.Until.Sub(now) > callWindow) {
+		return none, protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "continue needs a single function in a room and a deadline within %s", callWindow)
+	}
 	name := e.botName(ctx, bot, t.DisplayName)
 	var (
 		out     protocol.GrantState
@@ -351,13 +386,20 @@ func (e *Engine) RequestBotGrants(ctx context.Context, origin, bot string, req p
 			if room, err = e.checkGrantRoom(ctx, tx, bot, req.Room); err != nil {
 				return err
 			}
-			if req.RequestedBy != "" {
-				m, err := tx.GetMember(ctx, room.ID, req.RequestedBy)
+			people := []string{req.RequestedBy}
+			if req.Continue != nil {
+				people = append(people, req.Continue.AskedBy)
+			}
+			for _, user := range people {
+				if user == "" {
+					continue
+				}
+				m, err := tx.GetMember(ctx, room.ID, user)
 				if err != nil && !errors.Is(err, store.ErrNotFound) {
 					return err
 				}
 				if err != nil || !m.Active || m.IsBot {
-					return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "requested_by must be a member of the room")
+					return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "%s must be a member of the room", user)
 				}
 			}
 		}
@@ -394,12 +436,16 @@ func (e *Engine) RequestBotGrants(ctx context.Context, origin, bot string, req p
 			if err != nil {
 				return err
 			}
-			content := e.grantCard(t, name, wanted, owners)
-			titles := make([]string, 0, len(wanted))
-			for _, f := range wanted {
-				titles = append(titles, f.Title)
+			content := e.grantCard(t, name, wanted, owners, req.Continue)
+			fallback := "[卡片] " + content.Title
+			if len(wanted) > 1 {
+				titles := make([]string, 0, len(wanted))
+				for _, f := range wanted {
+					titles = append(titles, f.Title)
+				}
+				fallback += strings.Join(titles, "、")
 			}
-			fallback := singleLine("[卡片] "+content.Title+"："+strings.Join(titles, "、")+"。等站长答复", 1024)
+			fallback = singleLine(fallback+" 等站长答复", 1024)
 			if t.CardID, err = e.issueCard(ctx, tx, &room, bot, content, fallback, now); err != nil {
 				return err
 			}
