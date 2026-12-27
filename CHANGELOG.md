@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.2.0](https://github.com/VOD-Studio/kizuna/compare/v0.1.4...v0.2.0) (2026-12-27)
+
+
+### ⚠ BREAKING CHANGES
+
+* **federation:** 移除文本消息的 proposal 字段与 ActionProposal 类型；本地接口 bot-actions 改为 bot-calls，peer-grants 与 bot-grants 的请求和响应格式改变；kizuna grants set 不再接受 --all。
+
+### 新功能
+
+* **federation:** 机器人可以向对方站长申请管理权限 ([4df2cd6](https://github.com/VOD-Studio/kizuna/commit/4df2cd6b0fc64539915cb157bd64011b099981bb))
+* **federation:** 机器人获准后按管理员吩咐管理房间 ([0e83bd8](https://github.com/VOD-Studio/kizuna/commit/0e83bd8b4d8c49de99a82d3f338796a8da63e7a5))
+* **federation:** 用卡片答复机器人的权限申请与执行确认 ([9ea3bf4](https://github.com/VOD-Studio/kizuna/commit/9ea3bf4d8b8856d21fcbe186529e62a7b27fac11))
+* **kizuna-card:** 新增显示机器人申请与确认的网页组件 ([2db6732](https://github.com/VOD-Studio/kizuna/commit/2db67326441c8c0876e4b847ee4476ea6bf1a796))
+* **protocol:** 定义机器人权限申请 ([a0bfbb2](https://github.com/VOD-Studio/kizuna/commit/a0bfbb2fc0f5ebc54f66acf7abd1d96093757917))
+
 ## [0.1.4](https://github.com/VOD-Studio/kizuna/compare/v0.1.3...v0.1.4) (2026-12-24)
 
 
