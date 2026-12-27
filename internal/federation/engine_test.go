@@ -3,9 +3,11 @@ package federation
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	adapterv1 "github.com/VOD-Studio/kizuna/adapter/v1"
@@ -62,6 +64,43 @@ func (f *fixture) remoteEvent(room string, seq int64, typ string, content any) p
 		ID: fedid.NewEventID(peerB, f.now), Type: typ, Room: room, Sender: "owner@" + peerB, OriginTS: 1, Seq: seq,
 		Content: mustJSON(content), FallbackText: "fallback " + typ,
 	}
+}
+
+// restartingSite 在 down 与 up 之间查询能力都会失败，模拟站点重启。
+type restartingSite struct {
+	Site
+	down, up time.Time
+}
+
+func (s restartingSite) Capabilities(context.Context) (adapterv1.CapabilitiesResponse, error) {
+	if now := time.Now(); !now.Before(s.down) && now.Before(s.up) {
+		return adapterv1.CapabilitiesResponse{}, &site.Error{Status: 503, Message: "restarting", Retryable: true}
+	}
+	return adapterv1.CapabilitiesResponse{Capabilities: []string{"core.text"}}, nil
+}
+
+func TestCapabilityRefreshRecoversSoonAfterSiteRestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		// 定期查询恰好落在站点重启的 50 秒里。
+		down := time.Now().Add(capabilityInterval - time.Second)
+		up := down.Add(50 * time.Second)
+		e := &Engine{
+			log: slog.New(slog.DiscardHandler), base: time.Second, max: 10 * time.Minute,
+			site: restartingSite{down: down, up: up},
+		}
+		e.refreshCapabilities(ctx)
+		go e.runCapabilityRefresh(ctx)
+		time.Sleep(time.Until(down.Add(2 * time.Second)))
+		if e.SiteStatus() == nil {
+			t.Fatal("站点重启时应当报告不可用")
+		}
+		time.Sleep(time.Until(up.Add(capabilityRetryMax + time.Second)))
+		if err := e.SiteStatus(); err != nil {
+			t.Fatalf("站点恢复后仍未就绪：%v", err)
+		}
+	})
 }
 
 func TestApplyRetriesTransientSiteFailures(t *testing.T) {
