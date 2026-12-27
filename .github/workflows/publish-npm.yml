@@ -1,0 +1,64 @@
+name: Publish npm package
+
+# 网页组件的版本独立于边车，以 packages/kizuna/package.json 为准；默认只演练，不发布。
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 必须与 packages/kizuna/package.json 的版本一致
+        type: string
+        required: true
+      publish:
+        description: 实际发布（默认关闭，仅演练）
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-npm
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: Verify and publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write # npm provenance 签发需要
+    defaults:
+      run:
+        working-directory: packages/kizuna
+    env:
+      EXPECTED_VERSION: ${{ inputs.version }}
+      SHOULD_PUBLISH: ${{ inputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: "22"
+          registry-url: https://registry.npmjs.org
+      - name: 核对版本与分支
+        run: |
+          set -euo pipefail
+          test "$(jq -r .version package.json)" = "$EXPECTED_VERSION" || { echo "::error::版本与 package.json 不一致"; exit 1; }
+          grep -qxF "## $EXPECTED_VERSION" CHANGELOG.md || { echo "::error::CHANGELOG.md 缺少该版本"; exit 1; }
+          if [ "$SHOULD_PUBLISH" = true ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::只能从 main 发布"; exit 1
+          fi
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm publish --dry-run --access public
+      - name: 发布
+        if: inputs.publish
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          test -n "$NODE_AUTH_TOKEN" || { echo "::error::请先在 npm environment 里配置 NPM_TOKEN"; exit 1; }
+          npm publish --access public --provenance

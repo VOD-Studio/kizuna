@@ -12,7 +12,7 @@ QEMU_BINFMT_IMAGE     := docker.io/tonistiigi/binfmt:qemu-v10.0.4@sha256:8f58e62
 REGISTRY_IMAGE        := docker.io/library/registry:3.0.0@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e
 
 .DEFAULT_GOAL := help
-.PHONY: help build test bench vet lint fmt fmt-check tidy-check vuln actionlint openapi-lint compat snapshot check ci-env install-tools
+.PHONY: help build test bench vet lint fmt fmt-check tidy-check vuln actionlint openapi-lint compat snapshot card check ci-env install-tools
 
 ## help: 列出可用目标
 help:
@@ -70,6 +70,11 @@ compat:
 ## snapshot: 本地演练发版构建（不签名、不推送）
 snapshot:
 	goreleaser release --snapshot --clean --skip=docker,sign,publish
+
+## card: 检查并构建网页组件，更新授权页面内嵌的那一份（需本机 Node 22）
+card:
+	cd packages/kizuna && npm ci --no-fund --no-audit && npm run typecheck && npm test && npm run build
+	cp packages/kizuna/dist/index.js internal/app/manage/kizuna-card.js
 
 ## check: 提交前的完整本地检查
 check: fmt-check tidy-check vet lint test

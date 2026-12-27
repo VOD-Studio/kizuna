@@ -19,6 +19,7 @@ Go 版本以 `go.mod` 为准。本机没有 Go 时先问用户用本机还是容
 | --- | --- |
 | 边车 / 协议实现 | `go test ./...`、`go vet ./...`（装了 golangci-lint 就用 `golangci-lint run`） |
 | 适配接口（OpenAPI 或类型包） | 上一行的检查，再加一致性测试套件对参考实现跑一遍；`make compat` 确认不兼容变化已标出破坏性变更 |
+| 网页组件（`packages/kizuna`） | `make card`，会同时更新授权页面内嵌的那一份 |
 | 纯文档 | 核对内容与链接 |
 | CI / 发版配置 | `make actionlint`；改了 `.goreleaser.yaml` 或 `Dockerfile.release` 再跑 `goreleaser check` 与 `make snapshot` |
 

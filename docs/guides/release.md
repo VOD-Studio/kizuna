@@ -47,6 +47,16 @@ PR 的 `API compatibility` 检查会用 apidiff 比较 `adapter/v1` 类型包、
 
 > **首次发版提示**：GHCR 新创建的容器包 `ghcr.io/vod-studio/kizuna` 默认可见性为私有。首个版本发布后，请在组织 Packages 设置中将其改为 Public 并确认关联本仓库，外部部署才能匿名拉取。
 
+## 发布网页组件
+
+`@violetjs/kizuna` 的版本与边车无关，以 [`packages/kizuna/package.json`](../../packages/kizuna/package.json) 为准，由 `Publish npm package` workflow 手动发布：
+
+1. 改好 `package.json` 的版本，并在 [`CHANGELOG.md`](../../packages/kizuna/CHANGELOG.md) 顶部加上同一版本的说明，随改动合并到 `main`。
+2. 运行 workflow，填写版本号；默认只检查和演练，不会发布。
+3. 确认无误后勾选 `publish` 再运行一次。仓库的 `npm` environment 须已配置 `NPM_TOKEN`。
+
+改动组件源码后运行 `make card`，把构建结果更新到授权页面内嵌的 `internal/app/manage/kizuna-card.js`；两者不一致时 CI 会失败。
+
 ## 失败重试
 
 公开之前失败的 Release 会停在草稿状态。修好问题后对同一个 tag 重跑：
