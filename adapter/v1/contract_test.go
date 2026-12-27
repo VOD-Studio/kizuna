@@ -287,6 +287,7 @@ func TestGoTypesMatchOpenAPISchemas(t *testing.T) {
 		"CardImage":                  reflect.TypeFor[adapterv1.CardImage](),
 		"CardBlock":                  reflect.TypeFor[adapterv1.CardBlock](),
 		"CardField":                  reflect.TypeFor[adapterv1.CardField](),
+		"CardContinue":               reflect.TypeFor[adapterv1.CardContinue](),
 		"CardOption":                 reflect.TypeFor[adapterv1.CardOption](),
 		"CardAction":                 reflect.TypeFor[adapterv1.CardAction](),
 		"CardAnswerers":              reflect.TypeFor[adapterv1.CardAnswerers](),

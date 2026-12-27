@@ -328,7 +328,70 @@ func TestE2EBotGrantByCard(t *testing.T) {
 	r.granted()
 	r.denied("acting after the grant is revoked", "room.pins", adapterv1.RoomPins{MessageIDs: []string{}}, last)
 	r.answer(r.a, r.owner, pending.CardID, adapterv1.CardApprove, nil) // 确认时授权已经收回。
-	r.card(r.a, pending.CardID, adapterv1.CardFailed)
+	if res := r.card(r.a, pending.CardID, adapterv1.CardWithdrawn).Result; !strings.Contains(res.Note, "权限已收回") {
+		t.Fatalf("revoked while confirming = %+v", res)
+	}
+}
+
+// TestE2EMuteForMinutes 验证申请说明原要求与期限、默认给 7 天，按时长的禁言从确认后才开始计时。
+func TestE2EMuteForMinutes(t *testing.T) {
+	r := newBotRig(t)
+	wanted := r.told("@莫芙 把他禁言一小时")
+	until := time.Now().Add(9 * time.Minute).UTC().Truncate(time.Second)
+	req := federation.PeerGrantRequest{
+		LocalRoomID: r.mirror, Functions: []string{"member.mute"}, Reason: "想把他禁言 1 小时",
+		Continue: &protocol.GrantContinue{Until: until, AskedBy: r.a.user(r.owner)},
+	}
+	for name, change := range map[string]func(*federation.PeerGrantRequest){
+		"超过 10 分钟": func(q *federation.PeerGrantRequest) {
+			q.Continue = &protocol.GrantContinue{Until: until.Add(time.Hour)}
+		},
+		"已经过去": func(q *federation.PeerGrantRequest) {
+			q.Continue = &protocol.GrantContinue{Until: until.Add(-time.Hour)}
+		},
+		"一次申请多项": func(q *federation.PeerGrantRequest) { q.Functions = []string{"member.mute", "member.kick"} },
+	} {
+		bad := req
+		change(&bad)
+		if code, _ := r.grants(http.MethodPut, "", bad); code != http.StatusBadRequest {
+			t.Fatalf("%s = %d, want 400", name, code)
+		}
+	}
+	code, st := r.grants(http.MethodPut, "", req)
+	if code != http.StatusOK || st.Request == nil {
+		t.Fatalf("request = %d %+v", code, st)
+	}
+	c := r.card(r.b, st.Request.CardID, "")
+	if c.Title != "允许莫芙在本群禁言？" || c.Scope != adapterv1.FunctionScopeRoom || c.Continue == nil || !c.Continue.Until.Equal(until) ||
+		c.Continue.AskedBy != r.a.user(r.owner) || !c.Continue.Confirm {
+		t.Fatalf("grant card = %+v", c)
+	}
+	r.answer(r.a, r.owner, st.Request.CardID, adapterv1.CardApprove, nil)
+	if res := r.card(r.b, st.Request.CardID, adapterv1.CardApproved).Result; res.At == nil || res.ExpiresAt == nil || time.Until(*res.ExpiresAt).Round(time.Hour) != 7*24*time.Hour {
+		t.Fatalf("default duration = %+v", res)
+	}
+
+	if code, _, _ := r.call("", "member.mute", map[string]any{"target": r.member, "muted": true, "minutes": 60, "muted_until": until}, wanted); code != http.StatusBadRequest {
+		t.Fatalf("minutes with muted_until = %d", code)
+	}
+	past := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+	if code, _, _ := r.call("", "member.mute", map[string]any{"target": r.member, "muted": true, "muted_until": past}, wanted); code != http.StatusBadRequest {
+		t.Fatalf("muted_until in the past = %d", code)
+	}
+	mute := r.proposed("member.mute", map[string]any{"target": r.member, "muted": true, "minutes": 60, "reason": "发广告"}, wanted)
+	if c := r.card(r.b, mute.CardID, ""); c.Title != "禁言「Spammer」1 小时？" || c.Function != "禁言" || c.Subject != "禁言「Spammer」" || c.Actions[0].Text != "禁言 1 小时" {
+		t.Fatalf("confirm card = %+v", c)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	confirmed := time.Now().Truncate(time.Second)
+	r.answer(r.a, r.owner, mute.CardID, adapterv1.CardApprove, nil)
+	res := r.card(r.b, mute.CardID, adapterv1.CardDone).Result
+	if res.EffectUntil == nil || res.EffectUntil.Before(confirmed.Add(time.Hour)) || res.Note != "已禁言「Spammer」" {
+		t.Fatalf("result = %+v", res)
+	}
+	if m, err := r.a.member(r.home, r.member); err != nil || !m.Muted || m.MutedUntil == nil || !m.MutedUntil.Equal(*res.EffectUntil) {
+		t.Fatalf("member = %+v %v", m, err)
+	}
 }
 
 // TestE2EBotFunctionsOfSite 验证站点自己登记的功能：只有站长能同意，以确认者的账号执行一次，并采用确认时修改过的参数。

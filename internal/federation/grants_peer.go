@@ -26,6 +26,8 @@ type PeerGrantRequest struct {
 	Reason    string   `json:"reason,omitempty"`
 	// RequestedByLocalUserID 是让机器人提出申请的本站用户；可选，会显示在卡片上，此人可以撤回申请。
 	RequestedByLocalUserID string `json:"requested_by_local_user_id,omitempty"`
+	// Continue 是获准后会接着办理的原要求；可选，只用于 room 范围内的单项申请，卡片据此说明会不会接着办。
+	Continue *protocol.GrantContinue `json:"continue,omitempty"`
 }
 
 // PeerCall 是本站机器人要在对端房间执行的一项功能。
@@ -103,7 +105,7 @@ func (e *Engine) RequestPeerGrants(ctx context.Context, localUserID string, req 
 	}
 	out := protocol.GrantRequest{
 		Scope: req.Scope, Room: roomID, Functions: req.Functions, All: req.All, Reason: req.Reason,
-		DisplayName: truncateUTF8(user.DisplayName, protocol.MaxKnockNameBytes),
+		DisplayName: truncateUTF8(user.DisplayName, protocol.MaxKnockNameBytes), Continue: req.Continue,
 	}
 	if out.Scope == "" {
 		out.Scope = protocol.GrantScopeSite

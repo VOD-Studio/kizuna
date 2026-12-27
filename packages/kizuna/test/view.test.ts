@@ -1,20 +1,37 @@
 import { describe, expect, it } from 'vitest';
 import type { CardState, CardViewer } from '../src/index.js';
-import { canAnswer, cardView, invalid, supported } from '../src/view.js';
-import { ASKER, BOT, confirm, grant, NOW, OTHER, OWNER, people } from './fixtures.js';
+import { canAnswer, cardView, invalid, moment, supported } from '../src/view.js';
+import { ASKER, BOT, confirm, grant, muteConfirm, muteGrant, NOW, OTHER, OWNER, people } from './fixtures.js';
 
 const see = (card: CardState, viewer: CardViewer | null, now = NOW) => {
   const v = cardView(card, BOT, viewer, people, now);
-  return { layout: v.layout, title: v.title, sub: v.sub, extra: v.extra, right: v.footRight };
+  return { layout: v.layout, tag: v.tag, title: v.title, sub: v.sub, note: v.note, extra: v.extra, left: v.footLeft, right: v.footRight };
 };
-const ended = (status: string, over = {}) => grant({ result: { status: status as never, ...over } });
+const at = (minute: number) => Date.parse('2026-12-27T06:00:00Z') + minute * 60_000;
+const iso = (minute: number) => new Date(at(minute)).toISOString();
+const clock = (minute: number) => moment(iso(minute), NOW);
+const LIN = { user: 'lin@site-b.example' };
+const grantEnded = (status: string, over = {}) => muteGrant({ result: { status: status as never, answered_by: LIN.user, at: iso(3), ...over } });
+const confirmEnded = (status: string, over = {}) => muteConfirm({ result: { status: status as never, answered_by: ASKER.user, at: iso(4), ...over } });
 
 describe('权限申请', () => {
-  it('答复前三种查看者各看各的', () => {
-    expect(see(grant(), OWNER)).toMatchObject({ layout: 'open', title: '小助手想要 2 项权限', sub: '来自 半亩植物店', right: '1 月 10 日前有效' });
-    expect(see(grant(), ASKER)).toMatchObject({ layout: 'line', title: '等站长答复', extra: 'withdraw', right: '1 月 10 日前有效' });
-    expect(see(grant(), OTHER)).toMatchObject({ layout: 'line', title: '小助手在申请 2 项权限', extra: undefined, right: '等站长答复' });
-    expect(see(grant(), null)).toEqual(see(grant(), OTHER));
+  it('写明只授权、会不会接着办、什么时候答复', () => {
+    expect(see(muteGrant(), LIN)).toMatchObject({
+      layout: 'open', tag: '权限申请', title: '允许小助手在本群禁言？', sub: '只授予权限，不会立刻禁言',
+      note: `${clock(10)} 前授权，会接着办这次禁言，执行前再请阿禾确认。`, left: '来自 半亩植物店', right: `${moment('2027-01-10T06:00:00Z', NOW)} 前答复`,
+    });
+    expect(see(muteGrant({ continue: { until: iso(10), confirm: false } }), LIN).note).toBe(`${clock(10)} 前授权，会接着办这次禁言。`);
+    expect(see(grant(), OWNER)).toMatchObject({ sub: '只授予权限，不会立刻执行', note: undefined });
+  });
+
+  it('原要求过期后改说不会补做', () => {
+    expect(see(muteGrant(), LIN, at(10)).note).toBe('原来的禁言要求已过期。现在授权只对以后有效，不会补做这次禁言。');
+  });
+
+  it('其他人看到等谁，发起人可以撤回', () => {
+    expect(see(muteGrant(), OTHER)).toMatchObject({ layout: 'line', title: '等群主或站长授权', sub: '本群 · 禁言', left: '阿禾发起的', extra: undefined });
+    expect(see(muteGrant(), ASKER)).toMatchObject({ title: '等群主或对方站长授权', left: '你发起的', extra: 'withdraw' });
+    expect(see(grant({ scope: 'site' }), null)).toMatchObject({ title: '等对方站长授权', sub: '全部聊天室 · 撤回消息、请人离开' });
   });
 
   it('只有持有方自己的站长能答复', () => {
@@ -23,37 +40,55 @@ describe('权限申请', () => {
     expect(canAnswer(grant(), { user: '', canAnswer: true })).toBe(true);
   });
 
-  it('同意后答复者能收回，期限只在有的时候显示', () => {
-    const r = { answered_by: OWNER.user, values: { functions: ['message.redact'], duration: '7d' }, expires_at: '2027-01-03T06:00:00Z' };
-    expect(see(ended('approved', r), OWNER)).toMatchObject({ title: '你同意了', sub: '撤回消息', extra: 'revoke', right: '1 月 3 日到期' });
-    expect(see(ended('approved', r), ASKER)).toMatchObject({ title: '站长同意了', sub: '只同意了撤回消息', right: '1 月 3 日到期' });
-    expect(see(ended('approved', r), OTHER)).toMatchObject({ title: '小助手有了 1 项权限', right: '' });
-    expect(see(ended('approved', { ...r, expires_at: null }), OWNER).right).toBe('');
-    expect(see(ended('approved', r), OWNER, Date.parse('2027-01-03T06:00:01Z'))).toMatchObject({ title: '权限到期了', extra: undefined });
+  it('获准不写成已经做了，过了期限才获准的说明没有做', () => {
+    const r = { values: { functions: ['member.mute'], duration: '7d' }, expires_at: '2027-01-03T06:00:00Z' };
+    expect(see(grantEnded('approved', r), LIN)).toMatchObject({
+      title: '已授予本群「禁言」权限', sub: '不等于已禁言，看后续消息', extra: 'revoke', left: '你授权', right: `权限有效至 ${moment(r.expires_at, NOW)}`,
+    });
+    expect(see(grantEnded('approved', r), ASKER)).toMatchObject({ extra: undefined, left: 'lin 授权' });
+    expect(see(grantEnded('approved', { ...r, at: iso(18) }), ASKER)).toMatchObject({ title: '权限已获批，原操作已过期', sub: '没有禁言。仍需要的话，请阿禾重新 @小助手' });
+    expect(see(grantEnded('approved', { ...r, expires_at: null }), LIN).right).toBe('长期有效');
+    expect(see(grantEnded('approved', r), LIN, Date.parse('2027-01-03T06:00:01Z'))).toMatchObject({ title: '权限已到期', extra: undefined });
   });
 
-  it('没有结果的申请不告诉其他成员原因', () => {
-    for (const s of ['rejected', 'expired', 'withdrawn']) expect(see(ended(s), OTHER).title).toBe('申请结束了');
-    expect(see(ended('rejected', { answered_by: OWNER.user }), OWNER).title).toBe('你没有同意');
-    expect(see(ended('rejected'), ASKER)).toMatchObject({ title: '站长没有同意', sub: '24 小时以后可以再问' });
-    expect(see(ended('revoked'), OTHER).title).toBe('小助手的权限收回了');
+  it('只同意其中几项时按实际同意的写', () => {
+    const over = { result: { status: 'approved' as const, answered_by: OWNER.user, values: { functions: ['message.redact'] } } };
+    expect(see(grant(over), OTHER)).toMatchObject({ title: '已授予本群「撤回消息」权限', sub: '' });
+  });
+
+  it('没有获准的都说明没有新增权限，也没有执行', () => {
+    expect(see(grantEnded('rejected'), OTHER)).toMatchObject({ title: '没有授权', sub: '没有禁言，24 小时后可再申请', left: 'lin 答复', right: clock(3) });
+    expect(see(grantEnded('withdrawn'), OTHER)).toMatchObject({ title: '申请已撤回', sub: '没有新增权限，也没有禁言' });
+    expect(see(grantEnded('expired'), OTHER)).toMatchObject({ title: '申请无人答复，已过期', sub: '没有新增权限，也没有禁言' });
+    expect(see(grantEnded('revoked'), OTHER)).toMatchObject({ title: '权限已收回', sub: '小助手不能再在本群禁言' });
+    expect(see(grant({ result: { status: 'withdrawn' } }), OTHER).sub).toBe('没有新增权限');
   });
 
   it('过了期限就不能再答复，不等持有方通知', () => {
-    expect(see(grant(), OWNER, Date.parse('2027-01-10T06:00:00Z'))).toMatchObject({ layout: 'line', title: '过期了，没有答复' });
+    expect(see(grant(), OWNER, Date.parse('2027-01-10T06:00:00Z'))).toMatchObject({ layout: 'line', title: '申请无人答复，已过期' });
   });
 });
 
 describe('执行确认', () => {
-  it('只有叫机器人的人能答复', () => {
-    expect(see(confirm(), ASKER).layout).toBe('open');
-    expect(see(confirm(), OWNER)).toMatchObject({ layout: 'line', sub: '原因：连着发广告', right: '等阿禾答复', extra: undefined });
+  it('只有叫机器人的人能答复，其他人知道还没有执行', () => {
+    expect(see(muteConfirm(), ASKER)).toMatchObject({ layout: 'open', tag: '执行确认', title: '禁言「路过」1 小时？', sub: '原因：连续发广告', left: '等阿禾确认', right: `${clock(30)} 前` });
+    expect(see(muteConfirm(), OWNER)).toMatchObject({ layout: 'line', title: '禁言「路过」1 小时', sub: '等阿禾确认，还没有执行', left: '只有阿禾能确认', extra: undefined });
   });
 
-  it('显示结果', () => {
-    expect(see(confirm({ result: { status: 'done', note: '已经请出去了' } }), OTHER).title).toBe('已经请出去了');
-    expect(see(confirm({ result: { status: 'failed', note: '路过是房间管理员' } }), OTHER)).toMatchObject({ title: '没有做成', sub: '路过是房间管理员' });
-    expect(see(confirm({ result: { status: 'answering' } }), ASKER).title).toBe('正在处理');
+  it('结果说清做没做、权限还在不在', () => {
+    expect(see(confirmEnded('answering'), ASKER)).toMatchObject({ title: '正在禁言「路过」', sub: '还没有完成', left: '你确认的' });
+    expect(see(confirmEnded('done', { note: '已禁言「路过」', effect_until: iso(64) }), OTHER)).toMatchObject({ title: '已禁言「路过」', sub: `${clock(64)} 解除`, left: '阿禾确认的', right: clock(4) });
+    expect(see(confirmEnded('rejected'), OTHER)).toMatchObject({ title: '这次没有禁言', sub: '小助手的禁言权限仍保留', left: '阿禾点了算了' });
+    expect(see(confirmEnded('failed', { note: '对方已经不在聊天室里' }), OTHER)).toMatchObject({ title: '没有禁言成功', sub: '对方已经不在聊天室里。小助手的权限仍保留' });
+    expect(see(confirmEnded('expired', { answered_by: undefined }), OTHER)).toMatchObject({ title: '确认已过期，没有禁言', sub: '权限仍保留，需要时请阿禾重新 @小助手', left: '没人确认' });
+    expect(see(confirmEnded('withdrawn', { note: '权限已收回，这次操作不会执行' }), OTHER)).toMatchObject({ title: '没有禁言', sub: '权限已收回，这次操作不会执行' });
+  });
+
+  it('旧版边车没有给出操作说法时仍能读懂', () => {
+    const old = (status: string, note?: string) => muteConfirm({ function: undefined, subject: undefined, result: { status: status as never, note } });
+    expect(see(old('answering'), OTHER)).toMatchObject({ title: '正在执行', sub: '禁言「路过」1 小时' });
+    expect(see(old('done'), OTHER)).toMatchObject({ title: '已经完成', sub: '禁言「路过」1 小时' });
+    expect(see(old('rejected'), OTHER)).toMatchObject({ title: '这次没有执行', sub: '小助手的权限仍保留' });
   });
 });
 

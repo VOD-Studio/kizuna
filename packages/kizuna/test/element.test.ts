@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { type CardAnswerDetail, type CardState, type CardViewer, KizunaCard } from '../src/index.js';
-import { ASKER, BOT, confirm, grant, NOW, OTHER, OWNER, people } from './fixtures.js';
+import { ASKER, BOT, confirm, grant, muteConfirm, muteGrant, NOW, OTHER, OWNER, people } from './fixtures.js';
 
 beforeEach(() => void vi.useFakeTimers({ now: NOW, toFake: ['Date', 'setTimeout', 'clearTimeout'] }));
 afterEach(() => {
@@ -38,7 +38,7 @@ it('把选择的内容交给网站，成功后等结果，不能再点', async (
   expect(got).toHaveLength(1);
   node.card = grant({ result: { status: 'approved', answered_by: OWNER.user, values: { functions: ['message.redact'] } } });
   await settle();
-  expect($('h3')!.textContent).toBe('你同意了');
+  expect($('h3')!.textContent).toBe('已授予本群「撤回消息」权限');
   expect(($('[data-key="revoke"]') as HTMLButtonElement).disabled).toBe(false);
 });
 
@@ -90,8 +90,8 @@ it('重复传入同一张卡片时保留填写内容与焦点', async () => {
 
 it('方向键切换单选', async () => {
   const { $ } = await mount(grant(), OWNER);
-  $('[data-key="duration:always"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', cancelable: true }));
-  expect($('[data-key="duration:7d"]')!.getAttribute('aria-checked')).toBe('true');
+  $('[data-key="duration:7d"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', cancelable: true }));
+  expect($('[data-key="duration:always"]')!.getAttribute('aria-checked')).toBe('true');
 });
 
 it('到期时自己收起按钮', async () => {
@@ -99,7 +99,7 @@ it('到期时自己收起按钮', async () => {
   expect($('[data-key="approve"]')).not.toBeNull();
   vi.advanceTimersByTime(30 * 60_000 + 100);
   expect($('[data-key="approve"]')).toBeNull();
-  expect($('h3')!.textContent).toBe('过期了，没有做');
+  expect($('h3')!.textContent).toBe('确认已过期，没有请人离开');
 });
 
 it('对方给的文字不会变成 HTML', async () => {
@@ -120,6 +120,30 @@ it('注册之前设置的属性仍然有效', async () => {
   for (const [key, value] of Object.entries({ card: grant(), viewer: OWNER, bot: BOT })) Object.defineProperty(node, key, { value, configurable: true, writable: true, enumerable: true });
   document.body.append(node);
   await settle();
-  expect(node.shadowRoot!.querySelector('h3')!.textContent).toBe('小助手想要 2 项权限');
+  expect(node.shadowRoot!.querySelector('h3')!.textContent).toBe('允许小助手在本群使用 2 项功能？');
   expect(node).toBeInstanceOf(KizunaCard);
+});
+
+it('只申请一项时不用勾选，提交时仍带上它', async () => {
+  const { node, $, click } = await mount(muteGrant(), OWNER);
+  const got: CardAnswerDetail[] = [];
+  node.addEventListener('kizuna-answer', (e) => void got.push(e.detail));
+  expect($('[role="checkbox"]')).toBeNull();
+  click('approve');
+  expect(got[0].values).toEqual({ functions: ['member.mute'], duration: '7d' });
+});
+
+it('原要求过期时自己换掉说明，不丢已选的期限', async () => {
+  const { $, click } = await mount(muteGrant(), OWNER);
+  click('duration:30d');
+  expect($('.note')!.textContent).toContain('会接着办这次禁言');
+  vi.advanceTimersByTime(10 * 60_000 + 100);
+  expect($('.note')!.textContent).toContain('不会补做这次禁言');
+  expect($('[data-key="duration:30d"]')!.getAttribute('aria-checked')).toBe('true');
+});
+
+it('明细里的时间按查看者的时区显示', async () => {
+  const card = muteConfirm({ blocks: [{ type: 'fields', items: [{ label: '解除时间', value: '2026-12-27 09:05 UTC', at: '2026-12-27T09:05:00Z' }] }] });
+  const { $ } = await mount(card, ASKER);
+  expect($('dd')!.textContent).toMatch(/^\d\d:05$/);
 });

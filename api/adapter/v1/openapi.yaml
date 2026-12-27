@@ -2527,6 +2527,18 @@ components:
         reply_to:
           type: string
           description: 叫机器人做事的消息的联邦 ID；仅执行确认携带。
+        scope:
+          type: string
+          enum: [room, site]
+          description: 申请的范围；仅权限申请携带。
+        function:
+          type: string
+          description: 要执行的功能的名称，例如「禁言」；仅执行确认携带。
+        subject:
+          type: string
+          description: 这次操作的动宾说法，例如「禁言「路过」」，用来组成「正在…」「已…」；仅执行确认携带。
+        continue:
+          $ref: "#/components/schemas/CardContinue"
 
     CardState:
       type: object
@@ -2567,6 +2579,18 @@ components:
         reply_to:
           type: string
           description: 叫机器人做事的消息的联邦 ID；仅执行确认携带。
+        scope:
+          type: string
+          enum: [room, site]
+          description: 申请的范围；仅权限申请携带。
+        function:
+          type: string
+          description: 要执行的功能的名称，例如「禁言」；仅执行确认携带。
+        subject:
+          type: string
+          description: 这次操作的动宾说法，例如「禁言「路过」」，用来组成「正在…」「已…」；仅执行确认携带。
+        continue:
+          $ref: "#/components/schemas/CardContinue"
         result:
           $ref: "#/components/schemas/CardResult"
 
@@ -2643,6 +2667,10 @@ components:
         value:
           type: string
           description: 内容。
+        at:
+          type: [string, "null"]
+          format: date-time
+          description: "`value` 所说的时间；可选。能按查看者的时区显示时用它代替 `value`。"
 
     CardOption:
       type: object
@@ -2724,6 +2752,30 @@ components:
         note:
           type: string
           description: 给成员看的结果说明。
+        at:
+          type: [string, "null"]
+          format: date-time
+          description: 得出结果的时间；可选，旧版边车不提供。
+        effect_until:
+          type: [string, "null"]
+          format: date-time
+          description: 执行结果持续到的时间，例如解除禁言的时间；可选，仅 `done` 携带。
+
+    CardContinue:
+      type: object
+      description: 权限申请背后的原要求。只供显示：是否接着办由机器人所在站点决定，获准不等于已经执行。
+      required: [until]
+      properties:
+        until:
+          type: string
+          format: date-time
+          description: 原要求的截止时间；在此之后获准，原要求也不会补做。
+        asked_by:
+          type: string
+          description: 提出要求的人的联邦地址，为房间成员。
+        confirm:
+          type: boolean
+          description: 执行前还要请 `asked_by` 确认。
 
     BotFunction:
       type: object

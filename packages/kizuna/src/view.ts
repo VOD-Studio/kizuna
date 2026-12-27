@@ -15,12 +15,16 @@ export type Mark = 'ok' | 'no' | 'bad' | 'late' | 'wait';
 export interface CardView {
   /** `open` 显示全部内容与按钮，`line` 收成一行。 */
   layout: 'open' | 'line';
+  /** 说明这是授予权限还是确认执行，两种卡片不能混淆。 */
+  tag: '权限申请' | '执行确认';
   title: string;
   sub: string;
+  /** 只在 `open` 时出现：现在答复会发生什么。 */
+  note?: string;
   mark?: Mark;
   /** 已经结束且没有新的结果，图片变灰。 */
   dim?: boolean;
-  /** 一行右侧或卡片底部的操作。 */
+  /** 结果下方的操作。 */
   extra?: 'withdraw' | 'revoke';
   footLeft: string;
   footRight: string;
@@ -90,15 +94,11 @@ export function invalid(card: CardState, values: Record<string, CardValue>): str
   return '';
 }
 
-export const day = (at: string): string => {
+/** 当天只写时间，其他日子写明日期和时间。 */
+export function moment(at: string, now: number): string {
   const d = new Date(at);
-  return `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
-};
-
-export function deadline(at: string, now: number): string {
-  const d = new Date(at);
-  if (d.toDateString() !== new Date(now).toDateString()) return `${day(at)}前有效`;
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')} 前有效`;
+  const time = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return d.toDateString() === new Date(now).toDateString() ? time : `${d.getMonth() + 1} 月 ${d.getDate()} 日 ${time}`;
 }
 
 /** 列出申请的功能；`picked` 限定为实际同意的几项。 */
@@ -107,77 +107,117 @@ function functionNames(card: CardState, picked?: CardValue): string[] {
   return options.filter((o) => !Array.isArray(picked) || picked.includes(o.id)).map((o) => o.text);
 }
 
+/** 操作对象等只有一条的短明细直接放在标题下面，不再列表。 */
+export function lead(card: CardState): CardBlock | undefined {
+  const b = card.kind === 'confirm' ? card.blocks.find((x) => x.type === 'fields') : undefined;
+  const item = b?.items?.length === 1 ? b.items[0] : undefined;
+  return item && !item.at && [...item.value].length <= 40 && !item.value.includes('\n') ? b : undefined;
+}
+
 export function cardView(card: CardState, bot: string, viewer: CardViewer | null | undefined, resolve: ResolveUser | undefined, now: number): CardView {
-  const name = person(bot, resolve).name;
+  const called = (address: string | undefined): string => (address ? person(address, resolve).name : '');
+  const name = called(bot);
   const mine = !!viewer && viewer.user === card.requested_by;
   const answerer = canAnswer(card, viewer);
-  const footLeft = mine ? '你发起的' : card.requested_by ? glue(person(card.requested_by, resolve).name, '发起的') : `来自 ${person(bot, resolve).site}`;
   const result = card.result;
   let status: CardStatus = result?.status ?? 'pending';
   // 到期由各站自己判断：持有方的过期通知可能稍后才到，授权到期则不另行通知。
   if (status === 'pending' && now >= Date.parse(card.expires_at)) status = 'expired';
-  const lapsed = status === 'approved' && !!result?.expires_at && now >= Date.parse(result.expires_at);
-  const byMe = !!viewer && result?.answered_by === viewer.user;
-  const line = (v: Partial<CardView> & { title: string }): CardView => ({ layout: 'line', sub: '', footLeft, footRight: '', ...v });
+  const by = result?.answered_by;
+  /** 谁做了这个答复。 */
+  const did = (what: string): string => (viewer && by === viewer.user ? `你${what}` : by ? glue(called(by), what) : `站长${what}`);
+  const asked = mine ? '你发起的' : card.requested_by ? glue(called(card.requested_by), '发起的') : `来自 ${person(bot, resolve).site}`;
+  const footRight = result?.at ? moment(result.at, now) : '';
+  const line = (v: Partial<CardView> & { title: string }): CardView => ({
+    layout: 'line', tag: card.kind === 'grant' ? '权限申请' : '执行确认', sub: '', footLeft: asked, footRight, ...v,
+  });
+  const join = (...parts: (string | undefined | false)[]): string => parts.filter(Boolean).join('，');
 
   if (card.kind === 'confirm') {
-    const asker = person(card.requested_by ?? '', resolve).name;
-    const detail = card.blocks.find((b) => b.type === 'fields')?.items?.[0];
-    const sub = detail ? `${detail.label}：${detail.value}` : '';
+    const asker = called(card.requested_by) || '发起人';
+    const plain = card.title.replace(/[？?]$/, '');
+    const fn = card.function ?? '';
+    const kept = fn ? `${glue(name, '的')}${fn}权限仍保留` : `${glue(name, '的')}权限仍保留`;
     switch (status) {
-      case 'pending':
+      case 'pending': {
+        const right = `${moment(card.expires_at, now)} 前`;
+        const item = lead(card)?.items?.[0];
         return answerer
-          ? { layout: 'open', title: card.title, sub: '', footLeft, footRight: deadline(card.expires_at, now) }
-          : line({ title: card.title, sub, footRight: glue(`等${asker}`, '答复') });
+          ? line({ layout: 'open', title: card.title, sub: item ? `${item.label}：${item.value}` : '', footLeft: glue(`等${asker}`, '确认'), footRight: right })
+          : line({ title: plain, sub: `${glue(`等${asker}`, '确认')}，还没有执行`, footLeft: glue(`只有${asker}`, '能确认'), footRight: right });
+      }
       case 'answering':
-        return line({ title: '正在处理', sub: card.title, mark: 'wait' });
+        return line({ title: card.subject ? `正在${card.subject}` : '正在执行', sub: card.subject ? '还没有完成' : plain, mark: 'wait', footLeft: did('确认的') });
       case 'done':
-        return line({ title: result?.note || '做好了', sub: result?.note ? '' : card.title, mark: 'ok' });
+        return line({
+          title: result?.note || (card.subject ? `已${card.subject}` : '已经完成'), mark: 'ok', footLeft: did('确认的'),
+          sub: result?.effect_until ? `${moment(result.effect_until, now)} 解除` : result?.note || card.subject ? '' : plain,
+        });
       case 'failed':
-        return line({ title: '没有做成', sub: result?.note || card.title, mark: 'bad' });
+        return line({ title: !fn ? '没有做成' : fn.length > 3 ? `${fn}没有成功` : `没有${fn}成功`, sub: `${result?.note || plain}。${glue(name, '的')}权限仍保留`, mark: 'bad', footLeft: did('确认的') });
       case 'rejected':
-        return line({ title: byMe ? '你说算了' : '没有做', sub: card.title, mark: 'no', dim: true });
+        return line({ title: `这次没有${fn || '执行'}`, sub: kept, mark: 'no', dim: true, footLeft: did('点了算了') });
       case 'expired':
-        return line({ title: '过期了，没有做', sub: card.title, mark: 'late', dim: true });
+        return line({
+          title: `确认已过期，没有${fn || '执行'}`, sub: `权限仍保留，需要时${glue(`请${asker}`, '重新')} @${name}`, mark: 'late', dim: true,
+          footLeft: '没人确认', footRight: footRight || moment(card.expires_at, now),
+        });
       default:
-        return line({ title: '不用做了', sub: card.title, mark: 'no', dim: true });
+        return line({ title: `没有${fn || '执行'}`, sub: result?.note || '这次操作已经取消', mark: 'no', dim: true });
     }
   }
 
   const all = functionNames(card);
   const list = all.join('、');
-  const judge = card.answerers.users?.length ? '群主或站长' : '站长';
-  const who = byMe ? '你' : result?.answered_by && card.answerers.users?.includes(result.answered_by) ? '群主' : '站长';
-  const outsider = !answerer && !mine;
-  const over = (v: Partial<CardView> & { title: string }): CardView =>
-    line(outsider ? { title: '申请结束了', sub: `${name}没有新的权限`, mark: 'no', dim: true } : { dim: true, ...v });
+  const here = !!viewer && domainOf(viewer.user) === card.answerers.site_admin;
+  const owner = here ? '站长' : '对方站长';
+  const judge = card.answerers.users?.length ? `群主或${owner}` : owner;
+  const place = card.scope === 'room' ? '本群' : card.scope === 'site' ? '全部聊天室' : '';
+  const plan = card.continue;
+  const fn = all.length === 1 ? all[0] : '';
+  // 只有别人叫它做事才来申请的，结果里才需要交代那件事没有做。
+  const undone = plan && fn ? `没有${fn}` : '';
+  const asker = called(plan?.asked_by) || called(card.requested_by) || '发起人';
   switch (status) {
     case 'pending': {
-      const footRight = deadline(card.expires_at, now);
+      const until = `${moment(card.expires_at, now)} 前`;
       if (answerer) {
-        return { layout: 'open', title: card.title, sub: `来自 ${person(bot, resolve).site}`, footLeft: card.requested_by ? footLeft : '同意后随时可以收回', footRight };
+        const next = plan && fn ? (now < Date.parse(plan.until)
+          ? `${moment(plan.until, now)} 前授权，会接着办这次${fn}${plan.confirm ? `，执行前再请${glue(asker, '确认')}` : ''}。`
+          : `原来的${fn}要求已过期。现在授权只对以后有效，不会补做这次${fn}。`) : undefined;
+        return line({
+          layout: 'open', title: card.title, sub: `只授予权限，不会立刻${fn || '执行'}`, note: next,
+          footLeft: `来自 ${person(bot, resolve).site}`, footRight: `${until}答复`,
+        });
       }
-      if (canWithdraw(card, bot, viewer)) return line({ title: `等${judge}答复`, sub: `${name}想${list}`, footRight, extra: 'withdraw' });
-      return line({ title: `${name}在申请 ${all.length} 项权限`, sub: list, footRight: `等${judge}答复` });
+      return line({
+        title: `等${judge}授权`, sub: [place, list].filter(Boolean).join(' · '), footRight: until,
+        extra: canWithdraw(card, bot, viewer) ? 'withdraw' : undefined,
+      });
     }
     case 'answering':
       return line({ title: '正在处理', sub: list, mark: 'wait' });
     case 'approved': {
       const given = functionNames(card, result?.values?.functions);
-      const names = given.join('、');
-      if (lapsed) return line({ title: '权限到期了', sub: mine ? `需要时再叫${name}申请` : names, mark: 'late', dim: true, footRight: `${day(result!.expires_at!)}到期` });
-      const footRight = result?.expires_at ? `${day(result.expires_at)}到期` : '';
-      if (answerer) return line({ title: `${who}同意了`, sub: names, footLeft: `来自 ${person(bot, resolve).site}`, footRight, extra: 'revoke' });
-      if (mine) return line({ title: `${who}同意了`, sub: given.length < all.length ? `只同意了${names}` : `再叫${name}一声就去做`, mark: 'ok', footRight });
-      return line({ title: `${name}有了 ${given.length} 项权限`, sub: names, mark: 'ok' });
+      const until = result?.expires_at;
+      if (until && now >= Date.parse(until)) {
+        return line({ title: '权限已到期', sub: `${glue(name, '不能再')}${place && `在${place}`}使用：${given.join('、')}`, mark: 'late', dim: true, footLeft: did('授权'), footRight: `${moment(until, now)} 到期` });
+      }
+      const single = given.length === 1;
+      const late = !!plan && !!result?.at && Date.parse(result.at) >= Date.parse(plan.until);
+      return line({
+        title: late ? '权限已获批，原操作已过期' : single ? `已授予${place}「${given[0]}」权限` : `已授予${place} ${given.length} 项权限`,
+        sub: late ? `${undone}。仍需要的话，${glue(`请${asker}`, '重新')} @${name}` : plan && fn ? `不等于已${fn}，看后续消息` : single ? '' : given.join('、'),
+        mark: 'ok', footLeft: did('授权'), footRight: until ? `权限有效至 ${moment(until, now)}` : '长期有效', extra: answerer ? 'revoke' : undefined,
+      });
     }
     case 'rejected':
-      return over({ title: `${who}没有同意`, sub: answerer ? '24 小时内不会再来问' : '24 小时以后可以再问', mark: 'no' });
+      return line({ title: '没有授权', sub: join(undone, '24 小时后可再申请'), mark: 'no', dim: true, footLeft: did('答复') });
     case 'expired':
-      return over(answerer ? { title: '过期了，没有答复', sub: list, mark: 'late' } : { title: `${judge}没有答复`, sub: `需要时再叫${name}申请`, mark: 'late' });
+      return line({ title: '申请无人答复，已过期', sub: join('没有新增权限', undone && `也${undone}`), mark: 'late', dim: true, footRight: footRight || moment(card.expires_at, now) });
     case 'revoked':
-      return line({ title: outsider ? `${name}的权限收回了` : `${who}收回了权限`, sub: `${name}做不了这些事了`, mark: 'no', dim: true });
+      return line({ title: '权限已收回', sub: `${glue(name, '不能再')}${place && `在${place}`}${fn || '使用这些功能'}`, mark: 'no', dim: true, footLeft: did('收回') });
     default:
-      return over({ title: '申请撤回了', sub: answerer ? '不用答复了' : list, mark: 'no' });
+      return line({ title: '申请已撤回', sub: join('没有新增权限', undone && `也${undone}`), mark: 'no', dim: true });
   }
 }
