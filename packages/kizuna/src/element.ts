@@ -1,6 +1,6 @@
 import { STYLE } from './style.js';
 import type { CardAnswer, CardBlock, CardState, CardValue, CardViewer, ResolveUser } from './types.js';
-import { canAnswer, cardView, defaults, invalid, person, supported, type CardView, type Mark } from './view.js';
+import { canAnswer, cardView, defaults, invalid, lead, moment, person, supported, type CardView, type Mark } from './view.js';
 
 /** 三个事件共用的附加能力：把请求的 Promise 交给组件，失败时按钮恢复并显示原因。 */
 export interface CardEventDetail {
@@ -193,7 +193,7 @@ export class KizunaCard extends Base {
       const again = key ? body.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]:not(:disabled)`) : null;
       (again ?? body).focus({ preventScroll: true });
     }
-    const next = [card.expires_at, card.result?.expires_at].map((at) => Date.parse(at ?? '')).filter((at) => at > now);
+    const next = [card.expires_at, card.continue?.until, card.result?.expires_at].map((at) => Date.parse(at ?? '')).filter((at) => at > now);
     // setTimeout 超过约 24.8 天会立即触发，更久的到期等下次显示时再算。
     if (next.length && Math.min(...next) - now < 2 ** 31) this.#timer = setTimeout(() => this.#render(), Math.min(...next) - now + 50);
   }
@@ -214,8 +214,9 @@ export class KizunaCard extends Base {
     const extra = v.extra;
     return [
       el('div', { class: 'head' }, this.#face(card),
-        el('div', { role: 'status' }, el('h3', {}, v.title), v.sub && el('p', { class: 'sub' }, v.sub)),
-        extra ? this.#button(extra === 'withdraw' ? '撤回' : '收回', 'go small', extra, () => this.#send(`kizuna-${extra}`)) : v.mark && this.#mark(v.mark)),
+        el('div', { role: 'status' }, el('p', { class: 'tag' }, v.tag), el('h3', {}, v.title), v.sub && el('p', { class: 'sub' }, v.sub)),
+        v.mark && this.#mark(v.mark)),
+      extra && el('div', { class: 'acts one' }, this.#button(extra === 'withdraw' ? '撤回申请' : '收回权限', 'go', extra, () => this.#send(`kizuna-${extra}`))),
       el('p', { class: 'error', role: 'alert' }, this.#error),
     ];
   }
@@ -228,7 +229,9 @@ export class KizunaCard extends Base {
     const image = card.image;
     const cover = card.kind === 'confirm' && image?.url ? el('img', { class: 'cover', src: image.url, alt: image.alt ?? '' }) : null;
     cover?.addEventListener('error', () => cover.remove(), { once: true });
-    const text = el('div', {}, el('h3', {}, v.title), v.sub && el('p', { class: 'sub' }, v.sub));
+    const first = lead(card);
+    const body = card.blocks.filter((b) => b !== first && !this.#implied(card, b));
+    const text = el('div', {}, el('p', { class: 'tag' }, v.tag), el('h3', {}, v.title), v.sub && el('p', { class: 'sub' }, v.sub));
     const error = el('p', { class: 'error', role: 'alert' }, this.#error);
     const submit = (action: 'approve' | 'reject') => {
       const why = action === 'approve' ? invalid(card, this.#values) : '';
@@ -245,12 +248,19 @@ export class KizunaCard extends Base {
       return a ? [this.#button(a.text, id === 'approve' ? 'go yes' : 'go', id, () => submit(id))] : [];
     });
     return [
-      cover ?? el('div', { class: 'head' }, this.#face(card), text),
-      cover && text,
-      ...card.blocks.map((b) => this.#block(b)),
+      cover,
+      text,
+      ...body.filter((b) => b.type === 'text' && b.from).map((b) => this.#block(card, b)),
+      v.note && el('p', { class: 'note' }, v.note),
+      ...body.filter((b) => !(b.type === 'text' && b.from)).map((b) => this.#block(card, b)),
       error,
       el('div', { class: 'acts' }, ...buttons),
     ];
+  }
+
+  /** 只申请一项功能时标题已经写明，不再让人勾选；提交时仍带上它。 */
+  #implied(card: CardState, b: CardBlock): boolean {
+    return card.kind === 'grant' && b.type === 'checks' && b.id === 'functions' && b.options?.length === 1;
   }
 
   #button(text: string, cls: string, key: string, on: () => void): HTMLButtonElement {
@@ -260,7 +270,7 @@ export class KizunaCard extends Base {
     return b;
   }
 
-  #block(b: CardBlock): Child {
+  #block(card: CardState, b: CardBlock): Child {
     const id = b.id ?? '';
     const set = (v: CardValue) => {
       this.#values[id] = v;
@@ -271,9 +281,11 @@ export class KizunaCard extends Base {
     };
     switch (b.type) {
       case 'text':
+        if (card.kind === 'confirm' && !b.from) return el('p', { class: 'note' }, b.text ?? '');
         return el('p', { class: 'say' }, b.from && el('small', {}, `${person(b.from, this.#resolveUser).name} 说`), b.text ?? '');
       case 'fields':
-        return el('dl', {}, ...(b.items ?? []).flatMap(({ label, value }) => {
+        return el('dl', {}, ...(b.items ?? []).flatMap(({ label, value: raw, at }) => {
+          const value = at ? moment(at, Date.now()) : raw;
           const long = [...value].length > 60 || value.includes('\n');
           return [el('dt', { class: long ? 'long' : null }, label), el('dd', long ? { class: 'long', tabindex: '0', role: 'group', 'aria-label': label } : {}, value)];
         }));

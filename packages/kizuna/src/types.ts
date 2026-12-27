@@ -30,7 +30,8 @@ export interface CardBlock {
   text?: string;
   /** 说这句话的用户的联邦地址；显示时会标明是对方的说法。 */
   from?: string;
-  items?: { label: string; value: string }[];
+  /** `at` 是 `value` 所说的时间，有时按查看者的时区显示。 */
+  items?: { label: string; value: string; at?: string | null }[];
   options?: CardOption[];
   value?: CardValue;
   min?: number | null;
@@ -52,6 +53,10 @@ export interface CardResult {
   /** 授权到期时间；省略表示一直有效。 */
   expires_at?: string | null;
   note?: string;
+  /** 得出结果的时间。 */
+  at?: string | null;
+  /** 执行结果持续到的时间，例如解除禁言的时间。 */
+  effect_until?: string | null;
 }
 
 /** 站点保存的 `kizuna.ext.card.create` 消息内容，原样交给组件即可。 */
@@ -66,6 +71,14 @@ export interface CardState {
   requested_by?: string;
   expires_at: string;
   reply_to?: string;
+  /** 申请的范围；仅权限申请。 */
+  scope?: 'room' | 'site';
+  /** 功能名称，例如「禁言」；仅执行确认。 */
+  function?: string;
+  /** 这次操作的动宾说法，例如「禁言「路过」」；仅执行确认。 */
+  subject?: string;
+  /** 权限申请背后的原要求：`until` 之前获准才会接着办，`confirm` 表示执行前还要请 `asked_by` 确认。 */
+  continue?: { until: string; asked_by?: string; confirm?: boolean } | null;
   result?: CardResult | null;
 }
 

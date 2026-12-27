@@ -48,6 +48,8 @@ h3 { font-size: 18px; line-height: 26px; font-weight: 600; text-wrap: balance; o
 .sub { margin-top: 1px; color: var(--mut); font-size: 14px; line-height: 22px; overflow-wrap: anywhere; }
 .face { display: grid; place-items: center; flex: none; width: 52px; height: 52px; border-radius: 50%; object-fit: cover; background: var(--tint); color: var(--main); font-size: 19px; font-weight: 600; }
 .face.square { border-radius: 12px; }
+.tag { display: inline-flex; align-items: center; height: 24px; margin-bottom: 8px; padding: 0 9px; border-radius: 8px; background: var(--tint); color: var(--main); font-size: 13px; font-weight: 600; }
+.note { margin-top: 12px; padding: 10px 13px; border-radius: 13px; background: var(--fill); font-size: 14px; line-height: 22px; overflow-wrap: anywhere; }
 .say { margin-top: 12px; overflow-wrap: anywhere; }
 .say small { display: block; font-size: 13px; line-height: 19px; color: var(--mut); }
 dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 16px; margin-top: 12px; font-size: 14px; }
@@ -84,10 +86,13 @@ dd.long { max-height: 118px; padding-bottom: 20px; overflow-y: auto; scrollbar-w
 .go.yes { background: var(--main); color: var(--on); }
 .go.yes:hover { background: color-mix(in oklab, var(--main) 88%, var(--ink)); }
 .go:disabled { opacity: .55; cursor: default; }
-.go.small { flex: none; min-height: 40px; }
+.acts.one { grid-template-columns: 1fr; margin: 12px 0 2px 4px; }
 .error { margin-top: 10px; font-size: 14px; line-height: 22px; color: var(--no); overflow-wrap: anywhere; }
 .error:empty { display: none; }
 .line .paper { padding: 10px 14px 10px 10px; }
+.line .head { align-items: flex-start; }
+.line .mark { margin-top: 8px; }
+.line .tag { display: block; height: auto; margin: 0; padding: 0; background: none; font-size: 12px; line-height: 18px; font-weight: 500; color: var(--mut); }
 .line .face { width: 44px; height: 44px; font-size: 17px; }
 .line h3 { font-size: 15px; line-height: 22px; }
 .line .sub { margin: 0; font-size: 13px; line-height: 19px; }

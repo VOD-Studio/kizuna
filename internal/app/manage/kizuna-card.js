@@ -49,6 +49,8 @@ h3 { font-size: 18px; line-height: 26px; font-weight: 600; text-wrap: balance; o
 .sub { margin-top: 1px; color: var(--mut); font-size: 14px; line-height: 22px; overflow-wrap: anywhere; }
 .face { display: grid; place-items: center; flex: none; width: 52px; height: 52px; border-radius: 50%; object-fit: cover; background: var(--tint); color: var(--main); font-size: 19px; font-weight: 600; }
 .face.square { border-radius: 12px; }
+.tag { display: inline-flex; align-items: center; height: 24px; margin-bottom: 8px; padding: 0 9px; border-radius: 8px; background: var(--tint); color: var(--main); font-size: 13px; font-weight: 600; }
+.note { margin-top: 12px; padding: 10px 13px; border-radius: 13px; background: var(--fill); font-size: 14px; line-height: 22px; overflow-wrap: anywhere; }
 .say { margin-top: 12px; overflow-wrap: anywhere; }
 .say small { display: block; font-size: 13px; line-height: 19px; color: var(--mut); }
 dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 16px; margin-top: 12px; font-size: 14px; }
@@ -85,10 +87,13 @@ dd.long { max-height: 118px; padding-bottom: 20px; overflow-y: auto; scrollbar-w
 .go.yes { background: var(--main); color: var(--on); }
 .go.yes:hover { background: color-mix(in oklab, var(--main) 88%, var(--ink)); }
 .go:disabled { opacity: .55; cursor: default; }
-.go.small { flex: none; min-height: 40px; }
+.acts.one { grid-template-columns: 1fr; margin: 12px 0 2px 4px; }
 .error { margin-top: 10px; font-size: 14px; line-height: 22px; color: var(--no); overflow-wrap: anywhere; }
 .error:empty { display: none; }
 .line .paper { padding: 10px 14px 10px 10px; }
+.line .head { align-items: flex-start; }
+.line .mark { margin-top: 8px; }
+.line .tag { display: block; height: auto; margin: 0; padding: 0; background: none; font-size: 12px; line-height: 18px; font-weight: 500; color: var(--mut); }
 .line .face { width: 44px; height: 44px; font-size: 17px; }
 .line h3 { font-size: 15px; line-height: 22px; }
 .line .sub { margin: 0; font-size: 13px; line-height: 19px; }
@@ -149,85 +154,136 @@ function invalid(card, values) {
   }
   return "";
 }
-var day = (at) => {
+function moment(at, now) {
   const d = new Date(at);
-  return `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
-};
-function deadline(at, now) {
-  const d = new Date(at);
-  if (d.toDateString() !== new Date(now).toDateString()) return `${day(at)}前有效`;
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")} 前有效`;
+  const time = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return d.toDateString() === new Date(now).toDateString() ? time : `${d.getMonth() + 1} 月 ${d.getDate()} 日 ${time}`;
 }
 function functionNames(card, picked) {
   const options = card.blocks.find((b) => b.type === "checks" && b.id === "functions")?.options ?? [];
   return options.filter((o) => !Array.isArray(picked) || picked.includes(o.id)).map((o) => o.text);
 }
+function lead(card) {
+  const b = card.kind === "confirm" ? card.blocks.find((x) => x.type === "fields") : void 0;
+  const item = b?.items?.length === 1 ? b.items[0] : void 0;
+  return item && !item.at && [...item.value].length <= 40 && !item.value.includes("\n") ? b : void 0;
+}
 function cardView(card, bot, viewer, resolve, now) {
-  const name = person(bot, resolve).name;
+  const called = (address) => address ? person(address, resolve).name : "";
+  const name = called(bot);
   const mine = !!viewer && viewer.user === card.requested_by;
   const answerer = canAnswer(card, viewer);
-  const footLeft = mine ? "你发起的" : card.requested_by ? glue(person(card.requested_by, resolve).name, "发起的") : `来自 ${person(bot, resolve).site}`;
   const result = card.result;
   let status = result?.status ?? "pending";
   if (status === "pending" && now >= Date.parse(card.expires_at)) status = "expired";
-  const lapsed = status === "approved" && !!result?.expires_at && now >= Date.parse(result.expires_at);
-  const byMe = !!viewer && result?.answered_by === viewer.user;
-  const line = (v) => ({ layout: "line", sub: "", footLeft, footRight: "", ...v });
+  const by = result?.answered_by;
+  const did = (what) => viewer && by === viewer.user ? `你${what}` : by ? glue(called(by), what) : `站长${what}`;
+  const asked = mine ? "你发起的" : card.requested_by ? glue(called(card.requested_by), "发起的") : `来自 ${person(bot, resolve).site}`;
+  const footRight = result?.at ? moment(result.at, now) : "";
+  const line = (v) => ({
+    layout: "line",
+    tag: card.kind === "grant" ? "权限申请" : "执行确认",
+    sub: "",
+    footLeft: asked,
+    footRight,
+    ...v
+  });
+  const join = (...parts) => parts.filter(Boolean).join("，");
   if (card.kind === "confirm") {
-    const asker = person(card.requested_by ?? "", resolve).name;
-    const detail = card.blocks.find((b) => b.type === "fields")?.items?.[0];
-    const sub = detail ? `${detail.label}：${detail.value}` : "";
+    const asker2 = called(card.requested_by) || "发起人";
+    const plain = card.title.replace(/[？?]$/, "");
+    const fn2 = card.function ?? "";
+    const kept = fn2 ? `${glue(name, "的")}${fn2}权限仍保留` : `${glue(name, "的")}权限仍保留`;
     switch (status) {
-      case "pending":
-        return answerer ? { layout: "open", title: card.title, sub: "", footLeft, footRight: deadline(card.expires_at, now) } : line({ title: card.title, sub, footRight: glue(`等${asker}`, "答复") });
+      case "pending": {
+        const right = `${moment(card.expires_at, now)} 前`;
+        const item = lead(card)?.items?.[0];
+        return answerer ? line({ layout: "open", title: card.title, sub: item ? `${item.label}：${item.value}` : "", footLeft: glue(`等${asker2}`, "确认"), footRight: right }) : line({ title: plain, sub: `${glue(`等${asker2}`, "确认")}，还没有执行`, footLeft: glue(`只有${asker2}`, "能确认"), footRight: right });
+      }
       case "answering":
-        return line({ title: "正在处理", sub: card.title, mark: "wait" });
+        return line({ title: card.subject ? `正在${card.subject}` : "正在执行", sub: card.subject ? "还没有完成" : plain, mark: "wait", footLeft: did("确认的") });
       case "done":
-        return line({ title: result?.note || "做好了", sub: result?.note ? "" : card.title, mark: "ok" });
+        return line({
+          title: result?.note || (card.subject ? `已${card.subject}` : "已经完成"),
+          mark: "ok",
+          footLeft: did("确认的"),
+          sub: result?.effect_until ? `${moment(result.effect_until, now)} 解除` : result?.note || card.subject ? "" : plain
+        });
       case "failed":
-        return line({ title: "没有做成", sub: result?.note || card.title, mark: "bad" });
+        return line({ title: !fn2 ? "没有做成" : fn2.length > 3 ? `${fn2}没有成功` : `没有${fn2}成功`, sub: `${result?.note || plain}。${glue(name, "的")}权限仍保留`, mark: "bad", footLeft: did("确认的") });
       case "rejected":
-        return line({ title: byMe ? "你说算了" : "没有做", sub: card.title, mark: "no", dim: true });
+        return line({ title: `这次没有${fn2 || "执行"}`, sub: kept, mark: "no", dim: true, footLeft: did("点了算了") });
       case "expired":
-        return line({ title: "过期了，没有做", sub: card.title, mark: "late", dim: true });
+        return line({
+          title: `确认已过期，没有${fn2 || "执行"}`,
+          sub: `权限仍保留，需要时${glue(`请${asker2}`, "重新")} @${name}`,
+          mark: "late",
+          dim: true,
+          footLeft: "没人确认",
+          footRight: footRight || moment(card.expires_at, now)
+        });
       default:
-        return line({ title: "不用做了", sub: card.title, mark: "no", dim: true });
+        return line({ title: `没有${fn2 || "执行"}`, sub: result?.note || "这次操作已经取消", mark: "no", dim: true });
     }
   }
   const all = functionNames(card);
   const list = all.join("、");
-  const judge = card.answerers.users?.length ? "群主或站长" : "站长";
-  const who = byMe ? "你" : result?.answered_by && card.answerers.users?.includes(result.answered_by) ? "群主" : "站长";
-  const outsider = !answerer && !mine;
-  const over = (v) => line(outsider ? { title: "申请结束了", sub: `${name}没有新的权限`, mark: "no", dim: true } : { dim: true, ...v });
+  const here = !!viewer && domainOf(viewer.user) === card.answerers.site_admin;
+  const owner = here ? "站长" : "对方站长";
+  const judge = card.answerers.users?.length ? `群主或${owner}` : owner;
+  const place = card.scope === "room" ? "本群" : card.scope === "site" ? "全部聊天室" : "";
+  const plan = card.continue;
+  const fn = all.length === 1 ? all[0] : "";
+  const undone = plan && fn ? `没有${fn}` : "";
+  const asker = called(plan?.asked_by) || called(card.requested_by) || "发起人";
   switch (status) {
     case "pending": {
-      const footRight = deadline(card.expires_at, now);
+      const until = `${moment(card.expires_at, now)} 前`;
       if (answerer) {
-        return { layout: "open", title: card.title, sub: `来自 ${person(bot, resolve).site}`, footLeft: card.requested_by ? footLeft : "同意后随时可以收回", footRight };
+        const next = plan && fn ? now < Date.parse(plan.until) ? `${moment(plan.until, now)} 前授权，会接着办这次${fn}${plan.confirm ? `，执行前再请${glue(asker, "确认")}` : ""}。` : `原来的${fn}要求已过期。现在授权只对以后有效，不会补做这次${fn}。` : void 0;
+        return line({
+          layout: "open",
+          title: card.title,
+          sub: `只授予权限，不会立刻${fn || "执行"}`,
+          note: next,
+          footLeft: `来自 ${person(bot, resolve).site}`,
+          footRight: `${until}答复`
+        });
       }
-      if (canWithdraw(card, bot, viewer)) return line({ title: `等${judge}答复`, sub: `${name}想${list}`, footRight, extra: "withdraw" });
-      return line({ title: `${name}在申请 ${all.length} 项权限`, sub: list, footRight: `等${judge}答复` });
+      return line({
+        title: `等${judge}授权`,
+        sub: [place, list].filter(Boolean).join(" · "),
+        footRight: until,
+        extra: canWithdraw(card, bot, viewer) ? "withdraw" : void 0
+      });
     }
     case "answering":
       return line({ title: "正在处理", sub: list, mark: "wait" });
     case "approved": {
       const given = functionNames(card, result?.values?.functions);
-      const names = given.join("、");
-      if (lapsed) return line({ title: "权限到期了", sub: mine ? `需要时再叫${name}申请` : names, mark: "late", dim: true, footRight: `${day(result.expires_at)}到期` });
-      const footRight = result?.expires_at ? `${day(result.expires_at)}到期` : "";
-      if (answerer) return line({ title: `${who}同意了`, sub: names, footLeft: `来自 ${person(bot, resolve).site}`, footRight, extra: "revoke" });
-      if (mine) return line({ title: `${who}同意了`, sub: given.length < all.length ? `只同意了${names}` : `再叫${name}一声就去做`, mark: "ok", footRight });
-      return line({ title: `${name}有了 ${given.length} 项权限`, sub: names, mark: "ok" });
+      const until = result?.expires_at;
+      if (until && now >= Date.parse(until)) {
+        return line({ title: "权限已到期", sub: `${glue(name, "不能再")}${place && `在${place}`}使用：${given.join("、")}`, mark: "late", dim: true, footLeft: did("授权"), footRight: `${moment(until, now)} 到期` });
+      }
+      const single = given.length === 1;
+      const late = !!plan && !!result?.at && Date.parse(result.at) >= Date.parse(plan.until);
+      return line({
+        title: late ? "权限已获批，原操作已过期" : single ? `已授予${place}「${given[0]}」权限` : `已授予${place} ${given.length} 项权限`,
+        sub: late ? `${undone}。仍需要的话，${glue(`请${asker}`, "重新")} @${name}` : plan && fn ? `不等于已${fn}，看后续消息` : single ? "" : given.join("、"),
+        mark: "ok",
+        footLeft: did("授权"),
+        footRight: until ? `权限有效至 ${moment(until, now)}` : "长期有效",
+        extra: answerer ? "revoke" : void 0
+      });
     }
     case "rejected":
-      return over({ title: `${who}没有同意`, sub: answerer ? "24 小时内不会再来问" : "24 小时以后可以再问", mark: "no" });
+      return line({ title: "没有授权", sub: join(undone, "24 小时后可再申请"), mark: "no", dim: true, footLeft: did("答复") });
     case "expired":
-      return over(answerer ? { title: "过期了，没有答复", sub: list, mark: "late" } : { title: `${judge}没有答复`, sub: `需要时再叫${name}申请`, mark: "late" });
+      return line({ title: "申请无人答复，已过期", sub: join("没有新增权限", undone && `也${undone}`), mark: "late", dim: true, footRight: footRight || moment(card.expires_at, now) });
     case "revoked":
-      return line({ title: outsider ? `${name}的权限收回了` : `${who}收回了权限`, sub: `${name}做不了这些事了`, mark: "no", dim: true });
+      return line({ title: "权限已收回", sub: `${glue(name, "不能再")}${place && `在${place}`}${fn || "使用这些功能"}`, mark: "no", dim: true, footLeft: did("收回") });
     default:
-      return over({ title: "申请撤回了", sub: answerer ? "不用答复了" : list, mark: "no" });
+      return line({ title: "申请已撤回", sub: join("没有新增权限", undone && `也${undone}`), mark: "no", dim: true });
   }
 }
 
@@ -391,7 +447,7 @@ var KizunaCard = class extends Base {
       const again = key ? body.querySelector(`[data-key="${CSS.escape(key)}"]:not(:disabled)`) : null;
       (again ?? body).focus({ preventScroll: true });
     }
-    const next = [card.expires_at, card.result?.expires_at].map((at) => Date.parse(at ?? "")).filter((at) => at > now);
+    const next = [card.expires_at, card.continue?.until, card.result?.expires_at].map((at) => Date.parse(at ?? "")).filter((at) => at > now);
     if (next.length && Math.min(...next) - now < 2 ** 31) this.#timer = setTimeout(() => this.#render(), Math.min(...next) - now + 50);
   }
   #face(card) {
@@ -412,9 +468,10 @@ var KizunaCard = class extends Base {
         "div",
         { class: "head" },
         this.#face(card),
-        el("div", { role: "status" }, el("h3", {}, v.title), v.sub && el("p", { class: "sub" }, v.sub)),
-        extra ? this.#button(extra === "withdraw" ? "撤回" : "收回", "go small", extra, () => this.#send(`kizuna-${extra}`)) : v.mark && this.#mark(v.mark)
+        el("div", { role: "status" }, el("p", { class: "tag" }, v.tag), el("h3", {}, v.title), v.sub && el("p", { class: "sub" }, v.sub)),
+        v.mark && this.#mark(v.mark)
       ),
+      extra && el("div", { class: "acts one" }, this.#button(extra === "withdraw" ? "撤回申请" : "收回权限", "go", extra, () => this.#send(`kizuna-${extra}`))),
       el("p", { class: "error", role: "alert" }, this.#error)
     ];
   }
@@ -425,7 +482,9 @@ var KizunaCard = class extends Base {
     const image = card.image;
     const cover = card.kind === "confirm" && image?.url ? el("img", { class: "cover", src: image.url, alt: image.alt ?? "" }) : null;
     cover?.addEventListener("error", () => cover.remove(), { once: true });
-    const text = el("div", {}, el("h3", {}, v.title), v.sub && el("p", { class: "sub" }, v.sub));
+    const first = lead(card);
+    const body = card.blocks.filter((b) => b !== first && !this.#implied(card, b));
+    const text = el("div", {}, el("p", { class: "tag" }, v.tag), el("h3", {}, v.title), v.sub && el("p", { class: "sub" }, v.sub));
     const error = el("p", { class: "error", role: "alert" }, this.#error);
     const submit = (action) => {
       const why = action === "approve" ? invalid(card, this.#values) : "";
@@ -441,12 +500,18 @@ var KizunaCard = class extends Base {
       return a ? [this.#button(a.text, id === "approve" ? "go yes" : "go", id, () => submit(id))] : [];
     });
     return [
-      cover ?? el("div", { class: "head" }, this.#face(card), text),
-      cover && text,
-      ...card.blocks.map((b) => this.#block(b)),
+      cover,
+      text,
+      ...body.filter((b) => b.type === "text" && b.from).map((b) => this.#block(card, b)),
+      v.note && el("p", { class: "note" }, v.note),
+      ...body.filter((b) => !(b.type === "text" && b.from)).map((b) => this.#block(card, b)),
       error,
       el("div", { class: "acts" }, ...buttons)
     ];
+  }
+  /** 只申请一项功能时标题已经写明，不再让人勾选；提交时仍带上它。 */
+  #implied(card, b) {
+    return card.kind === "grant" && b.type === "checks" && b.id === "functions" && b.options?.length === 1;
   }
   #button(text, cls, key, on) {
     const b = el("button", { type: "button", class: cls, "data-key": key }, text);
@@ -454,7 +519,7 @@ var KizunaCard = class extends Base {
     b.addEventListener("click", on);
     return b;
   }
-  #block(b) {
+  #block(card, b) {
     const id = b.id ?? "";
     const set = (v) => {
       this.#values[id] = v;
@@ -465,9 +530,11 @@ var KizunaCard = class extends Base {
     };
     switch (b.type) {
       case "text":
+        if (card.kind === "confirm" && !b.from) return el("p", { class: "note" }, b.text ?? "");
         return el("p", { class: "say" }, b.from && el("small", {}, `${person(b.from, this.#resolveUser).name} 说`), b.text ?? "");
       case "fields":
-        return el("dl", {}, ...(b.items ?? []).flatMap(({ label, value }) => {
+        return el("dl", {}, ...(b.items ?? []).flatMap(({ label, value: raw, at }) => {
+          const value = at ? moment(at, Date.now()) : raw;
           const long = [...value].length > 60 || value.includes("\n");
           return [el("dt", { class: long ? "long" : null }, label), el("dd", long ? { class: "long", tabindex: "0", role: "group", "aria-label": label } : {}, value)];
         }));
