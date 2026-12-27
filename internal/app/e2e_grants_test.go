@@ -52,8 +52,11 @@ func newBotRig(t *testing.T) *botRig {
 		}
 		r.mirror = joined.LocalRoomID
 	}
-	a.activeMember(r.home, r.bot)
-	a.activeMember(r.home, r.member)
+	// 两站各自同步成员，都看到以后才能在任意一站以成员身份操作。
+	for _, u := range []string{r.bot, r.member} {
+		a.activeMember(r.home, u)
+		b.activeMember(r.mirror, u)
+	}
 	return r
 }
 
