@@ -455,14 +455,27 @@ func (e *Engine) refreshCapabilities(ctx context.Context) {
 	e.siteCaps, e.siteKnown = caps.Capabilities, true
 }
 
+// capabilityInterval 是站点正常时查询能力的间隔，capabilityRetryMax 是站点不可用时重试的最大间隔。
+const (
+	capabilityInterval = 5 * time.Minute
+	capabilityRetryMax = 15 * time.Second
+)
+
+// runCapabilityRefresh 定期查询站点能力。就绪检查沿用最近一次结果，因此失败后很快重试，
+// 站点重启完就能恢复就绪，不必等到下一次定期查询。
 func (e *Engine) runCapabilityRefresh(ctx context.Context) {
-	t := time.NewTicker(5 * time.Minute)
-	defer t.Stop()
-	for {
+	for failures := 0; ; {
+		delay := capabilityInterval
+		if e.SiteStatus() != nil {
+			failures++
+			delay = min(e.backoff(failures), capabilityRetryMax)
+		} else {
+			failures = 0
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
+		case <-time.After(delay):
 			e.refreshCapabilities(ctx)
 		}
 	}
