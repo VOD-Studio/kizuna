@@ -1,86 +1,132 @@
-# @violetjs/kizuna
+<p align="center">
+  <img src="https://raw.githubusercontent.com/VOD-Studio/kizuna/main/docs/assets/icon.svg" width="64" height="64" alt="Kizuna">
+</p>
+<h1 align="center">@violetjs/kizuna</h1>
+<p align="center"><strong>Let people choose what a bot can do, right in the conversation.</strong></p>
+<p align="center">
+  <a href="https://www.npmjs.com/package/@violetjs/kizuna"><img src="https://img.shields.io/npm/v/%40violetjs%2Fkizuna?color=3e63dd&label=npm" alt="npm version"></a>
+  <a href="https://github.com/VOD-Studio/kizuna/actions/workflows/ci.yml"><img src="https://github.com/VOD-Studio/kizuna/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/VOD-Studio/kizuna/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-52617a" alt="MIT license"></a>
+</p>
+<p align="center"><strong>English</strong> · <a href="https://github.com/VOD-Studio/kizuna/blob/main/packages/kizuna/README.zh-CN.md">简体中文</a></p>
 
-在任意网站的聊天里显示 [Kizuna](https://github.com/VOD-Studio/kizuna) 卡片：机器人向站长申请权限，或在执行一项功能前请人确认。
+![A light permission card lets a moderator allow pinning but not editing the group. A dark confirmation card asks whether to pin a specific message and notify members.](https://raw.githubusercontent.com/VOD-Studio/kizuna/main/docs/assets/kizuna-cards.png)
 
-`<kizuna-card>` 是标准的网页组件，不依赖框架，React、Vue 与普通网页都能用。它只负责显示和收集答复；身份核对、保存与发送由网站完成。
+`<kizuna-card>` is a native web component for [Kizuna](https://github.com/VOD-Studio/kizuna) chat messages. Use a **grant** card to ask “May I pin messages?” and a **confirm** card to ask “Pin this message for 24 hours?” Your site supplies the message and the signed-in viewer. The element renders the decision and emits DOM events. It makes no API calls to submit answers.
 
-```bash
-npm i @violetjs/kizuna
+[Try a card](#try-a-card) · [Connect your site](#connect-your-site) · [API](#api) · [Styling](#styling) · [Changelog](https://github.com/VOD-Studio/kizuna/blob/main/packages/kizuna/CHANGELOG.md)
+
+## Try a card
+
+```sh
+npm install @violetjs/kizuna
 ```
 
-## 用法
+Paste this into the browser entry point of a project such as Vite. Toggle **Notify members**, then choose **Pin**. The page shows the exact answer without contacting a server. You can change your choice and try again.
 
 ```js
 import '@violetjs/kizuna';
 
 const card = document.createElement('kizuna-card');
-card.card = message.content;        // kizuna.ext.card.create 消息的内容，原样传入
-card.fallback = message.fallback_text;
-card.bot = message.sender;          // 发送者的联邦地址
-card.viewer = { user: 'alice@site-a.example', siteAdmin: false }; // 没有登录时传 null
-card.resolveUser = (address) => ({ name: '…', avatar: '…', site: '…' });
+const output = document.createElement('pre');
+const user = 'lin@studio.example';
 
-card.addEventListener('kizuna-answer', (e) => {
-  const { action, values } = e.detail;
-  e.detail.waitUntil(postAnswer(message.id, { action, values }));
+card.bot = 'mori@notes.example';
+card.viewer = { user };
+card.card = {
+  version: 1,
+  kind: 'confirm',
+  title: 'Pin this message?',
+  requested_by: user,
+  answerers: { users: [user] },
+  expires_at: new Date(Date.now() + 30 * 60_000).toISOString(),
+  blocks: [
+    { type: 'fields', items: [
+      { label: 'Message', value: 'Meet at the north gate at 9 AM.' },
+      { label: 'Duration', value: '24 hours' },
+    ] },
+    { type: 'switch', id: 'notify', label: 'Notify members', value: true },
+  ],
+  actions: [{ id: 'reject', text: 'Cancel' }, { id: 'approve', text: 'Pin' }],
+};
+
+card.addEventListener('kizuna-answer', (event) => {
+  event.preventDefault(); // Local preview only: keep the card interactive.
+  const { action, values } = event.detail;
+  output.textContent = JSON.stringify({ action, values }, null, 2);
 });
-card.addEventListener('kizuna-withdraw', (e) => e.detail.waitUntil(withdraw(message.id)));
-card.addEventListener('kizuna-revoke', (e) => e.detail.waitUntil(revoke(message.id)));
+document.body.append(card, output);
 ```
 
-以上都是属性（property），不是 HTML 属性。任何一项变化都会重新显示；重复传入同一张卡片会保留正在填写的内容。
+The card supplies its own titles, field labels and button text. Built-in status messages, deadlines and validation hints are currently in Simplified Chinese.
 
-### React
+## Connect your site
 
-React 19 会自动按属性传入：
+For a `kizuna.ext.card.create` message, set `card.bot` to the sender's federated address, `card.fallback` to `message.fallback_text`, and `card.card` to `message.content`. Set `card.viewer` from the signed-in session. Keep the same element when the message is edited and assign the updated content to `card.card`.
 
-```tsx
-<kizuna-card
-  card={message.content}
-  bot={message.sender}
-  viewer={viewer}
-  resolveUser={resolveUser}
-  onkizuna-answer={(e) => e.detail.waitUntil(answer(e.detail))}
-/>
+Replace the preview listener with a submission handler. Here `cardId` is the **federated ID of the card message**. `/api/chat/card-answers` is an example endpoint **on your site**, not a Kizuna endpoint.
+
+```js
+function connectAnswer(card, cardId) {
+  card.addEventListener('kizuna-answer', ({ detail }) => {
+    const { action, values } = detail;
+    detail.waitUntil(
+      fetch('/api/chat/card-answers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ card_id: cardId, action, values }),
+      }).then((response) => {
+        if (!response.ok) throw new Error('Could not submit your answer. Try again.');
+      }),
+    );
+  });
+}
 ```
 
-### Vue
+Call `waitUntil` **synchronously** in the listener. If the promise rejects, the card shows the error and enables the buttons again. Success keeps them disabled until the result arrives in an edited message. Do not call `preventDefault()` in this handler.
 
-在编译选项里把 `kizuna-card` 设为自定义元素（`isCustomElement: (tag) => tag === 'kizuna-card'`），然后：
+Your server must verify the session and permission to answer before writing `kizuna.ext.card.answer` to the outbox. Never take the actor's identity from browser input or expose sidecar credentials. See the [site adapter contract](https://github.com/VOD-Studio/kizuna/blob/main/api/adapter/v1/openapi.yaml).
 
-```vue
-<kizuna-card :card.prop="message.content" :bot.prop="message.sender" :viewer.prop="viewer"
-  :resolveUser.prop="resolveUser" @kizuna-answer="onAnswer" />
+## API
+
+The package registers `<kizuna-card>` on import in a browser. It ships TypeScript declarations, including `KizunaCard`, `CardState`, `CardViewer` and `CardAnswerDetail`. Pass objects as **DOM properties**, not JSON attributes.
+
+| Property | Purpose |
+| --- | --- |
+| `card` | Version 1 card content. Use `kind: 'grant'` for permissions or `'confirm'` for one action. |
+| `bot` | Federated sender address, e.g. `mori@notes.example`. |
+| `viewer` | `{ user, siteAdmin?, canAnswer? }`. Use `null` for a read-only view. This controls presentation, not authorization. |
+| `resolveUser` | Optional `(address) => ({ name, avatar, site })` lookup. Return `null` to use the address. |
+| `fallback` | Plain text for unsupported card versions or blocks. No action buttons are shown. |
+| `answerable` | Read-only. Whether the viewer can answer the current card. |
+
+Use `text` and `fields` for context. `checks`, `choice`, `switch`, `number` and `input` collect values keyed by the block's `id`.
+
+| Event | What the site does |
+| --- | --- |
+| `kizuna-answer` | Submit `detail.action` (`approve` or `reject`) and optional `detail.values` with the card ID. |
+| `kizuna-withdraw` | Ask the server to withdraw a pending request via `POST /local/v1/cards/{card_id}/withdraw`. |
+| `kizuna-revoke` | Ask the server to revoke a grant via `POST /local/v1/cards/{card_id}/revoke`. |
+
+All three events bubble across the shadow boundary and expose `detail.waitUntil(promise)`. A rejected answer does not include field values.
+
+### React and Vue
+
+- **React 19:** import the package before rendering. In JSX use `onkizuna-answer={onAnswer}`; the event name includes the hyphen. A ref also works with `addEventListener`.
+- **Vue 3:** mark `kizuna-card` as a custom element with `compilerOptions.isCustomElement`. Bind `:card.prop="state"`, `:viewer.prop="viewer"` and `:resolveUser.prop="resolveUser"`, then listen with `@kizuna-answer="onAnswer"`.
+
+## Styling
+
+The element follows `color-scheme` and is at most **320px** wide. Add `wide` to remove the cap or set `theme="light"` or `theme="dark"` to override the inherited scheme.
+
+```css
+kizuna-card {
+  color-scheme: light dark;
+  --kizuna-accent: #3e63dd;
+}
 ```
 
-## 属性与事件
+The component derives readable tones from the accent. Override `--kizuna-paper`, `--kizuna-ink` and `--kizuna-muted` for the surface, body text and secondary text.
 
-| 属性 | 说明 |
-|---|---|
-| `card` | 消息内容（`CardState`），答复后由边车更新，其中带 `result` |
-| `bot` | 机器人的联邦地址，即消息发送者 |
-| `viewer` | `{ user, siteAdmin? }`；决定显示答复者、发起人还是其他成员的界面 |
-| `resolveUser` | 按联邦地址返回 `{ name, avatar?, site? }`；没有时显示地址里的名字 |
-| `fallback` | 消息的 `fallback_text`；遇到本版本不认识的卡片时只显示这段文字 |
-| `answerable` | 只读，当前查看者此刻能否答复 |
-
-| 事件 | 网站要做的事 |
-|---|---|
-| `kizuna-answer` | 核对登录状态，把 `card_id`、`action`、`values` 写成 `kizuna.ext.card.answer` 发件箱事件 |
-| `kizuna-withdraw` | 由后端调用边车的 `POST /local/v1/cards/{card_id}/withdraw` |
-| `kizuna-revoke` | 由后端调用边车的 `POST /local/v1/cards/{card_id}/revoke` |
-
-`e.detail.waitUntil(promise)` 期间按钮不能再点。成功后等更新过的 `card` 传入；失败时恢复按钮，并显示 `Error` 的 `message`。
-
-按钮是否出现只是界面提示。持有房间的边车会再核对一次答复者的身份。
-
-## 外观
-
-| CSS 变量 | 说明 |
-|---|---|
-| `--kizuna-accent` | 网站的颜色，只取色相与饱和度，深浅由组件决定，其余颜色都由它推算 |
-| `--kizuna-paper`、`--kizuna-ink`、`--kizuna-muted` | 可选，纸面、文字与次要文字的颜色 |
-
-深浅色跟随所在位置的 `color-scheme`；网站用类名切换主题时，设置 `theme="light"` 或 `theme="dark"`。卡片默认最宽 320 像素，加上 `wide` 属性后占满可用宽度。
-
-需要 Chrome 123、Safari 17.5 或 Firefox 128 以上的浏览器。
+**Browser support:** Chrome 123+, Safari 17.5+, Firefox 128+.  
+**License:** [MIT](https://github.com/VOD-Studio/kizuna/blob/main/LICENSE).
