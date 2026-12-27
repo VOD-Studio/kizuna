@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.2.1](https://github.com/VOD-Studio/kizuna/compare/v0.2.0...v0.2.1) (2026-12-27)
+
+
+### 新功能
+
+* **card:** 分开显示授予权限与确认执行 ([d06535a](https://github.com/VOD-Studio/kizuna/commit/d06535a3eba743c94852d18ea2a2f3f6cf622413))
+* **grants:** 分开显示授予权限与确认执行 ([fc4b89b](https://github.com/VOD-Studio/kizuna/commit/fc4b89b44ed7c679c781b2500065a51047060593))
+* **grants:** 卡片说明会不会接着办原要求 ([b938a61](https://github.com/VOD-Studio/kizuna/commit/b938a616824b0e45173555ca41f2e945d104a78d))
+
+
+### 问题修复
+
+* **federation:** 站点重启后尽快恢复就绪 ([82fa52b](https://github.com/VOD-Studio/kizuna/commit/82fa52b684a9717a4e5eba495b162214301e99bf))
+* **federation:** 站点重启后尽快恢复就绪 ([40d1b4d](https://github.com/VOD-Studio/kizuna/commit/40d1b4d181c24cc5ae5af88fc5c73ebaff9dfa44))
+
 ## [0.2.0](https://github.com/VOD-Studio/kizuna/compare/v0.1.4...v0.2.0) (2026-12-27)
 
 
