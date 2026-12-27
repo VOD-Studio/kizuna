@@ -643,3 +643,143 @@ func TestE2EMediaSHA256TamperThumbnailSafeHeadersAndDedicatedDomain(t *testing.T
 		t.Fatalf("media listener exposed /local/v1/status with status %d, want 404", respAdmin.StatusCode)
 	}
 }
+
+// TestE2EBotFileRoundTrip 验证跨站联邦房间中机器人成员双向收发文件：
+// 1. 持有方站点 A 上的机器人发送 file 媒体（application/pdf），镜像方站点 B 收到完整元数据并可通过代理下载；
+// 2. 镜像方站点 B 上的机器人发送 file 媒体（application/octet-stream），经持有方 A 定序后双方收到并可通过代理下载。
+func TestE2EBotFileRoundTrip(t *testing.T) {
+	a := newNode(t, "A", true)
+	b := newNode(t, "B", true)
+	a.configure(b)
+	b.configure(a)
+	allowed := []string{"application/pdf", "application/octet-stream", "text/markdown"}
+	a.cfg.Media.AllowedMIME = allowed
+	b.cfg.Media.AllowedMIME = allowed
+	a.start()
+	b.start()
+	t.Cleanup(func() { a.stop(); b.stop() })
+
+	alice := refsite.DefaultLocalUserID
+	if err := a.ref.AddLocalBot("bot-a", "Site A Bot"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.ref.AddLocalBot("bot-b", "Site B Bot"); err != nil {
+		t.Fatal(err)
+	}
+	fedRoom := a.federate()
+	a.setAccess(refsite.DefaultRoomID, adapterv1.RoomAccessPolicy{
+		JoinRule:     adapterv1.JoinRulePublic,
+		BotAdmission: true,
+	})
+	if err := a.ref.LocalJoinRoom(refsite.DefaultRoomID, alice, "bot-a", adapterv1.MemberRoleMember); err != nil {
+		t.Fatal(err)
+	}
+	code, errCode, joined := b.joinRoom("bot-b", fedRoom)
+	if code != http.StatusOK || joined.LocalRoomID == "" {
+		t.Fatalf("bot-b join = %d %s %+v", code, errCode, joined)
+	}
+	mirrorB := joined.LocalRoomID
+
+	eventually(t, "both bots active in room across A and B", func() error {
+		if m, err := a.member(refsite.DefaultRoomID, "bot-a"); err != nil || !m.Active || !m.IsBot {
+			return fmt.Errorf("bot-a on A: %+v %w", m, err)
+		}
+		if m, err := b.member(mirrorB, "bot-b"); err != nil || !m.Active || !m.IsBot {
+			return fmt.Errorf("bot-b on B: %+v %w", m, err)
+		}
+		if m, err := a.member(refsite.DefaultRoomID, b.user("bot-b")); err != nil || !m.Active || !m.IsBot {
+			return fmt.Errorf("bot-b shadow on A: %+v %w", m, err)
+		}
+		if m, err := b.member(mirrorB, a.user("bot-a")); err != nil || !m.Active || !m.IsBot {
+			return fmt.Errorf("bot-a shadow on B: %+v %w", m, err)
+		}
+		return nil
+	})
+
+	pdfBytes := []byte("%PDF-1.7 bot-a report bytes")
+	mdBytes := []byte("# Bot B Reply\nstatus: ok\n")
+	a.ref.PutLocalMedia("bot-a-pdf", "application/pdf", pdfBytes)
+	b.ref.PutLocalMedia("bot-b-md", "application/octet-stream", mdBytes)
+
+	payloadA, _ := json.Marshal(adapterv1.MediaMessageContent{
+		Caption: "report from bot-a",
+		Items: []adapterv1.MediaItem{{
+			MediaID:  "bot-a-pdf",
+			Kind:     adapterv1.MediaKindFile,
+			Name:     "report.pdf",
+			MimeType: "application/pdf",
+			Size:     int64(len(pdfBytes)),
+			SHA256:   e2eSHA256Hex(pdfBytes),
+		}},
+	})
+	if _, err := a.ref.LocalSendRichMessage(refsite.DefaultRoomID, "bot-a", "bot-file-a-1", adapterv1.EventMessageMedia, payloadA, "[文件] report.pdf", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	payloadB, _ := json.Marshal(adapterv1.MediaMessageContent{
+		Caption: "reply from bot-b",
+		Items: []adapterv1.MediaItem{{
+			MediaID:  "bot-b-md",
+			Kind:     adapterv1.MediaKindFile,
+			Name:     "reply.md",
+			MimeType: "application/octet-stream",
+			Size:     int64(len(mdBytes)),
+			SHA256:   e2eSHA256Hex(mdBytes),
+		}},
+	})
+	if _, err := b.ref.LocalSendRichMessage(mirrorB, "bot-b", "bot-file-b-1", adapterv1.EventMessageMedia, payloadB, "[文件] reply.md", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotOnB, gotOnA adapterv1.MediaMessageContent
+	eventually(t, "both sites receive both bot file messages", func() error {
+		recsB, err := b.allRecords(mirrorB)
+		if err != nil {
+			return err
+		}
+		recsA, err := a.allRecords(refsite.DefaultRoomID)
+		if err != nil {
+			return err
+		}
+		var foundAOnB, foundBOnA bool
+		for _, r := range recsB {
+			if r.EventType == adapterv1.EventMessageMedia && r.SenderFederationID == a.user("bot-a") {
+				if err := json.Unmarshal(r.Content, &gotOnB); err == nil && len(gotOnB.Items) == 1 {
+					foundAOnB = true
+				}
+			}
+		}
+		for _, r := range recsA {
+			if r.EventType == adapterv1.EventMessageMedia && r.SenderFederationID == b.user("bot-b") {
+				if err := json.Unmarshal(r.Content, &gotOnA); err == nil && len(gotOnA.Items) == 1 {
+					foundBOnA = true
+				}
+			}
+		}
+		if !foundAOnB || !foundBOnA {
+			return fmt.Errorf("waiting for bot files: foundAOnB=%v foundBOnA=%v (A=%d B=%d)", foundAOnB, foundBOnA, len(recsA), len(recsB))
+		}
+		return nil
+	})
+
+	checkDownload := func(label string, item adapterv1.MediaItem, wantName string, want []byte) {
+		t.Helper()
+		if item.Unavailable || item.Kind != adapterv1.MediaKindFile || item.Name != wantName || item.URL == "" {
+			t.Fatalf("%s metadata mismatch: %+v", label, item)
+		}
+		resp, err := http.Get(item.URL)
+		if err != nil {
+			t.Fatalf("%s GET proxy: %v", label, err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || string(raw) != string(want) {
+			t.Fatalf("%s download mismatch: status=%d got=%q want=%q", label, resp.StatusCode, string(raw), string(want))
+		}
+		if disp := resp.Header.Get("Content-Disposition"); !strings.HasPrefix(disp, "attachment") {
+			t.Errorf("%s expected attachment Content-Disposition, got %q", label, disp)
+		}
+	}
+	checkDownload("bot-a -> B", gotOnB.Items[0], "report.pdf", pdfBytes)
+	checkDownload("bot-b -> A", gotOnA.Items[0], "reply.md", mdBytes)
+}
