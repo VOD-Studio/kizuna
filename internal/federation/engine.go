@@ -181,7 +181,7 @@ func New(o Options) *Engine {
 	}
 	draftMaxBytes := o.DraftMaxBytes
 	if draftMaxBytes <= 0 {
-		draftMaxBytes = 16 << 10
+		draftMaxBytes = 48 << 10
 	}
 	knockTTL := o.KnockTTL
 	if knockTTL <= 0 {

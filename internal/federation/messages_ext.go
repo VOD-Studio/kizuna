@@ -316,7 +316,7 @@ func newDraftManager(maxFPS float64, maxBytes int) *draftManager {
 		maxFPS = 4
 	}
 	if maxBytes <= 0 {
-		maxBytes = 16 << 10
+		maxBytes = 48 << 10
 	}
 	return &draftManager{
 		minInterval: time.Duration(float64(time.Second) / maxFPS),
