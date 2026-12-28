@@ -672,6 +672,12 @@ type Card struct {
 	UpdatedAt time.Time
 }
 
+// OpenCardFilter 限定要关闭的卡片。零值选中房间内所有未了结的卡片。
+type OpenCardFilter struct {
+	Bot        string // 只选这个机器人的卡片。
+	RedactedID string // 被撤回的卡片本身，或以被撤消息为依据、仍在等人答复的操作。
+}
+
 // GrantRepo 保存机器人权限、执行记录与卡片（ADR-0019）；只有持有方写入。
 type GrantRepo interface {
 	PutGrant(ctx context.Context, g Grant) error
@@ -696,8 +702,8 @@ type GrantRepo interface {
 	ListCallBots(ctx context.Context) ([]string, error)
 	PutCard(ctx context.Context, c Card) error
 	GetCard(ctx context.Context, id string) (Card, error)
-	// ListOpenCards 返回房间里尚无结果的卡片。
-	ListOpenCards(ctx context.Context, roomID string) ([]Card, error)
+	// ListOpenCards 返回房间里符合条件且尚无结果的卡片。
+	ListOpenCards(ctx context.Context, roomID string, filter OpenCardFilter) ([]Card, error)
 	// ListExpiredCards 返回到期仍未答复的卡片。
 	ListExpiredCards(ctx context.Context, now time.Time) ([]Card, error)
 	// ListDueCards 返回已答复、等待执行且退避已到期的卡片。

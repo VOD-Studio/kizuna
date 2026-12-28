@@ -244,16 +244,13 @@ func closeText(c adapterv1.CardContent, r adapterv1.CardResult) string {
 	return text
 }
 
-// withdrawCards 以 withdrawn 关闭房间里符合条件的未了结卡片；match 为 nil 时关闭全部。
-func (e *Engine) withdrawCards(ctx context.Context, tx store.Tx, room *store.Room, match func(store.Card) bool, now time.Time) error {
-	open, err := tx.ListOpenCards(ctx, room.ID)
+// withdrawCards 以 withdrawn 关闭房间里符合条件的未了结卡片。
+func (e *Engine) withdrawCards(ctx context.Context, tx store.Tx, room *store.Room, filter store.OpenCardFilter, now time.Time) error {
+	open, err := tx.ListOpenCards(ctx, room.ID, filter)
 	if err != nil {
 		return err
 	}
 	for _, c := range open {
-		if match != nil && !match(c) {
-			continue
-		}
 		if len(open) > 1 {
 			// 同一轮里关闭审批卡时可能已联动关闭了确认卡。
 			cur, err := tx.GetCard(ctx, c.ID)
@@ -271,19 +268,19 @@ func (e *Engine) withdrawCards(ctx context.Context, tx store.Tx, room *store.Roo
 	return nil
 }
 
-// followCards 在持有方定序一个事件之后处理它对卡片的影响：答复、撤回卡片消息与机器人离开。
+// followCards 在定序事务内处理答复、撤回原消息或卡片、机器人离开，避免旧卡再被确认。
 func (e *Engine) followCards(ctx context.Context, tx store.Tx, room *store.Room, ev protocol.Event, now time.Time) error {
 	switch ev.Type {
 	case adapterv1.EventExtCardAnswer:
 		return e.takeCardAnswer(ctx, tx, room, ev, now)
 	case adapterv1.EventMessageRedact:
-		if c, ok := decodeContent[adapterv1.MessageRedactPayload](ev); ok {
-			return e.withdrawCards(ctx, tx, room, func(card store.Card) bool { return card.ID == c.TargetFederationID }, now)
+		if c, ok := decodeContent[adapterv1.MessageRedactPayload](ev); ok && c.TargetFederationID != "" {
+			return e.withdrawCards(ctx, tx, room, store.OpenCardFilter{RedactedID: c.TargetFederationID}, now)
 		}
 	case adapterv1.EventMemberLeave, adapterv1.EventMemberKick:
 		// 两种内容都以 target 指出离开的成员。
-		if c, ok := decodeContent[adapterv1.GovernanceMemberPayload](ev); ok {
-			return e.withdrawCards(ctx, tx, room, func(card store.Card) bool { return card.Bot == c.TargetFederationID }, now)
+		if c, ok := decodeContent[adapterv1.GovernanceMemberPayload](ev); ok && c.TargetFederationID != "" {
+			return e.withdrawCards(ctx, tx, room, store.OpenCardFilter{Bot: c.TargetFederationID}, now)
 		}
 	}
 	return nil

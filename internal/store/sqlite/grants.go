@@ -163,8 +163,19 @@ func (t *txn) GetCard(ctx context.Context, id string) (store.Card, error) {
 	return scanCard(t.tx.QueryRowContext(ctx, `SELECT `+cardColumns+` FROM cards WHERE card_id = ?`, id))
 }
 
-func (t *txn) ListOpenCards(ctx context.Context, roomID string) ([]store.Card, error) {
-	return queryAll(ctx, t, scanCard, `SELECT `+cardColumns+` FROM cards WHERE room_id = ? AND status IN ('pending', 'answering') ORDER BY created_at, card_id`, roomID)
+func (t *txn) ListOpenCards(ctx context.Context, roomID string, filter store.OpenCardFilter) ([]store.Card, error) {
+	query := `SELECT ` + cardColumns + ` FROM cards WHERE room_id = ? AND status IN ('pending', 'answering')`
+	args := []any{roomID}
+	if filter.Bot != "" {
+		query += ` AND bot = ?`
+		args = append(args, filter.Bot)
+	}
+	if filter.RedactedID != "" {
+		// 审批通过后，主卡已答复，操作仍是 pending。只取主卡，关闭时会联动本人确认卡。
+		query += ` AND card_id IN (SELECT ? UNION ALL SELECT card_id FROM bot_calls WHERE message_id = ? AND status = 'pending')`
+		args = append(args, filter.RedactedID, filter.RedactedID)
+	}
+	return queryAll(ctx, t, scanCard, query+` ORDER BY created_at, card_id`, args...)
 }
 
 func (t *txn) ListExpiredCards(ctx context.Context, now time.Time) ([]store.Card, error) {

@@ -161,6 +161,40 @@ func TestE2EBotGrantDelegatedAdministrator(t *testing.T) {
 	r.expectMuted(true)
 }
 
+func TestE2EBotGrantRequestRedactedWhileConfirming(t *testing.T) {
+	r := newBotRig(t)
+	mute := []string{"member.mute"}
+	r.a.ref.SetBuiltinBotFunctions(mute, mute, nil)
+	grant := r.ask(mute...)
+	r.answer(r.a, r.owner, grant, adapterv1.CardApprove, nil)
+	r.card(r.b, grant, adapterv1.CardApproved)
+
+	// 同一句话的两项操作分别等审批和等本人确认。另一句话不受影响。
+	req := r.memberRequest()
+	waiting := r.submitCall(req, http.StatusOK)
+	approved := r.submitCall(req, http.StatusOK)
+	r.answer(r.a, r.owner, approved.CardID, adapterv1.CardApprove, nil)
+	personal := r.confirmationFor(req.MessageID)
+	other := r.memberRequest()
+	kept := r.submitCall(other, http.StatusOK)
+	if err := r.b.ref.LocalRedactMessage(r.mirror, "spammer", req.MessageID, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{waiting.CardID, approved.CardID, personal} {
+		r.card(r.a, id, adapterv1.CardWithdrawn)
+		r.card(r.b, id, adapterv1.CardWithdrawn)
+	}
+	req.ID = approved.ID
+	if got := r.submitCall(req, http.StatusOK); got.Status != string(adapterv1.CardWithdrawn) {
+		t.Fatalf("withdrawn request = %+v", got)
+	}
+	r.expectMuted(false)
+	r.answer(r.a, r.owner, kept.CardID, adapterv1.CardApprove, nil)
+	r.answer(r.b, "spammer", r.confirmationFor(other.MessageID), adapterv1.CardApprove, nil)
+	r.card(r.a, kept.CardID, adapterv1.CardDone)
+	r.expectMuted(true)
+}
+
 func TestE2EBotGrantRemovedWhileConfirming(t *testing.T) {
 	r := newBotRig(t)
 	mute := []string{"member.mute"}

@@ -77,7 +77,7 @@ func (e *Engine) sequenceFor(ctx context.Context, tx store.Tx, room store.Room, 
 	}
 	if ev.Type == adapterv1.EventRoomUnfederated {
 		// 归档后不能再定序，先了结还没有结果的卡片。
-		if err := e.withdrawCards(ctx, tx, &room, nil, now); err != nil {
+		if err := e.withdrawCards(ctx, tx, &room, store.OpenCardFilter{}, now); err != nil {
 			return protocol.Event{}, false, err
 		}
 	}

@@ -426,7 +426,7 @@ func (e *Engine) commitTransfer(ctx context.Context, tr store.Transfer, prepared
 			return err // 参与服务器在准备后变化：下一轮以新的列表重新确认。
 		}
 		// 新持有方不接手卡片，移交前了结。
-		if err := e.withdrawCards(ctx, tx, &room, nil, now); err != nil {
+		if err := e.withdrawCards(ctx, tx, &room, store.OpenCardFilter{}, now); err != nil {
 			return err
 		}
 		members, err := tx.ListMembers(ctx, room.ID, true)
