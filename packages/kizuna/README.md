@@ -16,6 +16,8 @@
 
 [Try a card](#try-a-card) · [Connect your site](#connect-your-site) · [API](#api) · [Styling](#styling) · [Changelog](https://github.com/VOD-Studio/kizuna/blob/main/packages/kizuna/CHANGELOG.md)
 
+A `confirm` card with `answerers.site_admin` requests one-time approval from the host. Approval does not execute the action: the original speaker must answer a separate confirmation card. Pass each card and its updates through unchanged, including `require_origin_admin` and `delegate.<function>` switches.
+
 ## Try a card
 
 ```sh

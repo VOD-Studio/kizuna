@@ -16,7 +16,7 @@ export interface CardView {
   /** `open` 显示全部内容与按钮，`line` 收成一行。 */
   layout: 'open' | 'line';
   /** 说明这是授予权限还是确认执行，两种卡片不能混淆。 */
-  tag: '权限申请' | '执行确认';
+  tag: '权限申请' | '单次审批' | '执行确认';
   title: string;
   sub: string;
   /** 只在 `open` 时出现：现在答复会发生什么。 */
@@ -62,6 +62,7 @@ const glue = (name: string, rest: string): string => (/[\w.)]$/.test(name) ? `${
 
 export function canAnswer(card: CardState, viewer?: CardViewer | null): boolean {
   if (!viewer) return false;
+  if (card.kind === 'confirm' && card.answerers.site_admin && viewer.user === card.requested_by) return false;
   if (viewer.canAnswer || card.answerers.users?.includes(viewer.user)) return true;
   return !!viewer.siteAdmin && !!card.answerers.site_admin && domainOf(viewer.user) === card.answerers.site_admin;
 }
@@ -135,6 +136,18 @@ export function cardView(card: CardState, bot: string, viewer: CardViewer | null
 
   if (card.kind === 'confirm') {
     const asker = called(card.requested_by) || '发起人';
+    if (card.answerers.site_admin && (status === 'pending' || status === 'answering')) {
+      const owner = viewer && domainOf(viewer.user) === card.answerers.site_admin ? '站长' : '对方站长';
+      const judge = card.answerers.users?.length ? `群主或${owner}` : owner;
+      if (status === 'answering') {
+        return line({ tag: '单次审批', title: '已答复，等待最终结果', sub: '本人确认后才能执行', mark: 'wait', footLeft: asked });
+      }
+      return line({
+        tag: '单次审批', layout: answerer ? 'open' : 'line', title: card.title,
+        sub: answerer ? `${glue(asker, '发起')}，不会授予长期权限` : `等${judge}审批，还没有执行`,
+        footLeft: '批准后仍须发起人确认', footRight: `${moment(card.expires_at, now)} 前`,
+      });
+    }
     const plain = card.title.replace(/[？?]$/, '');
     const fn = card.function ?? '';
     const kept = fn ? `${glue(name, '的')}${fn}权限仍保留` : `${glue(name, '的')}权限仍保留`;
@@ -205,10 +218,13 @@ export function cardView(card: CardState, bot: string, viewer: CardViewer | null
         return line({ title: '权限已到期', sub: `${glue(name, '不能再')}${place && `在${place}`}使用：${given.join('、')}`, mark: 'late', dim: true, footLeft: did('授权'), footRight: `${moment(until, now)} 到期` });
       }
       const single = given.length === 1;
+      const delegated = result?.values?.functions;
+      const delegatedNames = Array.isArray(delegated) ? functionNames(card, delegated.filter((id) => result?.values?.[`delegate.${id}`] === true)) : [];
+      const delegation = delegatedNames.length ? `已委托 ${domainOf(bot)} 站长指挥：${delegatedNames.join('、')}` : '';
       const late = !!plan && !!result?.at && Date.parse(result.at) >= Date.parse(plan.until);
       return line({
         title: late ? '权限已获批，原操作已过期' : single ? `已授予${place}「${given[0]}」权限` : `已授予${place} ${given.length} 项权限`,
-        sub: late ? `${undone}。仍需要的话，${glue(`请${asker}`, '重新')} @${name}` : plan && fn ? `不等于已${fn}，看后续消息` : single ? '' : given.join('、'),
+        sub: join(late ? `${undone}。仍需要的话，${glue(`请${asker}`, '重新')} @${name}` : plan && fn ? `不等于已${fn}，看后续消息` : single ? '' : given.join('、'), delegation),
         mark: 'ok', footLeft: did('授权'), footRight: until ? `权限有效至 ${moment(until, now)}` : '长期有效', extra: answerer ? 'revoke' : undefined,
       });
     }

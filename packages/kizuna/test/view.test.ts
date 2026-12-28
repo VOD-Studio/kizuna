@@ -71,6 +71,18 @@ describe('权限申请', () => {
 });
 
 describe('执行确认', () => {
+  it('单次审批不能由发起人替自己批准，批准动作也不是执行完成', () => {
+    const approval = muteConfirm({ answerers: { users: [OWNER.user], site_admin: 'site-b.example' } });
+    expect(see(approval, ASKER)).toMatchObject({ layout: 'line', tag: '单次审批', sub: '等群主或对方站长审批，还没有执行' });
+    expect(see(approval, OWNER)).toMatchObject({ layout: 'open', left: '批准后仍须发起人确认' });
+    expect(canAnswer({ ...approval, requested_by: OWNER.user }, OWNER)).toBe(false);
+    expect(see({ ...approval, result: { status: 'answering' } }, ASKER)).toMatchObject({ sub: '本人确认后才能执行' });
+  });
+
+  it('仅显示本次勾选且明确委托的功能', () => {
+    const values = { functions: ['message.redact'], 'delegate.message.redact': true, 'delegate.member.kick': true };
+    expect(see(grant({ result: { status: 'approved', values } }), OTHER).sub).toBe('已委托 site-a.example 站长指挥：撤回消息');
+  });
   it('只有叫机器人的人能答复，其他人知道还没有执行', () => {
     expect(see(muteConfirm(), ASKER)).toMatchObject({ layout: 'open', tag: '执行确认', title: '禁言「路过」1 小时？', sub: '原因：连续发广告', left: '等阿禾确认', right: `${clock(30)} 前` });
     expect(see(muteConfirm(), OWNER)).toMatchObject({ layout: 'line', title: '禁言「路过」1 小时', sub: '等阿禾确认，还没有执行', left: '只有阿禾能确认', extra: undefined });

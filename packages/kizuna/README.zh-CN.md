@@ -16,6 +16,8 @@
 
 [试一张卡片](#试一张卡片) · [接入网站](#接入网站) · [接口](#接口) · [外观](#外观) · [更新日志](https://github.com/VOD-Studio/kizuna/blob/main/packages/kizuna/CHANGELOG.md)
 
+含 `answerers.site_admin` 的 `confirm` 卡片是单次审批。群主或持有方站长批准后，发起人还要在另一张卡上确认。原样传递两张卡及其更新，包括 `require_origin_admin` 和 `delegate.<功能名>` 开关。
+
 ## 试一张卡片
 
 ```sh

@@ -69,6 +69,8 @@ export interface CardState {
   actions: CardAction[];
   answerers: { users?: string[]; site_admin?: string };
   requested_by?: string;
+  /** 委托操作还需来源站在本人确认时复查站长身份。 */
+  require_origin_admin?: boolean;
   expires_at: string;
   reply_to?: string;
   /** 申请的范围；仅权限申请。 */
