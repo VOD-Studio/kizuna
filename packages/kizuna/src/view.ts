@@ -187,6 +187,7 @@ export function cardView(card: CardState, bot: string, viewer: CardViewer | null
           : `原来的${fn}要求已过期。现在授权只对以后有效，不会补做这次${fn}。`) : undefined;
         return line({
           layout: 'open', title: card.title, sub: `只授予权限，不会立刻${fn || '执行'}`, note: next,
+          extra: canWithdraw(card, bot, viewer) ? 'withdraw' : undefined,
           footLeft: `来自 ${person(bot, resolve).site}`, footRight: `${until}答复`,
         });
       }

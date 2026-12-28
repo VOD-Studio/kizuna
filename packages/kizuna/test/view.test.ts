@@ -31,6 +31,7 @@ describe('权限申请', () => {
   it('其他人看到等谁，发起人可以撤回', () => {
     expect(see(muteGrant(), OTHER)).toMatchObject({ layout: 'line', title: '等群主或站长授权', sub: '本群 · 禁言', left: '阿禾发起的', extra: undefined });
     expect(see(muteGrant(), ASKER)).toMatchObject({ title: '等群主或对方站长授权', left: '你发起的', extra: 'withdraw' });
+    expect(see(muteGrant({ requested_by: LIN.user }), LIN)).toMatchObject({ layout: 'open', extra: 'withdraw' });
     expect(see(grant({ scope: 'site' }), null)).toMatchObject({ title: '等对方站长授权', sub: '全部聊天室 · 撤回消息、请人离开' });
   });
 

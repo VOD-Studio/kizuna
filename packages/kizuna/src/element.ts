@@ -255,6 +255,7 @@ export class KizunaCard extends Base {
       ...body.filter((b) => !(b.type === 'text' && b.from)).map((b) => this.#block(card, b)),
       error,
       el('div', { class: 'acts' }, ...buttons),
+      v.extra === 'withdraw' && el('div', { class: 'acts one' }, this.#button('撤回申请', 'go', 'withdraw', () => this.#send('kizuna-withdraw'))),
     ];
   }
 

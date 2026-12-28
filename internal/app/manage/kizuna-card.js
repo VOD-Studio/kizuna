@@ -246,6 +246,7 @@ function cardView(card, bot, viewer, resolve, now) {
           title: card.title,
           sub: `只授予权限，不会立刻${fn || "执行"}`,
           note: next,
+          extra: canWithdraw(card, bot, viewer) ? "withdraw" : void 0,
           footLeft: `来自 ${person(bot, resolve).site}`,
           footRight: `${until}答复`
         });
@@ -506,7 +507,8 @@ var KizunaCard = class extends Base {
       v.note && el("p", { class: "note" }, v.note),
       ...body.filter((b) => !(b.type === "text" && b.from)).map((b) => this.#block(card, b)),
       error,
-      el("div", { class: "acts" }, ...buttons)
+      el("div", { class: "acts" }, ...buttons),
+      v.extra === "withdraw" && el("div", { class: "acts one" }, this.#button("撤回申请", "go", "withdraw", () => this.#send("kizuna-withdraw")))
     ];
   }
   /** 只申请一项功能时标题已经写明，不再让人勾选；提交时仍带上它。 */
