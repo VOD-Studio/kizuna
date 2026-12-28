@@ -406,7 +406,7 @@ func TestGoTypesMatchOpenAPISchemas(t *testing.T) {
 			if !field.IsExported() || field.Anonymous {
 				continue
 			}
-			jsonName, omitempty := parseJSONTag(field.Tag.Get("json"))
+			jsonName, optional := parseJSONTag(field.Tag.Get("json"))
 			if jsonName == "" || jsonName == "-" {
 				t.Errorf("Go struct %s.%s missing explicit json tag", name, field.Name)
 				continue
@@ -419,10 +419,10 @@ func TestGoTypesMatchOpenAPISchemas(t *testing.T) {
 				continue
 			}
 
-			wantRequired := !omitempty
+			wantRequired := !optional
 			gotRequired := requiredSet[jsonName]
 			if wantRequired != gotRequired {
-				t.Errorf("required mismatch on %s.%s: OpenAPI required=%v, Go omitempty=%v", name, jsonName, gotRequired, omitempty)
+				t.Errorf("required mismatch on %s.%s: OpenAPI required=%v, Go optional=%v", name, jsonName, gotRequired, optional)
 			}
 
 			verifyFieldType(t, name+"."+jsonName, field.Type, prop)
@@ -514,7 +514,7 @@ func parseJSONTag(tag string) (string, bool) {
 		return "", false
 	}
 	parts := strings.Split(tag, ",")
-	return parts[0], slices.Contains(parts[1:], "omitempty")
+	return parts[0], slices.Contains(parts[1:], "omitempty") || slices.Contains(parts[1:], "omitzero")
 }
 
 func schemaTypeName(v any) string {

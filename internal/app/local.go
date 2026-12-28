@@ -15,6 +15,9 @@ import (
 	"github.com/VOD-Studio/kizuna/internal/site"
 )
 
+// PathPeerGrantRelease 由本站机器人交还已获准的对端权限。
+const PathPeerGrantRelease = PathPeerGrants + "/release"
+
 // 本地接口路径；只在内网监听，与适配接口共用同一共享密钥。
 const (
 	PathPush            = "/local/v1/outbox/push"
@@ -120,6 +123,7 @@ func (a *App) localRoutes() http.Handler {
 	mux.HandleFunc("GET "+PathPeerGrants, a.auth(a.handlePeerGrants(a.engine.PeerGrants)))
 	mux.HandleFunc("PUT "+PathPeerGrants, a.auth(a.handleRequestPeerGrants))
 	mux.HandleFunc("DELETE "+PathPeerGrants, a.auth(a.handlePeerGrants(a.engine.WithdrawPeerGrants)))
+	mux.HandleFunc("POST "+PathPeerGrantRelease, a.auth(a.handleReleasePeerGrants))
 	mux.HandleFunc("GET "+PathBotGrants, a.auth(a.handleListBotGrants))
 	mux.HandleFunc("PUT "+PathBotGrants, a.auth(a.handleSetBotGrant))
 	mux.HandleFunc("POST "+PathBotGrantDecide, a.auth(a.handleDecideBotGrant))

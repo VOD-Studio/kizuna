@@ -108,7 +108,8 @@ type Site struct {
 	knockResults     map[string]adapterv1.KnockResultRequest
 	// botCommands 按本地用户 ID 保存机器人接受的命令。
 	botCommands map[string][]adapterv1.BotCommand
-	// botFunctions 是开放给机器人的功能，按登记顺序排列。
+	// botPolicy 保存内置允许清单；botFunctions 按登记顺序保存自定义功能。
+	botPolicy    adapterv1.BotFunctionListResponse
 	botFunctions []botFunction
 
 	// callMu 保证同一 call_id 的功能只执行一次；执行时可能回调站点自身的方法，因此不能与 mu 共用。
@@ -219,6 +220,10 @@ func New(opts Options) *Site {
 		knockResults:     make(map[string]adapterv1.KnockResultRequest),
 		botCommands:      make(map[string][]adapterv1.BotCommand),
 		botResults:       make(map[string]adapterv1.BotFunctionResult),
+		botPolicy: adapterv1.BotFunctionListResponse{Builtins: []string{
+			adapterv1.BotFunctionMemberKick, adapterv1.BotFunctionMemberMute, adapterv1.BotFunctionMessageRedact,
+			adapterv1.BotFunctionRoomUpdate, adapterv1.BotFunctionRoomPins,
+		}},
 	}
 
 	// 预置一个可登录的普通本地用户与一个本地群房间，便于开箱即跑一致性套件。

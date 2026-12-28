@@ -204,6 +204,13 @@ func (c *Client) WithdrawBotGrants(ctx context.Context, peer, bot, room string) 
 	return resp, err
 }
 
+// ReleaseBotGrants 向持有方交还所选功能的授权。
+func (c *Client) ReleaseBotGrants(ctx context.Context, peer, bot string, req protocol.GrantReleaseRequest) (protocol.GrantState, error) {
+	var resp protocol.GrantState
+	err := c.do(ctx, peer, http.MethodPost, grantPath(bot)+"/release", nil, req, &resp)
+	return resp, err
+}
+
 // CallBotFunction 请对端执行一项已获准的功能，或查询同一次执行的状态。
 func (c *Client) CallBotFunction(ctx context.Context, peer, bot string, req protocol.CallRequest) (protocol.CallState, error) {
 	var resp protocol.CallState

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 
 	adapterv1 "github.com/VOD-Studio/kizuna/adapter/v1"
@@ -111,6 +112,26 @@ func (a *App) handleRequestPeerGrants(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	state, perr := a.engine.RequestPeerGrants(r.Context(), r.PathValue("local_user_id"), req)
+	if perr != nil {
+		writeProtocolError(w, perr)
+		return
+	}
+	writeJSON(w, http.StatusOK, state)
+}
+
+func (a *App) handleReleasePeerGrants(w http.ResponseWriter, r *http.Request) {
+	var req federation.PeerGrantRelease
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, "invalid grant release", false)
+		return
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, "invalid grant release", false)
+		return
+	}
+	state, perr := a.engine.ReleasePeerGrants(r.Context(), r.PathValue("local_user_id"), req)
 	if perr != nil {
 		writeProtocolError(w, perr)
 		return

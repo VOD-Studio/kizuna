@@ -37,6 +37,15 @@ func (s *Site) SetSiteAdmin(localUserID string, admin bool) error {
 	return nil
 }
 
+// SetBuiltinBotFunctions 更新内置能力与可选策略；nil 或空的 builtins 都显式关闭所有内置能力。
+func (s *Site) SetBuiltinBotFunctions(builtins, approval, delegation []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.botPolicy = adapterv1.BotFunctionListResponse{
+		Builtins: append([]string{}, builtins...), Approval: slices.Clone(approval), Delegation: slices.Clone(delegation),
+	}
+}
+
 // AddBotFunction 登记一项开放给机器人的功能；同名的替换原来的。
 func (s *Site) AddBotFunction(f adapterv1.BotFunction, h BotFunctionHandler) {
 	s.mu.Lock()
@@ -97,11 +106,12 @@ func (s *Site) LocalAnswerCard(roomID, actorLocalUserID, cardFedID, action strin
 func (s *Site) handleListBotFunctions(w http.ResponseWriter, _ *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	items := make([]adapterv1.BotFunction, 0, len(s.botFunctions))
+	list := s.botPolicy
+	list.Items = make([]adapterv1.BotFunction, 0, len(s.botFunctions))
 	for _, f := range s.botFunctions {
-		items = append(items, f.BotFunction)
+		list.Items = append(list.Items, f.BotFunction)
 	}
-	writeJSON(w, http.StatusOK, adapterv1.BotFunctionListResponse{Items: items})
+	writeJSON(w, http.StatusOK, list)
 }
 
 // botFunctionCall 解析请求并核对功能、确认者与房间；失败时已写出响应。
@@ -122,8 +132,8 @@ func (s *Site) botFunctionCall(w http.ResponseWriter, r *http.Request) (adapterv
 		writeError(w, http.StatusNotFound, adapterv1.ErrorCodeNotFound, "function not found", false)
 		return req, botFunction{}, false
 	}
-	if st, ok := s.users[req.ActorLocalUserID]; !ok || st.user.IsShadow || !st.user.CanLogin {
-		writeError(w, http.StatusForbidden, adapterv1.ErrorCodeForbidden, "actor is not a local user", false)
+	if st, ok := s.users[req.ActorLocalUserID]; !ok || st.user.IsShadow || st.user.IsBot || !st.user.CanLogin {
+		writeError(w, http.StatusForbidden, adapterv1.ErrorCodeForbidden, "actor is not a local human user", false)
 		return req, botFunction{}, false
 	}
 	if _, ok := s.rooms[req.LocalRoomID]; !ok {

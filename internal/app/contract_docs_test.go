@@ -225,8 +225,10 @@ func TestDocsCoverCapabilitiesEventsAndEndpoints(t *testing.T) {
 			t.Errorf("local endpoint %s is not documented", names[name])
 		}
 	}
-	siteFacing := []string{"PathPush", "PathFederate", "PathUnfederate", "PathRoomTransfer", "PathRoomContinue", "PathRoomTombstone",
-		"PathRoomJoin", "PathRoomKnock", "PathDirectory", "PathDMOpen", "PathEphemeral", "PathProfilesRefresh"}
+	siteFacing := []string{
+		"PathPush", "PathFederate", "PathUnfederate", "PathRoomTransfer", "PathRoomContinue", "PathRoomTombstone",
+		"PathRoomJoin", "PathRoomKnock", "PathDirectory", "PathDMOpen", "PathEphemeral", "PathProfilesRefresh",
+	}
 	var site []string
 	for _, r := range local {
 		_, path, _ := strings.Cut(r, " ")
@@ -435,7 +437,7 @@ func TestProtocolBodyExamplesMatchTypes(t *testing.T) {
 		"### 归属移交":                                      {protocol.TransferRequest{}, protocol.TransferResponse{}},
 		"### 房间目录":                                      {protocol.DirectoryResponse{}},
 		"### 机器人命令":                                     {protocol.BotCommandsResponse{}},
-		"### 机器人权限":                                     {protocol.GrantRequest{}, protocol.GrantState{}, protocol.CallRequest{}, protocol.CallState{}},
+		"### 机器人权限":                                     {protocol.GrantRequest{}, protocol.GrantReleaseRequest{}, protocol.GrantState{}, protocol.CallRequest{}, protocol.CallState{}},
 		"### 对接申请":                                      {protocol.PeeringRequest{}, protocol.PeeringResponse{}},
 		"### `POST /_kizuna/v1/dm/open` 请求与响应":          {protocol.DMOpenRequest{}, protocol.DMOpenResponse{}},
 	}

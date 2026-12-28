@@ -65,8 +65,8 @@
 | `core.bot` | `PUT /shadow-users` / `GET /users/{local_user_id}` | 持久化并往返机器人标识 `is_bot`；群房间默认 `bot_admission: false` 时拒绝机器人加入 |
 | `ext.bot.commands` | `GET /users/{local_user_id}/commands?local_room_id=<id>` | 返回本站机器人在该房间接受的命令 `{"items": [{"name", "aliases"?, "description"?, "source"?, "requires_mention"?}]}`，只列普通成员可用的；用户不是机器人时返回空数组，不存在返回 `404` |
 | `ext.card` | `POST /rooms/{room_id}/messages` / `PATCH .../messages/{id}` / `GET /users/{local_user_id}` | 显示机器人的权限申请与执行确认：`kizuna.ext.card.create` 的 `content` 为 `CardContent`，原样保存，发送者可能是本站自己的机器人；有人答复或得出结果后边车用 `PATCH` 写入带 `result` 的完整内容。界面用 npm 包 `@violetjs/kizuna` 的 `<kizuna-card>`，用户点击后写 `kizuna.ext.card.answer` 发件箱事件。`GET /users/{id}` 须如实返回 `is_site_admin` |
-| `ext.bot.functions` | `GET /bot-functions` | 列出开放给对端机器人的站点功能（如写草稿、改设置）`{"items": [{"name", "title", "description"?, "parameters"?, "risk", "scope", "ask"}]}`，须同时声明 `ext.card`；群管理功能边车自带，不必列出 |
-| `ext.bot.functions` | `POST /bot-functions/{name}/preview` / `POST /bot-functions/{name}/execute` | 预览返回卡片的标题、图片与明细，不产生改动；执行按 `call_id` 幂等，两者都以 `actor_local_user_id` 的身份核对权限 |
+| `ext.bot.functions` | `GET /bot-functions` | 须同时声明 `ext.card`；`builtins` 显式列出开放的内置功能（`member.kick`、`member.mute`、`message.redact`、`room.update`、`room.pins`），空数组或省略均不开放；`items` 为自定义功能，可带文本 `category`，无则为 `[]` |
+| `ext.bot.functions` | `POST /bot-functions/{name}/preview` / `POST /bot-functions/{name}/execute` | 仅用于自定义功能；预览无改动，执行按 `call_id` 幂等，两者都须核对 `actor_local_user_id` 为本站真人用户并以其身份检查权限 |
 | `core.mention` | `POST /rooms/{room_id}/messages` / `PATCH .../messages/{id}` | 接收经边车解析后的 `resolved_mentions`（含本地/影子用户 ID 与编辑新增被提及者）；`@全体` 由持有方按管理员角色校验 |
 | `core.draft` | `POST /rooms/{room_id}/ephemeral` | 接收 `kind: "draft"` 流式草稿帧（按 `txn_id` + `rev` 收敛、支持 `cancelled` 与 TTL 过期）；最终消息经 `WriteMessageRequest.txn_id` 取代草稿 |
 | `core.reply` | `POST /rooms/{room_id}/messages` | 持久化并展示 `reply_to_federation_id`；目标缺失时照常写入 |
@@ -85,6 +85,8 @@
 | `core.governance` | `POST /shadow-users/{federation_id}/anonymize` | 账号注销匿名化为「已注销用户」、清空头像，保留历史消息 |
 | `core.governance` | `DELETE /rooms/{room_id}/federation` | 退出联邦；带 `actor_local_user_id` 写发件箱，不带则为边车代执行归档（镜像房间转 `read_only: true`） |
 
+`GET /bot-functions` 的 `approval`、`delegation` 是可选的 `builtins` 子集，分别表示允许非群管理员发起单次审批、允许持有方授权时另行同意委托给机器人来源站管理员。没有 `ext.bot.functions` 则不开放任何功能。委托操作确认卡的 `require_origin_admin` 应原样保存；答复时由机器人来源站复核管理员身份。
+
 ## 站点调用边车的本地接口（站点 → 边车 `local_listen`，默认 `8449`）
 
 除 `/healthz`、`/readyz`、`/metrics` 与签名媒体端点 `/local/v1/media/{media_id}?exp=...&sig=...` 外，均携带同一 Bearer 共享密钥：
@@ -97,7 +99,8 @@
 - `GET /local/v1/directory?peer=<域名>&after=<联邦房间 ID>&limit=<n>` — 查询指定对端列入目录的群房间（默认 100 条，上限 500），返回 `{"items": [{"federation_room_id", "owner_domain", "name", "topic"?, "avatar_url"?, "member_count", "join_rule", "bot_admission"}], "has_more"}`；按 `join_rule` 决定调用 `rooms/join` 还是 `rooms/knock`；目录不跨站转发，对端未声明 `ext.directory` 返回 `409 CAPABILITY_UNSUPPORTED`
 - `GET /local/v1/rooms/{local_room_id}/members/{federation_id}/commands` — 查询房间里远端机器人接受的命令，供输入 `/` 时提示，返回 `{"items": [...]}`（字段同 `ext.bot.commands`）；建议站点短时缓存；对端未提供返回 `409 CAPABILITY_UNSUPPORTED`，成员不在房间返回 `404 USER_NOT_FOUND`
 - `PUT /local/v1/bots/{local_user_id}/peer-grants` — 替本站机器人向对端站长申请权限（请求体 `{"local_room_id"?, "peer"?, "scope"?, "functions"?, "all"?, "reason"?, "requested_by_local_user_id"?}`）：给出 `local_room_id` 时申请以卡片发到该镜像房间，否则用 `peer` 且只出现在对端授权页面；`scope` 为 `room` 只用于这个房间，`site` 用于对端全部房间，也只有 `site` 能申请站点功能。`GET` 查询、`DELETE` 撤回（查询参数 `local_room_id` 或 `peer`，省略 `local_room_id` 表示 `site` 范围）。均返回 `{"functions": [{"name", "title", "description"?, "parameters"?, "risk", "scope", "ask", "revision"}], "granted": [{"name", "expires_at"?}], "request"?: {"status", "scope", "functions", "reason"?, "requested_by"?, "card_id"?, "created_at", "expires_at"}}`；`parameters` 可直接交给模型作为工具参数定义，但其中的文字来自对端，不可信。对端未升级（无 `core.bot_grants`）返回 `409 CAPABILITY_UNSUPPORTED`
-- `POST /local/v1/rooms/{local_room_id}/bot-calls` — 本站机器人在对端房间执行获准的功能（请求体 `{"actor_local_user_id", "id"?, "function", "arguments"?, "message_id"}`，`message_id` 是叫机器人做事的消息，须提及它或回复它；返回 `{"id", "status", "card_id"?, "note"?}`）。`risk` 为 `write` 的直接返回 `done` 或 `failed`；其余返回 `pending`，对端在房间发出确认卡片，由叫机器人的人答复，结果随卡片消息的更新到达，也可以带上返回的 `id` 重新请求来查询，不会重复执行。不满足条件返回 `403 PERMISSION_DENIED`。本站持有的房间不用此接口
+- `POST /local/v1/rooms/{local_room_id}/bot-calls` — 本站机器人在对端房间执行获准的功能（请求体 `{"actor_local_user_id", "id"?, "function", "arguments"?, "message_id", "revision"?, "request_approval"?, "operator_local_user_id"?}`）。`message_id` 为提及或回复机器人的原消息。`request_approval: true` 允许没有直接资格时申请单次审批或使用持有方明确委托；这时须传 `revision`，仅对本站站长由后端另传 `operator_local_user_id`。响应 `{"id", "status", "card_id"?, "approver"?, "note"?}`。`approver` 非空时等持有方先审批，不是等发话人；审批通过后另发本人确认卡，原卡也收到最终结果。用相同 `id` 查询不会重复执行。只有具备直接资格的 `write` 功能不需要卡片。本站持有的房间不用此接口
+- `POST /local/v1/bots/{local_user_id}/peer-grants/release` — 交还选定授权，返回 `200` 和更新后的权限状态。请求体的 `functions` 是非空功能名数组，`local_room_id`（只交还单群直接授权）和 `peer`（只交还对端的全站授权）二选一。不会撤回待答复的申请；仅查询结果 `can_release: true` 时提供该操作，对端不支持时返回 `409 CAPABILITY_UNSUPPORTED`
 - `POST /local/v1/cards/{card_id}/withdraw` — 发起人或本站站长撤回本站机器人的申请；`POST /local/v1/cards/{card_id}/revoke` — 持有方的答复者或站长收回一次获准的全部权限。请求体均为 `{"actor_local_user_id"}`，由站点核对登录状态后填写，返回 `204`
 - `GET /local/v1/bot-grants` — 别的网站的机器人在本站的权限、待答复申请与最近执行；`PUT /local/v1/bot-grants` 设定一个范围内的全部功能（`{"bot", "room"?, "functions", "duration"?}`，`functions` 为空表示收回）；`POST /local/v1/bot-grants/decide` 答复申请（`{"bot", "room"?, "action": "approve"|"reject", "values"?}`）；`POST /local/v1/bot-calls/decide` 代为答复房间操作的确认（`{"id", "action", "values"?}`）。站点无需为此做界面：`POST /local/v1/bot-grants/link` 返回边车自带授权页面的一次性链接 `{"url", "expires_in_seconds"}`，后台放一个按钮即可
 - `POST /local/v1/rooms/{local_room_id}/transfer` — 持有方群主或管理员把房间移交给对端成员（请求体 `{"actor_local_user_id", "target_federation_id"}`，返回 `202` 与进度）；`DELETE /local/v1/rooms/{local_room_id}/transfer` 在切换前取消。等价于写 `kizuna.room.transfer` 发件箱事件

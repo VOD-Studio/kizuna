@@ -68,6 +68,7 @@ location /_kizuna/           { proxy_pass http://kizuna:8448; client_max_body_si
 | 站点 → 边车 | `GET http://kizuna:8449/local/v1/directory?peer=<域名>&after=<联邦房间 ID>&limit=<n>` | 查询指定对端列入目录的群房间（默认 100 条，上限 500），返回 `{"items": [{"federation_room_id", "owner_domain", "name", "topic"?, "avatar_url"?, "member_count", "join_rule", "bot_admission"}], "has_more"}`；对端未提供目录返回 `409 CAPABILITY_UNSUPPORTED`，不是已对接的对端返回 `403 PEER_NOT_ALLOWED` |
 | 站点 → 边车 | `GET http://kizuna:8449/local/v1/rooms/{local_room_id}/members/{federation_id}/commands` | 查询房间里远端机器人接受的命令，返回 `{"items": [{"name", "aliases"?, "description"?, "source"?, "requires_mention"?}]}`；对端未提供返回 `409 CAPABILITY_UNSUPPORTED`，成员不在房间返回 `404 USER_NOT_FOUND` |
 | 站点 → 边车 | `GET`、`PUT`、`DELETE http://kizuna:8449/local/v1/bots/{local_user_id}/peer-grants` | 替本站机器人向对端站长查询、申请或撤回权限；给出 `local_room_id` 时申请以卡片发到该镜像房间，否则用 `peer` |
+| 站点 → 边车 | `POST http://kizuna:8449/local/v1/bots/{local_user_id}/peer-grants/release` | 为本站机器人交还请求体 `functions` 列出的授权；用 `local_room_id` 指定单群直接授权，或用 `peer` 指定全站授权（二选一）。返回更新后的权限状态；`can_release: false` 表示对端不支持交还 |
 | 站点 → 边车 | `POST http://kizuna:8449/local/v1/rooms/{local_room_id}/bot-calls` | 本站机器人在对端房间执行获准的功能；需要确认的返回 `pending`，结果随卡片消息的更新到达 |
 | 站点 → 边车 | `POST http://kizuna:8449/local/v1/cards/{card_id}/withdraw`、`/local/v1/cards/{card_id}/revoke` | 发起人撤回申请、答复者收回授权 |
 | 站点 → 边车 | `POST http://kizuna:8449/local/v1/rooms/{local_room_id}/transfer`、`.../continue`、`.../tombstone` | 归属移交、续建与归档，请求体与返回见下文「移交房间归属」与「续建持有方失联的房间」；站点也可以改为写发件箱事件 `kizuna.room.transfer`、`kizuna.room.continue`、`kizuna.room.tombstone` |
@@ -152,7 +153,9 @@ kizuna peers approve --config /etc/kizuna/config.yaml --domain site-b.example
 
 ### 允许别的网站的机器人帮忙管理
 
-机器人进入你的房间后可以申请踢人、禁言、撤回、置顶和改群资料；站点登记了功能时，还可以申请使用那些功能。同意之前它什么也做不了；同意之后，也只有叫它的人自己有权限做的事它才会做，会影响成员或站点的操作每次还要先由叫它的人确认。
+**升级前先改适配器**：同时声明 `ext.card` 和 `ext.bot.functions`。例如 `GET /bot-functions` 返回 `{"builtins":["member.mute"],"approval":["member.mute"],"delegation":["member.mute"],"items":[]}`，就只开放禁言。旧站点没列出 `builtins` 的标准功能不再开放。更新策略会改变功能版本，原授权须重申；升级前未完成的旧确认不能续用。
+
+普通成员可以发起申请。用 `POST /local/v1/rooms/{local_room_id}/bot-calls` 时带上清单中的 `revision` 和 `request_approval: true`。没有群管资格时，默认由持有方按 `approval` 逐次审批，再由发话人确认。只有在信任机器人来源站核验站长身份时，才在授权卡上额外打开指定功能的委托开关。来源站此时可传入发话人的 `operator_local_user_id`，边车复查站长资格、原消息与授权，仍须发话人确认。站点业务不接受委托。
 
 申请以卡片出现在聊天室里，可以只同意其中几项，并选择 7 天（默认）、30 天或一直有效。只管这一个房间的群管理功能由群主或站长同意，其余只有站长能同意。以后新增的功能不包含在已有的同意里。
 

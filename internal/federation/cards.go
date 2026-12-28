@@ -153,16 +153,7 @@ func (e *Engine) closeCard(ctx context.Context, tx store.Tx, room *store.Room, c
 	}
 	r.Note = singleLine(r.Note, maxNoteBytes)
 	r.At = optionalTime(now.UTC().Truncate(time.Second))
-	ev := protocol.Event{
-		ID: fedid.NewEventID(e.domain, now), Type: adapterv1.EventExtCardClose, Room: room.ID, Sender: card.Bot, OriginTS: now.UnixMilli(),
-		Content:      mustJSON(adapterv1.CardCloseContent{CardID: card.ID, CardResult: r}),
-		FallbackText: closeText(content, r),
-	}
-	if err := e.appendEvent(ctx, tx, room, &ev, now); err != nil {
-		return err
-	}
-	card.Status, card.UpdatedAt = string(r.Status), now
-	if err := tx.PutCard(ctx, card); err != nil {
+	if err := e.publishCardResult(ctx, tx, room, card, content, r, now); err != nil {
 		return err
 	}
 	if r.Status == adapterv1.CardRevoked {
@@ -186,8 +177,40 @@ func (e *Engine) closeCard(ctx context.Context, tx store.Tx, room *store.Room, c
 		}
 		return err
 	}
+	if call.ConfirmationID != "" {
+		// 两张卡共用一次操作：拒绝、过期、撤回任一张也会终止另一张。
+		otherID := call.CardID
+		if card.ID == otherID {
+			otherID = call.ConfirmationID
+		}
+		other, err := tx.GetCard(ctx, otherID)
+		if err != nil {
+			return err
+		}
+		otherContent, err := cardContent(other)
+		if err != nil {
+			return err
+		}
+		r.AnsweredBy = other.AnsweredBy
+		if err := e.publishCardResult(ctx, tx, room, other, otherContent, r, now); err != nil {
+			return err
+		}
+	}
 	call.Status, call.Note, call.UpdatedAt = string(r.Status), r.Note, now
 	return tx.PutBotCall(ctx, call)
+}
+
+func (e *Engine) publishCardResult(ctx context.Context, tx store.Tx, room *store.Room, card store.Card, content adapterv1.CardContent, r adapterv1.CardResult, now time.Time) error {
+	ev := protocol.Event{
+		ID: fedid.NewEventID(e.domain, now), Type: adapterv1.EventExtCardClose, Room: room.ID, Sender: card.Bot, OriginTS: now.UnixMilli(),
+		Content:      mustJSON(adapterv1.CardCloseContent{CardID: card.ID, CardResult: r}),
+		FallbackText: closeText(content, r),
+	}
+	if err := e.appendEvent(ctx, tx, room, &ev, now); err != nil {
+		return err
+	}
+	card.Status, card.UpdatedAt = string(r.Status), now
+	return tx.PutCard(ctx, card)
 }
 
 // closeText 是结果事件的回退文本，须能脱离卡片单独读懂。
@@ -221,15 +244,22 @@ func closeText(c adapterv1.CardContent, r adapterv1.CardResult) string {
 	return text
 }
 
-// withdrawCards 以 withdrawn 关闭房间里符合条件的未了结卡片；match 为 nil 时关闭全部。
-func (e *Engine) withdrawCards(ctx context.Context, tx store.Tx, room *store.Room, match func(store.Card) bool, now time.Time) error {
-	open, err := tx.ListOpenCards(ctx, room.ID)
+// withdrawCards 以 withdrawn 关闭房间里符合条件的未了结卡片。
+func (e *Engine) withdrawCards(ctx context.Context, tx store.Tx, room *store.Room, filter store.OpenCardFilter, now time.Time) error {
+	open, err := tx.ListOpenCards(ctx, room.ID, filter)
 	if err != nil {
 		return err
 	}
 	for _, c := range open {
-		if match != nil && !match(c) {
-			continue
+		if len(open) > 1 {
+			// 同一轮里关闭审批卡时可能已联动关闭了确认卡。
+			cur, err := tx.GetCard(ctx, c.ID)
+			if err != nil {
+				return err
+			}
+			if cur.Status != c.Status {
+				continue
+			}
 		}
 		if err := e.closeCard(ctx, tx, room, c, adapterv1.CardResult{Status: adapterv1.CardWithdrawn}, now); err != nil {
 			return err
@@ -238,19 +268,19 @@ func (e *Engine) withdrawCards(ctx context.Context, tx store.Tx, room *store.Roo
 	return nil
 }
 
-// followCards 在持有方定序一个事件之后处理它对卡片的影响：答复、撤回卡片消息与机器人离开。
+// followCards 在定序事务内处理答复、撤回原消息或卡片、机器人离开，避免旧卡再被确认。
 func (e *Engine) followCards(ctx context.Context, tx store.Tx, room *store.Room, ev protocol.Event, now time.Time) error {
 	switch ev.Type {
 	case adapterv1.EventExtCardAnswer:
 		return e.takeCardAnswer(ctx, tx, room, ev, now)
 	case adapterv1.EventMessageRedact:
-		if c, ok := decodeContent[adapterv1.MessageRedactPayload](ev); ok {
-			return e.withdrawCards(ctx, tx, room, func(card store.Card) bool { return card.ID == c.TargetFederationID }, now)
+		if c, ok := decodeContent[adapterv1.MessageRedactPayload](ev); ok && c.TargetFederationID != "" {
+			return e.withdrawCards(ctx, tx, room, store.OpenCardFilter{RedactedID: c.TargetFederationID}, now)
 		}
 	case adapterv1.EventMemberLeave, adapterv1.EventMemberKick:
 		// 两种内容都以 target 指出离开的成员。
-		if c, ok := decodeContent[adapterv1.GovernanceMemberPayload](ev); ok {
-			return e.withdrawCards(ctx, tx, room, func(card store.Card) bool { return card.Bot == c.TargetFederationID }, now)
+		if c, ok := decodeContent[adapterv1.GovernanceMemberPayload](ev); ok && c.TargetFederationID != "" {
+			return e.withdrawCards(ctx, tx, room, store.OpenCardFilter{Bot: c.TargetFederationID}, now)
 		}
 	}
 	return nil
@@ -297,11 +327,14 @@ func (e *Engine) validateCardAnswer(ctx context.Context, tx store.Tx, room store
 // mayAnswer 判断事件的发送者此刻能否答复卡片。权限申请里列出的是群主，失去群主身份后不能再答复。
 func mayAnswer(ctx context.Context, tx store.Tx, room store.Room, c adapterv1.CardContent, ev protocol.Event, domain string) (bool, error) {
 	m, err := tx.GetMember(ctx, room.ID, ev.Sender)
-	if errors.Is(err, store.ErrNotFound) || (err == nil && !m.Active) {
+	if errors.Is(err, store.ErrNotFound) || (err == nil && (!m.Active || m.IsBot)) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
+	}
+	if c.Kind == adapterv1.CardKindConfirm && c.Answerers.SiteAdmin != "" && ev.Sender == c.RequestedBy {
+		return false, nil
 	}
 	if c.Answerers.SiteAdmin == domain && ev.SiteAdmin && fedid.Domain(ev.Sender) == domain {
 		return true, nil
@@ -309,7 +342,7 @@ func mayAnswer(ctx context.Context, tx store.Tx, room store.Room, c adapterv1.Ca
 	if !slices.Contains(c.Answerers.Users, ev.Sender) {
 		return false, nil
 	}
-	return c.Kind != adapterv1.CardKindGrant || m.Role == string(adapterv1.MemberRoleOwner), nil
+	return c.Answerers.SiteAdmin == "" || (m.Domain == domain && m.Role == string(adapterv1.MemberRoleOwner)), nil
 }
 
 // takeCardAnswer 采用一次已核对的答复：权限申请当场了结，执行确认交给后台执行。
@@ -352,6 +385,9 @@ func (e *Engine) answerCard(ctx context.Context, tx store.Tx, room *store.Room, 
 	if err != nil {
 		return err
 	}
+	if call.Authority == authorityApproval && card.ID == call.CardID {
+		return e.confirmApprovedCall(ctx, tx, room, card, content, call, now)
+	}
 	if call.Arguments, err = mergeArguments(call.Arguments, a.Values); err != nil {
 		return err
 	}
@@ -371,6 +407,9 @@ func (e *Engine) localCardAnswer(ctx context.Context, ev adapterv1.OutboxEvent) 
 	u, err := e.site.GetLocalUser(ctx, ev.ActorLocalUserID)
 	if err != nil {
 		return siteError(err)
+	}
+	if err := e.checkDelegatedAnswer(ctx, ev, u.IsSiteAdmin && !u.IsShadow && !u.IsBot); err != nil {
+		return err
 	}
 	fallback := ev.FallbackText
 	if strings.TrimSpace(fallback) == "" {
