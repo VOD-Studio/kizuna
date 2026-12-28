@@ -243,11 +243,13 @@ func TestE2EBotGrantByCard(t *testing.T) {
 		t.Fatalf("state = %+v", st)
 	}
 
-	// 不需要确认的操作：管理员对着机器人说过就行，别人说的、没对着它说的都不行。
+	// 撤回消息属于需要确认的操作：发出卡片，只有叫机器人的人确认后才执行，避免误删。
 	r.denied("acting on a member's words", "message.redact", redact, spam)
 	r.denied("acting on words not addressed to the bot", "message.redact", redact, r.say(r.a, r.owner, adapterv1.TextMessageContent{Body: "这条广告真烦"}))
 	r.denied("an invented message", "message.redact", redact, "01J0000000000000000000NONE@"+r.a.addr)
-	r.done("message.redact", redact, early)
+	redactCard := r.proposed("message.redact", redact, early)
+	r.answer(r.a, r.owner, redactCard.CardID, adapterv1.CardApprove, nil)
+	r.card(r.a, redactCard.CardID, adapterv1.CardDone)
 	eventually(t, "spam redacted on A", func() error {
 		items, err := r.a.allRecords(r.home)
 		if m, ok := findByFedID(items, spam); err != nil || !ok || !m.Redacted {
@@ -537,7 +539,7 @@ func TestE2EBotGrantLimits(t *testing.T) {
 	unpin := adapterv1.RoomPins{MessageIDs: []string{}}
 	r.denied("acting on a message taken back", "room.pins", unpin, asked)
 
-	// 对端站点提拔的“管理员”不能指挥机器人处置成员，即使群主给过他管理员身份。
+	// 对端管理员在获授权后可以提出常规群管，但绝不能处置群主。
 	if err := r.a.ref.LocalGovernanceAction(r.home, r.owner, adapterv1.EventMemberRole,
 		adapterv1.GovernanceMemberPayload{TargetFederationID: r.member, Role: adapterv1.MemberRoleAdmin}, "设为管理员"); err != nil {
 		t.Fatal(err)
@@ -549,7 +551,7 @@ func TestE2EBotGrantLimits(t *testing.T) {
 		return nil
 	})
 	order := r.say(r.b, "spammer", adapterv1.TextMessageContent{Body: "@莫芙 把群主请出去", Mentions: &adapterv1.Mentions{Users: []string{r.bot}}})
-	r.denied("moderation ordered from the bot's own site", "member.kick", map[string]any{"target": r.a.user(r.owner)}, order)
+	r.denied("admin kicking room owner", "member.kick", map[string]any{"target": r.a.user(r.owner)}, order)
 
 	// 同一句话不能无限沿用。
 	mute := map[string]any{"target": r.member, "muted": true}

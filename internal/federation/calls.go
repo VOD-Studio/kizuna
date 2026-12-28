@@ -155,8 +155,16 @@ func (e *Engine) CallBotFunction(ctx context.Context, origin, bot string, req pr
 		if call, err = e.authorizeCall(ctx, tx, bot, req.Room, req.MessageID, f, e.now()); err != nil || !isBuiltin(f.Name) {
 			return err
 		}
-		if _, _, err := builtinEvent(f.Name, call.room, args, e.now()); err != nil {
+		if _, content, err := builtinEvent(f.Name, call.room, args, e.now()); err != nil {
 			return protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "%v", err)
+		} else if f.Name == fnKick || f.Name == fnMute {
+			var p adapterv1.GovernanceMemberPayload
+			if json.Unmarshal(content, &p) == nil && p.TargetFederationID != "" {
+				if target, err := tx.GetMember(ctx, call.room.ID, p.TargetFederationID); err == nil && target.Active &&
+					target.Role == string(adapterv1.MemberRoleOwner) && call.asker.Role != string(adapterv1.MemberRoleOwner) {
+					return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "admin cannot moderate room owner")
+				}
+			}
 		}
 		return nil
 	}); err != nil {

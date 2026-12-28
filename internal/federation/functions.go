@@ -38,9 +38,6 @@ const (
 	maxEditableParameters = 19
 	// maxMuteMinutes 是按时长禁言的上限（一年）。
 	maxMuteMinutes = 365 * 24 * 60
-	// muteRevision 是禁言没有 minutes 参数时的版本。minutes 只是截止时间的另一种写法，不扩大权限，
-	// 因此沿用原来的版本，已有的授权继续有效。以后真正改变禁言能做的事时必须换掉它。
-	muteRevision = "5ddfc74c8907"
 )
 
 var (
@@ -77,19 +74,19 @@ var builtinFunctions = func() []adapterv1.BotFunction {
 		{
 			Name: fnKick, Title: "请人离开", Description: "把人请出聊天室，之后还能再进来",
 			Parameters: object([]string{"target"}, map[string]adapterv1.ParameterSchema{"target": user, "reason": text("原因", 512)}),
-			Risk:       adapterv1.FunctionRiskDanger, Scope: adapterv1.FunctionScopeRoom, Ask: adapterv1.FunctionAskLocalAdmin,
+			Risk:       adapterv1.FunctionRiskDanger, Scope: adapterv1.FunctionScopeRoom, Ask: adapterv1.FunctionAskRoomAdmin,
 		},
 		{
 			Name: fnMute, Title: "禁言", Description: "让人暂时不能说话，也可以解除",
 			Parameters: object([]string{"target", "muted"}, map[string]adapterv1.ParameterSchema{
 				"target": user, "muted": {Type: "boolean", Title: "禁言", Description: "false 表示解除"}, "muted_until": until, "minutes": minutes, "reason": text("原因", 512),
 			}),
-			Risk: adapterv1.FunctionRiskConfirm, Scope: adapterv1.FunctionScopeRoom, Ask: adapterv1.FunctionAskLocalAdmin,
+			Risk: adapterv1.FunctionRiskConfirm, Scope: adapterv1.FunctionScopeRoom, Ask: adapterv1.FunctionAskRoomAdmin,
 		},
 		{
 			Name: fnRedact, Title: "撤回消息", Description: "撤回聊天室里的消息",
 			Parameters: object([]string{"target"}, map[string]adapterv1.ParameterSchema{"target": message, "reason": text("原因", 512)}),
-			Risk:       adapterv1.FunctionRiskWrite, Scope: adapterv1.FunctionScopeRoom, Ask: adapterv1.FunctionAskRoomAdmin,
+			Risk:       adapterv1.FunctionRiskConfirm, Scope: adapterv1.FunctionScopeRoom, Ask: adapterv1.FunctionAskRoomAdmin,
 		},
 		{
 			Name: fnPins, Title: "置顶消息", Description: "更换置顶的消息",
@@ -107,7 +104,6 @@ var builtinFunctions = func() []adapterv1.BotFunction {
 	for i := range fs {
 		fs[i].Revision = functionRevision(fs[i])
 	}
-	fs[1].Revision = muteRevision
 	return fs
 }()
 
