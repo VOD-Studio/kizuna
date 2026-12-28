@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.3.0](https://github.com/VOD-Studio/kizuna/compare/v0.2.2...v0.3.0) (2026-12-28)
+
+
+### ⚠ BREAKING CHANGES
+
+* **federation:** 按持有站策略审批和交还机器人权限
+* **adapter:** 由持有站显式声明机器人可申请的功能
+
+### 新功能
+
+* **adapter:** 由持有站显式声明机器人可申请的功能 ([4885ecb](https://github.com/VOD-Studio/kizuna/commit/4885ecb7c170169044f365e91a904e9b52ba1007))
+* **card:** 区分单次审批和发起人确认 ([13e631d](https://github.com/VOD-Studio/kizuna/commit/13e631d2c63febb4d850bf829aebe1f303a0f9fc))
+* **federation:** 按持有站策略审批和交还机器人权限 ([f8e5945](https://github.com/VOD-Studio/kizuna/commit/f8e5945edc814134d8bd28527bfb5b0f2991b115))
+
+
+### 问题修复
+
+* **federation:** 在指令撤回时关闭待答复的操作卡 ([acba7af](https://github.com/VOD-Studio/kizuna/commit/acba7af41586c77a61cb1accb62c079cc851da8d))
+
 ## [0.2.2](https://github.com/VOD-Studio/kizuna/compare/v0.2.1...v0.2.2) (2026-12-28)
 
 
