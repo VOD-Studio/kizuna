@@ -104,7 +104,7 @@ type Options struct {
 	ProfileRefreshTTL time.Duration
 	// DraftMaxFPS 是流式草稿出站节流上限（帧/秒），默认 4。
 	DraftMaxFPS float64
-	// DraftMaxBytes 是流式草稿累计全文上限（字节），默认 16 KiB。
+	// DraftMaxBytes 是流式草稿累计全文上限（字节），默认 48 KiB。
 	DraftMaxBytes int
 	// Limits 是持有方内容字节上限配置（默认 0 不设限，ADR-0011）。
 	Limits config.Limits
