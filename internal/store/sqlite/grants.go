@@ -10,9 +10,9 @@ import (
 )
 
 const (
-	grantColumns       = `bot, room_id, function, revision, display_name, decided_by, card_id, expires_at, updated_at`
+	grantColumns       = `bot, room_id, function, revision, display_name, decided_by, card_id, expires_at, updated_at, delegated, grant_id`
 	grantTicketColumns = `bot, room_id, display_name, functions, reason, requested_by, card_id, status, created_at, expires_at, updated_at`
-	botCallColumns     = `call_id, bot, room_id, function, arguments, message_id, asked_by, card_id, status, summary, note, created_at, updated_at`
+	botCallColumns     = `call_id, bot, room_id, function, arguments, message_id, asked_by, card_id, status, summary, note, created_at, updated_at, grant_id, authority, confirmation_id`
 	cardColumns        = `card_id, room_id, bot, content, status, action, answered_by, answer_values, expires_at, next_at, created_at, updated_at`
 )
 
@@ -41,7 +41,7 @@ func scanGrant(row scanner) (store.Grant, error) {
 		g                store.Grant
 		expires, updated int64
 	)
-	if err := row.Scan(&g.Bot, &g.RoomID, &g.Function, &g.Revision, &g.DisplayName, &g.DecidedBy, &g.CardID, &expires, &updated); err != nil {
+	if err := row.Scan(&g.Bot, &g.RoomID, &g.Function, &g.Revision, &g.DisplayName, &g.DecidedBy, &g.CardID, &expires, &updated, &g.Delegated, &g.ID); err != nil {
 		return store.Grant{}, notFound(err)
 	}
 	g.ExpiresAt, g.UpdatedAt = fromMillis(expires), fromMillis(updated)
@@ -69,7 +69,7 @@ func scanBotCall(row scanner) (store.BotCall, error) {
 		c                store.BotCall
 		created, updated int64
 	)
-	if err := row.Scan(&c.ID, &c.Bot, &c.RoomID, &c.Function, &c.Arguments, &c.MessageID, &c.AskedBy, &c.CardID, &c.Status, &c.Summary, &c.Note, &created, &updated); err != nil {
+	if err := row.Scan(&c.ID, &c.Bot, &c.RoomID, &c.Function, &c.Arguments, &c.MessageID, &c.AskedBy, &c.CardID, &c.Status, &c.Summary, &c.Note, &created, &updated, &c.GrantID, &c.Authority, &c.ConfirmationID); err != nil {
 		return store.BotCall{}, notFound(err)
 	}
 	c.CreatedAt, c.UpdatedAt = fromMillis(created), fromMillis(updated)
@@ -89,8 +89,8 @@ func scanCard(row scanner) (store.Card, error) {
 }
 
 func (t *txn) PutGrant(ctx context.Context, g store.Grant) error {
-	_, err := t.tx.ExecContext(ctx, `INSERT OR REPLACE INTO bot_grants (`+grantColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		g.Bot, g.RoomID, g.Function, g.Revision, g.DisplayName, g.DecidedBy, g.CardID, millis(g.ExpiresAt), millis(g.UpdatedAt))
+	_, err := t.tx.ExecContext(ctx, `INSERT OR REPLACE INTO bot_grants (`+grantColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, hex(randomblob(16)))`,
+		g.Bot, g.RoomID, g.Function, g.Revision, g.DisplayName, g.DecidedBy, g.CardID, millis(g.ExpiresAt), millis(g.UpdatedAt), g.Delegated)
 	return err
 }
 
@@ -126,9 +126,9 @@ func (t *txn) ListGrantTickets(ctx context.Context) ([]store.GrantTicket, error)
 }
 
 func (t *txn) PutBotCall(ctx context.Context, c store.BotCall) error {
-	_, err := t.tx.ExecContext(ctx, `INSERT INTO bot_calls (`+botCallColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT (call_id) DO UPDATE SET arguments = excluded.arguments, status = excluded.status, note = excluded.note, updated_at = excluded.updated_at`,
-		c.ID, c.Bot, c.RoomID, c.Function, c.Arguments, c.MessageID, c.AskedBy, c.CardID, c.Status, c.Summary, c.Note, millis(c.CreatedAt), millis(c.UpdatedAt))
+	_, err := t.tx.ExecContext(ctx, `INSERT INTO bot_calls (`+botCallColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (call_id) DO UPDATE SET arguments = excluded.arguments, status = excluded.status, note = excluded.note, updated_at = excluded.updated_at, confirmation_id = excluded.confirmation_id`,
+		c.ID, c.Bot, c.RoomID, c.Function, c.Arguments, c.MessageID, c.AskedBy, c.CardID, c.Status, c.Summary, c.Note, millis(c.CreatedAt), millis(c.UpdatedAt), c.GrantID, c.Authority, c.ConfirmationID)
 	return err
 }
 
@@ -137,7 +137,7 @@ func (t *txn) GetBotCall(ctx context.Context, id string) (store.BotCall, error) 
 }
 
 func (t *txn) GetBotCallByCard(ctx context.Context, cardID string) (store.BotCall, error) {
-	return scanBotCall(t.tx.QueryRowContext(ctx, `SELECT `+botCallColumns+` FROM bot_calls WHERE card_id = ? AND card_id <> ''`, cardID))
+	return scanBotCall(t.tx.QueryRowContext(ctx, `SELECT `+botCallColumns+` FROM bot_calls WHERE (card_id = ? AND card_id <> '') OR (confirmation_id = ? AND confirmation_id <> '')`, cardID, cardID))
 }
 
 func (t *txn) CountBotCalls(ctx context.Context, messageID string) (direct, cards int, err error) {
@@ -172,5 +172,6 @@ func (t *txn) ListExpiredCards(ctx context.Context, now time.Time) ([]store.Card
 }
 
 func (t *txn) ListDueCards(ctx context.Context, now time.Time) ([]store.Card, error) {
-	return queryAll(ctx, t, scanCard, `SELECT `+cardColumns+` FROM cards WHERE status = 'answering' AND next_at <= ? ORDER BY next_at, card_id`, millis(now))
+	// 已批准的单次申请等本人确认，由关联卡了结，不是待执行任务。
+	return queryAll(ctx, t, scanCard, `SELECT `+cardColumns+` FROM cards WHERE status = 'answering' AND next_at > 0 AND next_at <= ? ORDER BY next_at, card_id`, millis(now))
 }

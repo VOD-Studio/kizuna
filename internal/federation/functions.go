@@ -25,11 +25,11 @@ import (
 
 // 边车自带的功能（ADR-0019）；名称在 v1 内只增不改。
 const (
-	fnKick   = "member.kick"
-	fnMute   = "member.mute"
-	fnRedact = "message.redact"
-	fnPins   = "room.pins"
-	fnUpdate = "room.update"
+	fnKick   = adapterv1.BotFunctionMemberKick
+	fnMute   = adapterv1.BotFunctionMemberMute
+	fnRedact = adapterv1.BotFunctionMessageRedact
+	fnPins   = adapterv1.BotFunctionRoomPins
+	fnUpdate = adapterv1.BotFunctionRoomUpdate
 )
 
 const (
@@ -72,31 +72,31 @@ var builtinFunctions = func() []adapterv1.BotFunction {
 	name.Description, topic.Description = "省略表示不改", "省略表示不改"
 	fs := []adapterv1.BotFunction{
 		{
-			Name: fnKick, Title: "请人离开", Description: "把人请出聊天室，之后还能再进来",
+			Name: fnKick, Category: "成员管理", Title: "请人离开", Description: "把人请出聊天室，之后还能再进来",
 			Parameters: object([]string{"target"}, map[string]adapterv1.ParameterSchema{"target": user, "reason": text("原因", 512)}),
 			Risk:       adapterv1.FunctionRiskDanger, Scope: adapterv1.FunctionScopeRoom, Ask: adapterv1.FunctionAskRoomAdmin,
 		},
 		{
-			Name: fnMute, Title: "禁言", Description: "让人暂时不能说话，也可以解除",
+			Name: fnMute, Category: "成员管理", Title: "禁言", Description: "让人暂时不能说话，也可以解除",
 			Parameters: object([]string{"target", "muted"}, map[string]adapterv1.ParameterSchema{
 				"target": user, "muted": {Type: "boolean", Title: "禁言", Description: "false 表示解除"}, "muted_until": until, "minutes": minutes, "reason": text("原因", 512),
 			}),
 			Risk: adapterv1.FunctionRiskConfirm, Scope: adapterv1.FunctionScopeRoom, Ask: adapterv1.FunctionAskRoomAdmin,
 		},
 		{
-			Name: fnRedact, Title: "撤回消息", Description: "撤回聊天室里的消息",
+			Name: fnRedact, Category: "消息管理", Title: "撤回消息", Description: "撤回聊天室里的消息",
 			Parameters: object([]string{"target"}, map[string]adapterv1.ParameterSchema{"target": message, "reason": text("原因", 512)}),
 			Risk:       adapterv1.FunctionRiskConfirm, Scope: adapterv1.FunctionScopeRoom, Ask: adapterv1.FunctionAskRoomAdmin,
 		},
 		{
-			Name: fnPins, Title: "置顶消息", Description: "更换置顶的消息",
+			Name: fnPins, Category: "消息管理", Title: "置顶消息", Description: "更换置顶的消息",
 			Parameters: object([]string{"message_ids"}, map[string]adapterv1.ParameterSchema{
 				"message_ids": {Type: "array", Title: "消息", Description: "更换后的完整列表，空数组表示全部取消", MaxItems: adapterv1.MaxPinnedMessages, Items: &message},
 			}),
 			Risk: adapterv1.FunctionRiskWrite, Scope: adapterv1.FunctionScopeRoom, Ask: adapterv1.FunctionAskRoomAdmin,
 		},
 		{
-			Name: fnUpdate, Title: "改聊天室资料", Description: "改名称、简介与头像",
+			Name: fnUpdate, Category: "聊天室资料", Title: "改聊天室资料", Description: "改名称、简介与头像",
 			Parameters: object([]string{}, map[string]adapterv1.ParameterSchema{"name": editable(name), "topic": editable(topic), "avatar_media_id": avatar}),
 			Risk:       adapterv1.FunctionRiskConfirm, Scope: adapterv1.FunctionScopeRoom, Ask: adapterv1.FunctionAskRoomAdmin,
 		},
@@ -111,29 +111,50 @@ func isBuiltin(name string) bool {
 	return slices.ContainsFunc(builtinFunctions, func(f adapterv1.BotFunction) bool { return f.Name == name })
 }
 
-// functionRevision 由决定用户同意了什么的字段计算版本。
+// functionRevision 由决定用户同意了什么的字段计算版本；两项策略均未开放时沿用旧版本散列。
 func functionRevision(f adapterv1.BotFunction) string {
-	sum := sha256.Sum256(mustJSON(adapterv1.BotFunction{Parameters: f.Parameters, Risk: f.Risk, Scope: f.Scope, Ask: f.Ask}))
+	sum := sha256.Sum256(mustJSON(adapterv1.BotFunction{
+		Parameters: f.Parameters, Risk: f.Risk, Scope: f.Scope, Ask: f.Ask,
+		Approval: f.Approval, Delegation: f.Delegation,
+	}))
 	return hex.EncodeToString(sum[:6])
 }
 
-// functions 返回此刻开放的全部功能：边车自带的在前，其后是站点登记的。
-// 站点功能要由用户在卡片上确认，因此只在站点能显示卡片时开放。
+// functions 返回站点此刻显式开放的功能：内置在前，自定义在后。
 func (e *Engine) functions(ctx context.Context) ([]adapterv1.BotFunction, error) {
-	out := slices.Clone(builtinFunctions)
-	if !e.siteDeclares(adapterv1.CapabilityExtBotFunctions) || !e.capable(adapterv1.CapabilityExtCard) {
-		return out, nil
+	if !e.siteDeclares(adapterv1.CapabilityExtBotFunctions) || !e.siteDeclares(adapterv1.CapabilityExtCard) {
+		return []adapterv1.BotFunction{}, nil
 	}
 	list, err := e.site.ListBotFunctions(ctx)
 	if err != nil {
 		return nil, protocol.Errorf(http.StatusServiceUnavailable, protocol.CodeServiceUnavailable, true, "site functions are unavailable")
 	}
-	for _, f := range list.Items[:min(len(list.Items), adapterv1.MaxBotFunctions)] {
-		if err := validateFunction(f); err != nil || slices.ContainsFunc(out, func(o adapterv1.BotFunction) bool { return o.Name == f.Name }) {
+	items := list.Items[:min(len(list.Items), adapterv1.MaxBotFunctions)]
+	out := make([]adapterv1.BotFunction, 0, min(len(builtinFunctions), len(list.Builtins))+len(items))
+	for _, f := range builtinFunctions {
+		if !slices.Contains(list.Builtins, f.Name) {
+			continue
+		}
+		f.Approval = slices.Contains(list.Approval, f.Name)
+		f.Delegation = slices.Contains(list.Delegation, f.Name)
+		if f.Approval || f.Delegation {
+			f.Revision = functionRevision(f)
+		}
+		out = append(out, f)
+	}
+	for _, f := range items {
+		if err := validateFunction(f); err != nil {
 			e.log.Warn("site function ignored", "function", f.Name, "error", err)
 			continue
 		}
-		f.Title, f.Description = singleLine(f.Title, adapterv1.MaxBotFunctionTitleBytes), singleLine(f.Description, adapterv1.MaxBotFunctionDescriptionBytes)
+		if _, exists := findFunction(out, f.Name); exists {
+			e.log.Warn("duplicate site function ignored", "function", f.Name)
+			continue
+		}
+		f.Title = singleLine(f.Title, adapterv1.MaxBotFunctionTitleBytes)
+		f.Description = singleLine(f.Description, adapterv1.MaxBotFunctionDescriptionBytes)
+		f.Category = singleLine(f.Category, adapterv1.MaxBotFunctionCategoryBytes)
+		f.Approval, f.Delegation = false, false
 		f.Revision = functionRevision(f)
 		out = append(out, f)
 	}
@@ -157,6 +178,8 @@ func validateFunction(f adapterv1.BotFunction) error {
 		return fmt.Errorf("name %q is reserved for the sidecar", f.Name)
 	case strings.TrimSpace(f.Title) == "" || len(f.Title) > adapterv1.MaxBotFunctionTitleBytes || len(f.Description) > adapterv1.MaxBotFunctionDescriptionBytes:
 		return fmt.Errorf("%s: title is required and title or description is too long", f.Name)
+	case len(f.Category) > adapterv1.MaxBotFunctionCategoryBytes:
+		return fmt.Errorf("%s: category is too long", f.Name)
 	case f.Risk != adapterv1.FunctionRiskConfirm && f.Risk != adapterv1.FunctionRiskDanger:
 		return fmt.Errorf("%s: risk must be confirm or danger", f.Name)
 	case f.Scope != adapterv1.FunctionScopeRoom && f.Scope != adapterv1.FunctionScopeSite:

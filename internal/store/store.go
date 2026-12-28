@@ -578,6 +578,10 @@ type TransferRepo interface {
 
 // Grant 是某个远端机器人获准使用的一项功能（ADR-0019）。
 type Grant struct {
+	// ID 每次新授权时由存储生成，收回后重授同功能也不能复活未执行的旧操作。
+	ID string
+	// Delegated 仅在答复者对该项另行同意委托时为真。
+	Delegated bool
 	// Bot 是机器人的联邦地址。
 	Bot string
 	// RoomID 是适用的房间；空串表示本站持有的全部房间。
@@ -598,8 +602,10 @@ type Grant struct {
 
 // GrantFunction 是申请中的一项功能与当时的版本。
 type GrantFunction struct {
-	Name     string `json:"name"`
-	Revision string `json:"revision"`
+	// Delegation 记录申请时是否提供了委托选项，旧申请默认没有。
+	Delegation bool   `json:"delegation,omitempty"`
+	Name       string `json:"name"`
+	Revision   string `json:"revision"`
 }
 
 // GrantTicket 是机器人的一次权限申请；同一机器人在同一范围内只保留最近一次。
@@ -632,9 +638,13 @@ type BotCall struct {
 	// AskedBy 是叫机器人做事的成员；MessageID 是作为依据的消息。
 	AskedBy   string
 	MessageID string
-	// CardID 是确认卡片；不需要确认时为空。
-	CardID string
-	Status string
+	// GrantID 绑定提出时的授权记录。Authority 为空表示按原成员资格，其他值为单次审批或委托。
+	GrantID   string
+	Authority string
+	// CardID 是回传给来源方的首张卡片；单次审批通过后才会有本人确认卡 ConfirmationID。
+	CardID         string
+	ConfirmationID string
+	Status         string
 	// Summary 是这项操作的标题，Note 是结果说明，供站长查看。
 	Summary   string
 	Note      string

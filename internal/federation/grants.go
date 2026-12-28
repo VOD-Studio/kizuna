@@ -57,22 +57,38 @@ func grantExpiry(duration string, now time.Time) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// activeGrant 返回机器人在房间里（roomID 为空表示全部房间）使用某项功能的有效授权；有多项时取最晚到期的。
-func activeGrant(grants []store.Grant, f adapterv1.BotFunction, roomID string, now time.Time) (store.Grant, bool) {
-	var (
-		best  store.Grant
-		found bool
-	)
-	for _, g := range grants {
-		if g.Function != f.Name || g.Revision != f.Revision || (g.RoomID != "" && g.RoomID != roomID) ||
-			(!g.ExpiresAt.IsZero() && !now.Before(g.ExpiresAt)) {
+func validGrant(g store.Grant, f adapterv1.BotFunction, roomID string, now time.Time) bool {
+	return g.Function == f.Name && g.Revision == f.Revision && (g.RoomID == "" || g.RoomID == roomID) &&
+		(g.ExpiresAt.IsZero() || now.Before(g.ExpiresAt))
+}
+
+// 单群与全站授权可以重叠，委托的期限和范围不能借用另一份授权。
+type applicableGrants struct {
+	best, delegated *store.Grant
+	room            bool
+}
+
+func selectGrants(grants []store.Grant, f adapterv1.BotFunction, roomID string, now time.Time) applicableGrants {
+	var out applicableGrants
+	for i := range grants {
+		g := &grants[i]
+		if !validGrant(*g, f, roomID, now) {
 			continue
 		}
-		if !found || g.ExpiresAt.IsZero() || (!best.ExpiresAt.IsZero() && g.ExpiresAt.After(best.ExpiresAt)) {
-			best, found = g, true
+		if g.RoomID != "" {
+			out.room = true
+		}
+		later := func(prev *store.Grant) bool {
+			return prev == nil || (!prev.ExpiresAt.IsZero() && (g.ExpiresAt.IsZero() || g.ExpiresAt.After(prev.ExpiresAt)))
+		}
+		if later(out.best) {
+			out.best = g
+		}
+		if f.Delegation && g.Delegated && later(out.delegated) {
+			out.delegated = g
 		}
 	}
-	return best, found
+	return out
 }
 
 // roomText 读取房间日志中的一条文本消息。
@@ -137,14 +153,22 @@ func (e *Engine) checkGrantRoom(ctx context.Context, tx store.Tx, bot, roomID st
 
 // grantState 生成机器人在一个范围内看到的状态；roomID 为空表示全部房间。
 func grantState(ctx context.Context, tx store.Tx, functions []adapterv1.BotFunction, bot, roomID string, now time.Time) (protocol.GrantState, error) {
-	out := protocol.GrantState{Functions: functions, Granted: []protocol.GrantedFunction{}}
+	out := protocol.GrantState{Functions: functions, Granted: []protocol.GrantedFunction{}, CanRelease: true}
 	grants, err := tx.ListGrants(ctx, bot)
 	if err != nil {
 		return out, err
 	}
 	for _, f := range functions {
-		if g, ok := activeGrant(grants, f, roomID, now); ok {
-			out.Granted = append(out.Granted, protocol.GrantedFunction{Name: f.Name, ExpiresAt: optionalTime(g.ExpiresAt)})
+		matches := selectGrants(grants, f, roomID, now)
+		if g := matches.best; g != nil {
+			scope := protocol.GrantScopeSite
+			if g.RoomID != "" {
+				scope = protocol.GrantScopeRoom
+			}
+			out.Granted = append(out.Granted, protocol.GrantedFunction{
+				Name: f.Name, ExpiresAt: optionalTime(g.ExpiresAt), Scope: scope,
+				RoomGranted: matches.room, Delegated: matches.delegated != nil,
+			})
 		}
 	}
 	t, err := tx.GetGrantTicket(ctx, bot, roomID)
@@ -197,6 +221,9 @@ func requestedFunctions(functions []adapterv1.BotFunction, req protocol.GrantReq
 			if fits(f) {
 				out = append(out, f)
 			}
+		}
+		if len(out) == 0 {
+			return nil, protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "no functions available in this scope")
 		}
 		return out, nil
 	}
@@ -270,6 +297,14 @@ func (e *Engine) grantCard(t store.GrantTicket, name string, functions []adapter
 		duration.Options = append(duration.Options, adapterv1.CardOption{ID: o.id, Text: o.text})
 	}
 	c.Blocks = append(c.Blocks, checks, duration)
+	for _, f := range functions {
+		if f.Delegation && isBuiltin(f.Name) {
+			c.Blocks = append(c.Blocks, adapterv1.CardBlock{
+				Type: adapterv1.CardBlockSwitch, ID: "delegate." + f.Name, Value: mustJSON(false),
+				Label: "另允许 " + fedid.Domain(t.Bot) + " 的站长在非群管时指挥「" + f.Title + "」（仅限已勾选功能，仍须本人确认）",
+			})
+		}
+	}
 	return c
 }
 
@@ -368,7 +403,7 @@ func (e *Engine) RequestBotGrants(ctx context.Context, origin, bot string, req p
 		t.RoomID = req.Room
 	}
 	for _, f := range wanted {
-		t.Functions = append(t.Functions, store.GrantFunction{Name: f.Name, Revision: f.Revision})
+		t.Functions = append(t.Functions, store.GrantFunction{Name: f.Name, Revision: f.Revision, Delegation: f.Delegation})
 	}
 	if req.Continue != nil && (req.Scope != protocol.GrantScopeRoom || len(wanted) != 1 || !now.Before(req.Continue.Until) || req.Continue.Until.Sub(now) > callWindow) {
 		return none, protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "continue needs a single function in a room and a deadline within %s", callWindow)
@@ -559,6 +594,7 @@ func (e *Engine) grantTicket(ctx context.Context, tx store.Tx, t store.GrantTick
 		if err := tx.PutGrant(ctx, store.Grant{
 			Bot: t.Bot, RoomID: t.RoomID, Function: f.Name, Revision: f.Revision, DisplayName: t.DisplayName,
 			DecidedBy: by, CardID: t.CardID, ExpiresAt: expires, UpdatedAt: now,
+			Delegated: f.Delegation && isBuiltin(f.Name) && string(values["delegate."+f.Name]) == "true",
 		}); err != nil {
 			return time.Time{}, err
 		}

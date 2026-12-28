@@ -37,7 +37,8 @@ type BotGrantScope struct {
 
 // BotGrantedItem 是一项授权。
 type BotGrantedItem struct {
-	Name string `json:"name"`
+	Delegated bool   `json:"delegated,omitempty"`
+	Name      string `json:"name"`
 	// Active 为 false 表示已到期，或功能在同意之后有变化、需要重新申请。
 	Active    bool       `json:"active"`
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
@@ -137,10 +138,13 @@ func (e *Engine) ListBotGrants(ctx context.Context) ([]adapterv1.BotFunction, []
 			f, known := findFunction(functions, g.Function)
 			active := false
 			if known {
-				_, active = activeGrant([]store.Grant{g}, f, g.RoomID, now)
+				active = validGrant(g, f, g.RoomID, now)
 			}
 			scope := &b.Grants[len(b.Grants)-1]
-			scope.Functions = append(scope.Functions, BotGrantedItem{Name: g.Function, Active: active, ExpiresAt: optionalTime(g.ExpiresAt), DecidedBy: g.DecidedBy, UpdatedAt: g.UpdatedAt})
+			scope.Functions = append(scope.Functions, BotGrantedItem{
+				Name: g.Function, Active: active, Delegated: active && g.Delegated && f.Delegation,
+				ExpiresAt: optionalTime(g.ExpiresAt), DecidedBy: g.DecidedBy, UpdatedAt: g.UpdatedAt,
+			})
 		}
 		callers, err := tx.ListCallBots(ctx)
 		if err != nil {
@@ -161,7 +165,7 @@ func (e *Engine) ListBotGrants(ctx context.Context) ([]adapterv1.BotFunction, []
 					ID: c.ID, RoomID: c.RoomID, RoomName: name, Function: c.Function, Title: c.Summary,
 					AskedBy: c.AskedBy, Status: c.Status, Note: c.Note, At: c.UpdatedAt,
 				}
-				if c.Status == string(adapterv1.CardPending) && isBuiltin(c.Function) {
+				if siteCanAnswer(c) {
 					card, err := tx.GetCard(ctx, c.CardID)
 					if err != nil {
 						return err
@@ -250,7 +254,7 @@ func (e *Engine) SetBotGrant(ctx context.Context, bot, roomID string, names []st
 			}
 			f, known := findFunction(functions, g.Function)
 			if slices.Contains(names, g.Function) && known {
-				if _, active := activeGrant([]store.Grant{g}, f, roomID, now); active {
+				if validGrant(g, f, roomID, now) {
 					kept = append(kept, g.Function)
 					continue
 				}
@@ -421,6 +425,11 @@ func (e *Engine) DecideBotGrant(ctx context.Context, bot, roomID, action string,
 	return nil
 }
 
+// 单次审批的第二张卡、委托操作的确认和站点业务始终需要发起人本人。
+func siteCanAnswer(c store.BotCall) bool {
+	return c.Status == string(adapterv1.CardPending) && isBuiltin(c.Function) && c.Authority != authorityDelegated && c.ConfirmationID == ""
+}
+
 // DecideBotCall 由站长代为答复一项房间操作的确认；站点功能需要确认者的账号，不能代办。
 func (e *Engine) DecideBotCall(ctx context.Context, callID, action string, values map[string]json.RawMessage) *protocol.Error {
 	now := e.now()
@@ -428,7 +437,7 @@ func (e *Engine) DecideBotCall(ctx context.Context, callID, action string, value
 	err := e.store.Update(ctx, func(tx store.Tx) error {
 		servers = nil
 		call, err := tx.GetBotCall(ctx, callID)
-		if errors.Is(err, store.ErrNotFound) || (err == nil && (call.Status != string(adapterv1.CardPending) || !isBuiltin(call.Function))) {
+		if errors.Is(err, store.ErrNotFound) || (err == nil && !siteCanAnswer(call)) {
 			return protocol.Errorf(http.StatusNotFound, protocol.CodeInvalidRequest, false, "no pending room action %s", callID)
 		}
 		if err != nil {

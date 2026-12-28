@@ -98,7 +98,7 @@ function toggle(on, wide, flip, title, ...lines) {
 // state 说明一项授权此刻的情况；没有期限时不提期限。
 function state(item) {
   if (!item) return '';
-  if (item.active) return item.expires_at ? day(item.expires_at) + '到期' : '';
+  if (item.active) return [item.delegated && '已委托来源站站长指挥', item.expires_at && day(item.expires_at) + '到期'].filter(Boolean).join('，');
   return item.expires_at && Date.parse(item.expires_at) <= Date.now() ? '已经到期' : '功能有变化，需要重新同意';
 }
 
@@ -114,13 +114,15 @@ function detail(bot) {
   const result = { pending: '等叫它的人确认', answering: '正在处理', done: '', failed: '没有做成', rejected: '没有同意', expired: '过期了，没有做', withdrawn: '不用做了' };
   return el('section', { className: 'detail' },
     ...bot.requests.map((r) => card(bot, '用在' + scope(r), r.card, 'decide', { bot: bot.bot, room: r.room_id || undefined })),
-    ...pending.map((c) => card(bot, '在' + scope(c) + '，由 ' + c.asked_by.split('@')[0] + ' 发起。你可以代为答复', c.card, 'calls/decide', { id: c.id })),
+    ...pending.map((c) => card(bot, '在' + scope(c) + '，由 ' + c.asked_by + ' 发起。' +
+      (c.card.answerers.site_admin ? '只批准这一次，仍须本人确认' : '你可以代为答复'), c.card, 'calls/decide', { id: c.id })),
     el('h3', {}, bot.display_name + '能在这里做的事'),
     el('div', { className: 'long', role: 'group', 'aria-label': '新打开的给多久' }, el('small', {}, '新打开的给多久'),
       ...[['always', '一直'], ['30d', '30 天'], ['7d', '7 天']].map(([id, text]) => el('button', {
         type: 'button', 'aria-pressed': String(id === duration), on: () => { duration = id; render(); },
       }, text))),
-    toggle(all, true, () => put(all ? [] : data.functions.map((f) => f.name), all ? '都收回了' : '全部允许了'), '全部允许',
+    !data.functions.length && el('p', { className: 'none' }, '本站当前没有开放可申请的功能。'),
+    data.functions.length > 0 && toggle(all, true, () => put(all ? [] : data.functions.map((f) => f.name), all ? '都收回了' : '全部允许了'), '全部允许',
       el('small', {}, '以后新增的功能不包括在内')),
     el('ul', { className: 'fns' }, ...data.functions.map((f) => {
       const on = have.includes(f.name);

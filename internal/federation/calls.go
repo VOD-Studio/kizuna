@@ -38,56 +38,29 @@ type botCall struct {
 	room      store.Room
 	asker     store.Member
 	messageID string
-}
-
-// checkCaller 核对机器人的授权与叫它的人的资格；提出时与执行前各核对一次。
-func (e *Engine) checkCaller(ctx context.Context, tx store.Tx, room store.Room, bot, askedBy string, f adapterv1.BotFunction, now time.Time) (store.Member, error) {
-	none := store.Member{}
-	deny := func(format string, args ...any) (store.Member, error) {
-		return none, protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, format, args...)
-	}
-	grants, err := tx.ListGrants(ctx, bot)
-	if err != nil {
-		return none, err
-	}
-	if _, ok := activeGrant(grants, f, room.ID, now); !ok {
-		return deny("%s has not been granted %s in %s", bot, f.Name, room.ID)
-	}
-	asker, err := tx.GetMember(ctx, room.ID, askedBy)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return none, err
-	}
-	if err != nil || !asker.Active || asker.IsBot {
-		return deny("%s is not a member of %s", askedBy, room.ID)
-	}
-	if f.Ask != adapterv1.FunctionAskLocalUser && !isRoomAdmin(asker.Role) {
-		return deny("%s is not an admin of %s", askedBy, room.ID)
-	}
-	if f.Ask != adapterv1.FunctionAskRoomAdmin && asker.Domain != e.domain {
-		return deny("only members of the owning server may ask for %s", f.Name)
-	}
-	return asker, nil
+	grantID   string
+	authority string
 }
 
 // authorizeCall 按本房间的日志核对机器人凭哪句话行事（ADR-0019），不采信机器人所在站点的说法。
-func (e *Engine) authorizeCall(ctx context.Context, tx store.Tx, bot, roomID, messageID string, f adapterv1.BotFunction, now time.Time) (botCall, error) {
+func (e *Engine) authorizeCall(ctx context.Context, tx store.Tx, bot string, req protocol.CallRequest, f adapterv1.BotFunction, now time.Time) (botCall, error) {
 	none := botCall{}
 	deny := func(format string, args ...any) (botCall, error) {
 		return none, protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, format, args...)
 	}
-	room, err := e.checkGrantRoom(ctx, tx, bot, roomID)
+	room, err := e.checkGrantRoom(ctx, tx, bot, req.Room)
 	if err != nil {
 		return none, err
 	}
-	stored, msg, err := roomText(ctx, tx, room.ID, messageID)
+	stored, msg, err := roomText(ctx, tx, room.ID, req.MessageID)
 	if err != nil {
 		return none, err
 	}
 	if age := now.Sub(time.UnixMilli(stored.OriginTS)); age > callWindow || age < -callWindow {
 		return deny("message %s is too old to act on", stored.ID)
 	}
-	asker, err := e.checkCaller(ctx, tx, room, bot, stored.Sender, f, now)
-	if err != nil {
+	call := botCall{bot: bot, id: req.ID, function: f, room: room, messageID: req.MessageID}
+	if err := e.authorizeCaller(ctx, tx, &call, stored.Sender, req, now); err != nil {
 		return none, err
 	}
 	if addressed, err := addressesBot(ctx, tx, room.ID, msg, bot); err != nil {
@@ -107,10 +80,10 @@ func (e *Engine) authorizeCall(ctx context.Context, tx store.Tx, bot, roomID, me
 	if err != nil {
 		return none, err
 	}
-	if (f.Risk == adapterv1.FunctionRiskWrite && direct >= maxDirectCalls) || (f.Risk != adapterv1.FunctionRiskWrite && cards >= maxCallCards) {
+	if (call.direct() && direct >= maxDirectCalls) || (!call.direct() && cards >= maxCallCards) {
 		return deny("message %s has already been acted on", stored.ID)
 	}
-	return botCall{bot: bot, function: f, room: room, asker: asker, messageID: messageID}, nil
+	return call, nil
 }
 
 // CallBotFunction 实现执行端点：核对后直接执行，或发出确认卡片等叫机器人的人答复。
@@ -144,6 +117,9 @@ func (e *Engine) CallBotFunction(ctx context.Context, origin, bot string, req pr
 	if !ok {
 		return invalid("unknown function %q", req.Function)
 	}
+	if req.Revision != f.Revision && (req.Revision != "" || req.RequestApproval || req.Operator != "") {
+		return none, protocol.Errorf(http.StatusConflict, protocol.CodePermissionDenied, false, "function %s changed; refresh its revision before calling", f.Name)
+	}
 	args, err := parseArguments(f, req.Arguments)
 	if err != nil {
 		return invalid("%v", err)
@@ -152,7 +128,7 @@ func (e *Engine) CallBotFunction(ctx context.Context, origin, bot string, req pr
 	var call botCall
 	if err := e.store.View(ctx, func(tx store.Tx) error {
 		var err error
-		if call, err = e.authorizeCall(ctx, tx, bot, req.Room, req.MessageID, f, e.now()); err != nil || !isBuiltin(f.Name) {
+		if call, err = e.authorizeCall(ctx, tx, bot, req, f, e.now()); err != nil || !isBuiltin(f.Name) {
 			return err
 		}
 		if _, content, err := builtinEvent(f.Name, call.room, args, e.now()); err != nil {
@@ -161,8 +137,9 @@ func (e *Engine) CallBotFunction(ctx context.Context, origin, bot string, req pr
 			var p adapterv1.GovernanceMemberPayload
 			if json.Unmarshal(content, &p) == nil && p.TargetFederationID != "" {
 				if target, err := tx.GetMember(ctx, call.room.ID, p.TargetFederationID); err == nil && target.Active &&
-					target.Role == string(adapterv1.MemberRoleOwner) && call.asker.Role != string(adapterv1.MemberRoleOwner) {
-					return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "admin cannot moderate room owner")
+					((target.Role == string(adapterv1.MemberRoleOwner) && call.asker.Role != string(adapterv1.MemberRoleOwner)) ||
+						(call.authority != "" && isRoomAdmin(target.Role))) {
+					return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "not allowed to moderate this room administrator")
 				}
 			}
 		}
@@ -170,12 +147,11 @@ func (e *Engine) CallBotFunction(ctx context.Context, origin, bot string, req pr
 	}); err != nil {
 		return none, e.protocolError(err, "bot_call")
 	}
-	call.id = req.ID
 	preview, err := e.previewCall(ctx, call, args, req.Arguments)
 	if err != nil {
 		return none, e.protocolError(err, "bot_call")
 	}
-	if f.Risk == adapterv1.FunctionRiskWrite {
+	if call.direct() {
 		return e.performDirect(ctx, call, req, args, preview)
 	}
 	return e.proposeCall(ctx, call, req, args, preview)
@@ -208,7 +184,11 @@ func (e *Engine) existingCall(ctx context.Context, bot string, req protocol.Call
 }
 
 func callState(c store.BotCall) protocol.CallState {
-	return protocol.CallState{ID: c.ID, Status: c.Status, CardID: c.CardID, Note: c.Note}
+	state := protocol.CallState{ID: c.ID, Status: c.Status, CardID: c.CardID, Note: c.Note}
+	if c.Authority == authorityApproval && c.Status == string(adapterv1.CardPending) && c.ConfirmationID == "" {
+		state.Approver = callApprover
+	}
+	return state
 }
 
 func sameJSON(a string, b json.RawMessage) bool {
@@ -338,6 +318,12 @@ func confirmCard(call botCall, args map[string]any, p functionPreview, now time.
 		}
 		c.Blocks = append(c.Blocks, adapterv1.CardBlock{Type: adapterv1.CardBlockFields, Items: items})
 	}
+	if call.authority == authorityApproval {
+		// 两次答复针对同一组完整参数，不提供可在审批后改变操作的输入控件。
+		c.Blocks = append(c.Blocks, frozenArguments(call.function, args))
+		return c
+	}
+	c.RequireOriginAdmin = call.authority == authorityDelegated
 	if p.timed {
 		c.Blocks = append(c.Blocks, adapterv1.CardBlock{
 			Type: adapterv1.CardBlockText, Text: "点「" + approve.Text + "」后马上执行，从那时开始计时。点「算了」只取消这一次。",
@@ -389,7 +375,7 @@ func mergeArguments(args string, values map[string]json.RawMessage) (string, err
 func (c botCall) record(req protocol.CallRequest, p functionPreview, now time.Time) store.BotCall {
 	return store.BotCall{
 		ID: c.id, Bot: c.bot, RoomID: c.room.ID, Function: c.function.Name, Arguments: string(req.Arguments), AskedBy: c.asker.UserID,
-		MessageID: c.messageID, Summary: p.Title, CreatedAt: now, UpdatedAt: now,
+		MessageID: c.messageID, Summary: p.Title, CreatedAt: now, UpdatedAt: now, GrantID: c.grantID, Authority: c.authority,
 	}
 }
 
@@ -402,7 +388,7 @@ func (e *Engine) proposeCall(ctx context.Context, call botCall, req protocol.Cal
 	now := e.now()
 	asker := e.displayName(ctx, call.asker.UserID)
 	err := e.store.Update(ctx, func(tx store.Tx) error {
-		checked, err := e.authorizeCall(ctx, tx, call.bot, call.room.ID, call.messageID, call.function, now)
+		checked, err := e.reauthorize(ctx, tx, call, req, now)
 		if err != nil {
 			return err
 		}
@@ -415,6 +401,18 @@ func (e *Engine) proposeCall(ctx context.Context, call botCall, req protocol.Cal
 		content := confirmCard(call, args, p, now)
 		rec := call.record(req, p, now)
 		fallback := "[卡片] " + content.Title + " 等" + asker + "确认"
+		if call.authority == authorityApproval {
+			owners, err := e.localOwners(ctx, tx, checked.room.ID)
+			if err != nil {
+				return err
+			}
+			content.Title = "仅批准这一次：" + p.Title
+			content.Answerers = adapterv1.CardAnswerers{SiteAdmin: e.domain, Users: owners}
+			content.Actions[0].Text = "批准这一次"
+			content.Actions[1].Text = "拒绝"
+			content.Blocks = append(content.Blocks, adapterv1.CardBlock{Type: adapterv1.CardBlockText, Text: "由 " + call.asker.UserID + " 发起。批准后还要发起人本人确认，不会授予以后指挥的权限。"})
+			fallback = "[卡片] " + content.Title + " 等" + callApprover + "审批"
+		}
 		if rec.CardID, err = e.issueCard(ctx, tx, &checked.room, call.bot, content, fallback, now); err != nil {
 			return err
 		}
@@ -441,7 +439,7 @@ func (e *Engine) performDirect(ctx context.Context, call botCall, req protocol.C
 	)
 	now := e.now()
 	err := e.store.Update(ctx, func(tx store.Tx) error {
-		checked, err := e.authorizeCall(ctx, tx, call.bot, call.room.ID, call.messageID, call.function, now)
+		checked, err := e.reauthorize(ctx, tx, call, req, now)
 		if err != nil {
 			return err
 		}
@@ -565,16 +563,6 @@ func cardResult(card store.Card, status adapterv1.CardStatus, note string) adapt
 // noteRevoked 是确认期间授权已经收回或到期时的说明。
 const noteRevoked = "权限已收回，这次操作不会执行"
 
-// grantGone 判断一次执行所需的授权是否已经不在。
-func (e *Engine) grantGone(ctx context.Context, tx store.Tx, call store.BotCall, f adapterv1.BotFunction, now time.Time) (bool, error) {
-	grants, err := tx.ListGrants(ctx, call.Bot)
-	if err != nil {
-		return false, err
-	}
-	_, ok := activeGrant(grants, f, call.RoomID, now)
-	return !ok, nil
-}
-
 // executeCard 再次核对后执行，并公布结果。返回错误表示应稍后重试。
 func (e *Engine) executeCard(ctx context.Context, card store.Card) error {
 	var call store.BotCall
@@ -606,13 +594,10 @@ func (e *Engine) executeCard(ctx context.Context, card store.Card) error {
 		p := e.previewBuiltin(ctx, f.Name, args)
 		return e.updateCard(ctx, card.ID, adapterv1.CardAnswering, func(tx store.Tx, room *store.Room, card store.Card) error {
 			now := e.now()
-			if revoked, err := e.grantGone(ctx, tx, call, f, now); err != nil || revoked {
-				if err != nil {
-					return err
-				}
+			asker, err := e.executionActor(ctx, tx, call, card, f, now)
+			if errors.Is(err, errGrantGone) {
 				return e.closeCard(ctx, tx, room, card, cardResult(card, adapterv1.CardWithdrawn, noteRevoked), now)
 			}
-			asker, err := e.checkCaller(ctx, tx, *room, call.Bot, call.AskedBy, f, now)
 			if err == nil {
 				err = e.performBuiltin(ctx, tx, room, call.Bot, asker, f.Name, args, p.done, now)
 			}
@@ -634,22 +619,12 @@ func (e *Engine) executeCard(ctx context.Context, card store.Card) error {
 		})
 	}
 
-	var (
-		denied  *protocol.Error
-		revoked bool
-	)
+	var denied *protocol.Error
 	err = e.store.View(ctx, func(tx store.Tx) error {
-		room, err := tx.GetRoom(ctx, call.RoomID)
-		if err != nil {
-			return err
-		}
-		if revoked, err = e.grantGone(ctx, tx, call, f, e.now()); err != nil || revoked {
-			return err
-		}
-		_, err = e.checkCaller(ctx, tx, room, call.Bot, call.AskedBy, f, e.now())
+		_, err := e.executionActor(ctx, tx, call, card, f, e.now())
 		return err
 	})
-	if revoked {
+	if errors.Is(err, errGrantGone) {
 		return finish(adapterv1.CardWithdrawn, noteRevoked)
 	}
 	if errors.As(err, &denied) && !denied.Retryable {

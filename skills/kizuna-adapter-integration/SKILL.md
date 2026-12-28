@@ -83,10 +83,12 @@ description: Use when integrating an existing chat site backend (any language) w
   - 群设置界面：持有方群主可发起移交；镜像房间在持有方长期离线时可发起续建；归档房间展示前往续建房间的入口
 
 - **阶段 I — 机器人卡片与站点功能**（按实现追加 `ext.card`、`ext.bot.functions`）
-  - `kizuna.ext.card.create` 的 `content` 原样保存；发送者可能是本站自己的机器人，联邦地址为 `<local_user_id>@<site_domain>`，归在该机器人名下，不建影子用户。边车之后用 `PATCH /rooms/{room_id}/messages/{federation_id}` 整份替换为带 `result` 的内容，不显示“已编辑”
+  - `kizuna.ext.card.create` 的 `content` 原样保存，包括委托操作确认卡的 `require_origin_admin`。发送者可能是本站自己的机器人，联邦地址为 `<local_user_id>@<site_domain>`，归在该机器人名下，不建影子用户。边车之后用 `PATCH /rooms/{room_id}/messages/{federation_id}` 整份替换为带 `result` 的内容，不显示“已编辑”
   - `GET /users/{local_user_id}` 返回 `is_site_admin`；影子用户恒为 `false`
   - 前端 `npm i @violetjs/kizuna`，用 `<kizuna-card>` 显示，不要自己拼界面；答复时在同一事务里核对登录状态并写 `kizuna.ext.card.answer` 发件箱事件，撤回与收回调用边车的 `POST /local/v1/cards/{card_id}/withdraw`、`/revoke`
-  - 想让对端机器人使用本站的功能时，声明 `ext.bot.functions` 并实现 `GET /bot-functions`、`POST /bot-functions/{name}/preview`、`POST /bot-functions/{name}/execute`。预览不得产生改动；执行以 `actor_local_user_id` 的身份走站点原有的权限检查，并按 `call_id` 幂等
+  - 想让对端机器人使用本站功能，同时声明 `ext.card` 与 `ext.bot.functions`，实现 `GET /bot-functions`。例如 `{"builtins":["member.mute"],"approval":["member.mute"],"items":[]}` 只开放禁言供申请，同时允许普通成员发起单次审批。不声明扩展，或清单里 `builtins` 为空或省略，均不开放内置功能。只列站点能正确应用的标准操作：`member.kick`、`member.mute`、`message.redact`、`room.update`、`room.pins`
+  - `approval` 与 `delegation` 都只能从 `builtins` 选；后者仅允许持有方授权时另行勾选委托，不代表来源站管理员已经获权
+  - 自定义功能放在 `items`（无则为 `[]`），可带纯文本 `category`。实现 `POST /bot-functions/{name}/preview` 与 `/execute`：确认者须为本站真人用户，两者均以 `actor_local_user_id` 走站点原有的权限检查，预览无改动，执行按 `call_id` 幂等
 
 ### 第 4 步：对接边车本地接口（站点 → 边车 `8449`）
 
@@ -97,6 +99,8 @@ description: Use when integrating an existing chat site backend (any language) w
 - 需要「发现对端群」界面时声明 `ext.directory` 并调用 `GET /local/v1/directory?peer=<域名>`，按返回的 `join_rule` 接 `rooms/join` 或 `rooms/knock`；目录按对端逐个查询，不要把 A 的结果展示给 B。
 - 输入框里提示远端机器人的命令时调用 `GET /local/v1/rooms/{id}/members/{federation_id}/commands`，由站点后端代理并短时缓存；`409 CAPABILITY_UNSUPPORTED` 表示对端不提供，界面不显示即可。
 - 本站机器人要在对端做事时，用 `PUT /local/v1/bots/{local_user_id}/peer-grants` 申请，获准后用 `POST /local/v1/rooms/{id}/bot-calls` 执行；申请与确认的卡片由对端持有方生成，本站机器人不用自己发消息征求确认。
+- 分开看机器人授权 `granted` 和发话人资格 `ask`。允许例外时传 `request_approval: true` 与 `revision`，`operator_local_user_id` 只从真实的本站站长身份取得。`approver` 非空时先等对端审批，再等本人确认。旧对端未声明的权限、委托或操作均不能靠域名或内置功能名推断。
+- 查询本站机器人的授权返回 `can_release: true` 后，可用 `POST /local/v1/bots/{local_user_id}/peer-grants/release` 交还选定功能（`functions` 非空，`peer` 或 `local_room_id` 二选一）。全站和单群直接授权分别交还；撤回待答复的申请仍用 `DELETE /local/v1/bots/{local_user_id}/peer-grants`。
 - 对端机器人申请本站的权限时，未声明 `ext.card` 的站点只会看到一条文字，站长在边车自带的授权页面处理。想给站长一个入口，就在后台放一个按钮，由后端调用 `POST /local/v1/bot-grants/link` 后跳转到返回的一次性地址；不要缓存或记录该地址。
 - 群主移交房间、为失联持有方的房间续建、归档旧房间时，写发件箱事件 `kizuna.room.transfer` / `kizuna.room.continue` / `kizuna.room.tombstone`，或调用 `POST /local/v1/rooms/{id}/transfer`、`/continue`、`/tombstone` 以便立即拿到错误提示；二者选其一，不要重复。
 - 用户发起跨站私聊时调用 `POST /local/v1/direct-messages`（若边车返回 `403 DM_FORBIDDEN`，向用户提示无共同房间或对方关闭私聊）。

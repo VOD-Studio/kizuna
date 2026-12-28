@@ -57,7 +57,7 @@ func (e *Engine) localGovernance(ctx context.Context, ev adapterv1.OutboxEvent) 
 }
 
 // validateGovernanceOwner 由持有方校验治理事件权限与语义约束。
-// asker 非 nil 时，事件由获得授权的机器人发出并已通过 authorizeBot，按叫它做事的管理员判断能否处置目标。
+// asker 非 nil 时已按具体操作复核授权。审批与委托不改变成员身份，也不能用来调整角色。
 func (e *Engine) validateGovernanceOwner(ctx context.Context, tx store.Tx, room store.Room, ev *protocol.Event, asker *store.Member) error {
 	var (
 		actor store.Member
@@ -72,7 +72,8 @@ func (e *Engine) validateGovernanceOwner(ctx context.Context, tx store.Tx, room 
 		}
 		actor, err = tx.GetMember(ctx, room.ID, ev.Sender)
 	}
-	if err != nil || !actor.Active || !isRoomAdmin(actor.Role) {
+	botModeration := asker != nil && (ev.Type == adapterv1.EventMemberKick || ev.Type == adapterv1.EventMemberMute)
+	if err != nil || !actor.Active || (!isRoomAdmin(actor.Role) && !botModeration) {
 		return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "%s lacks room admin permissions", ev.Sender)
 	}
 
@@ -88,6 +89,9 @@ func (e *Engine) validateGovernanceOwner(ctx context.Context, tx store.Tx, room 
 		}
 		if err != nil {
 			return err
+		}
+		if !isRoomAdmin(actor.Role) && isRoomAdmin(target.Role) {
+			return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "an approved member cannot moderate room administrators")
 		}
 		if target.Role == string(adapterv1.MemberRoleOwner) && actor.Role != string(adapterv1.MemberRoleOwner) {
 			return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "admin cannot moderate room owner")
