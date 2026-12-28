@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.2.2](https://github.com/VOD-Studio/kizuna/compare/v0.2.1...v0.2.2) (2026-12-28)
+
+
+### 问题修复
+
+* **card:** 在可审批的权限申请卡中补充撤回申请按钮 ([7efce8c](https://github.com/VOD-Studio/kizuna/commit/7efce8c728f7f747ac2e4599cd507c36d1b41344))
+* **federation:** 允许房间管理员申请群管并要求撤回消息确认 ([6fc95fb](https://github.com/VOD-Studio/kizuna/commit/6fc95fb4bd08caf63477cd93c02432c92c9647b4))
+* **federation:** 提高流式草稿默认字节上限至 48 KiB ([13212e3](https://github.com/VOD-Studio/kizuna/commit/13212e3b933b6bb1d293cf2895615cf8c75c400f))
+* **federation:** 放宽群管申请范围、提高草稿上限并补全卡片撤回入口 ([895e031](https://github.com/VOD-Studio/kizuna/commit/895e031e83b0cd826008d780721cb6a26f04b8ff))
+
 ## [0.2.1](https://github.com/VOD-Studio/kizuna/compare/v0.2.0...v0.2.1) (2026-12-27)
 
 
