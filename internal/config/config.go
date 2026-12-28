@@ -141,7 +141,7 @@ type Tuning struct {
 	ProfileRefreshTTL time.Duration `yaml:"profile_refresh_ttl"`
 	// DraftMaxFPS 是流式草稿出站节流帧率上限（帧/秒），默认 4；超频推送自动合并。
 	DraftMaxFPS float64 `yaml:"draft_max_fps"`
-	// DraftMaxBytes 是流式草稿累计全文上限（字节），默认 16384（16 KiB）；超出后停发草稿，最终消息仍正常发送。
+	// DraftMaxBytes 是流式草稿累计全文上限（字节），默认 49152（48 KiB）；超出后停发草稿，最终消息仍正常发送。
 	DraftMaxBytes int `yaml:"draft_max_bytes"`
 	// KnockTTL 是持有方保留待审入群申请的时长，默认 168h（7 天）；到期后通知申请方。
 	KnockTTL time.Duration `yaml:"knock_ttl"`
@@ -294,7 +294,7 @@ func (c *Config) applyDefaults() {
 		c.Tuning.DraftMaxFPS = 4
 	}
 	if c.Tuning.DraftMaxBytes == 0 {
-		c.Tuning.DraftMaxBytes = 16 << 10
+		c.Tuning.DraftMaxBytes = 48 << 10
 	}
 	setDefaultRate(&c.RateLimit.Submit, 2000, 4000)
 	setDefaultRate(&c.RateLimit.Deliver, 2000, 4000)
