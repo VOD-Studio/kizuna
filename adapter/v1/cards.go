@@ -81,6 +81,8 @@ type CardContent struct {
 	Actions []CardAction `json:"actions"`
 	// Answerers 是可以答复的人；必填。
 	Answerers CardAnswerers `json:"answerers"`
+	// RequireOriginAdmin 表示答复时机器人来源站须复核答复者仍是该站管理员；可选，仅委托操作确认携带。站点原样保存。
+	RequireOriginAdmin bool `json:"require_origin_admin,omitempty"`
 	// RequestedBy 是发起人的联邦地址；可选，权限申请没有说明发起人时省略。
 	RequestedBy string `json:"requested_by,omitempty"`
 	// ExpiresAt 是答复期限（RFC 3339 UTC）；必填。
@@ -266,11 +268,21 @@ const (
 	ParameterFormatMessage = "kizuna-message"
 )
 
+// 边车自带的房间功能，可由站点在清单中显式开放。
+const (
+	BotFunctionMemberKick    = "member.kick"
+	BotFunctionMemberMute    = "member.mute"
+	BotFunctionMessageRedact = "message.redact"
+	BotFunctionRoomUpdate    = "room.update"
+	BotFunctionRoomPins      = "room.pins"
+)
+
 // 站点登记功能时的上限。
 const (
 	MaxBotFunctions                = 100
 	MaxBotFunctionTitleBytes       = 64
 	MaxBotFunctionDescriptionBytes = 512
+	MaxBotFunctionCategoryBytes    = 64
 )
 
 // BotFunction 是持有方开放给其他站点机器人申请的一项功能（ADR-0019）。
@@ -288,7 +300,13 @@ type BotFunction struct {
 	Scope FunctionScope `json:"scope"`
 	// Ask 说明谁能叫机器人使用；必填，站点功能只能是 local_admin 或 local_user。
 	Ask FunctionAsk `json:"ask"`
-	// Revision 由边车按参数、风险、范围与谁能叫计算，变化后已有授权不再包含该功能；站点登记时省略。
+	// Category 是供界面分组的文本；可选，最多 64 字节，不影响授权。
+	Category string `json:"category,omitempty"`
+	// Approval 表示允许普通成员申请单次审批；仅由边车根据 Builtins 与 Approval 清单设置，省略为 false。
+	Approval bool `json:"approval,omitempty"`
+	// Delegation 表示允许持有方授权时另行同意委托给机器人来源站管理员，不表示已经委托；仅由边车根据清单设置，省略为 false。
+	Delegation bool `json:"delegation,omitempty"`
+	// Revision 由边车按参数、风险、范围、调用资格和审批与委托策略计算，变化后已有授权不再包含该功能；站点登记时省略。
 	Revision string `json:"revision,omitempty"`
 }
 
@@ -320,8 +338,14 @@ type ParameterSchema struct {
 
 // BotFunctionListResponse 是 GET /bot-functions 的响应。
 type BotFunctionListResponse struct {
-	// Items 是站点开放的功能；必填，没有时为空数组，最多 100 项。
+	// Builtins 是站点开放的内置房间功能名（BotFunctionMemberKick 等）；空数组或旧站省略均不开放内置功能。
+	Builtins []string `json:"builtins,omitzero"`
+	// Items 是站点开放的自定义功能；必填，没有时为空数组，最多 100 项。
 	Items []BotFunction `json:"items"`
+	// Approval 允许普通成员申请单次审批；可选，名称必须来自 Builtins。
+	Approval []string `json:"approval,omitempty"`
+	// Delegation 允许持有方授权时另行同意委托给机器人来源站管理员；可选，名称必须来自 Builtins。
+	Delegation []string `json:"delegation,omitempty"`
 }
 
 // BotFunctionCall 是预览与执行一项站点功能的请求体。站点须以 ActorLocalUserID 的身份核对权限并执行。

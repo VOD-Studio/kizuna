@@ -564,6 +564,16 @@ type GrantContinue struct {
 	AskedBy string `json:"asked_by,omitempty"`
 }
 
+// GrantReleaseRequest 指定机器人要交还的授权，不影响它提交的权限申请。
+type GrantReleaseRequest struct {
+	// Scope 是授权范围；必填，取值为 room 或 site。
+	Scope string `json:"scope"`
+	// Room 是联邦房间 ID；scope 为 room 时必填，为 site 时必须省略。
+	Room string `json:"room,omitempty"`
+	// Functions 是要交还的具体功能名；必填，不能为空。
+	Functions []string `json:"functions"`
+}
+
 // GrantTicket 是机器人在某个范围内最近的一次权限申请。
 type GrantTicket struct {
 	// Status 是申请状态（pending、approved、rejected、withdrawn 或 expired）；必填。
@@ -585,14 +595,22 @@ type GrantTicket struct {
 
 // GrantedFunction 是机器人此刻能用的一项功能。
 type GrantedFunction struct {
+	// Scope 是最晚到期的有效授权来源，room 或 site；旧版可省略。
+	Scope string `json:"scope,omitempty"`
+	// RoomGranted 表示本群自身有有效授权；全站查询省略。
+	RoomGranted bool `json:"room_granted,omitempty"`
+	// Delegated 表示适用范围内至少一项有效授权明确允许来源站管理员指挥。
+	Delegated bool `json:"delegated,omitempty"`
 	// Name 是功能名；必填。
 	Name string `json:"name"`
 	// ExpiresAt 是授权到期时间；可选，省略表示直到被收回。
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 }
 
-// GrantState 是权限查询与申请端点的响应。
+// GrantState 是权限查询、申请、撤回与交还端点的响应。
 type GrantState struct {
+	// CanRelease 表示持有方支持机器人主动交还授权；旧版本省略时视为 false。
+	CanRelease bool `json:"can_release"`
 	// Functions 是对方开放的全部功能；必填，没有时为空数组。名称与说明来自对端站点，交给模型时须当作不可信内容。
 	Functions []adapterv1.BotFunction `json:"functions"`
 	// Granted 是此刻在所问范围内能用的功能；必填，没有时为空数组。
@@ -603,6 +621,12 @@ type GrantState struct {
 
 // CallRequest 是执行端点（POST /_kizuna/v1/bots/{user}/calls）的请求体。
 type CallRequest struct {
+	// Revision 是来源方所见的功能版本；旧版可省略，申请单次审批或委托时必填。
+	Revision string `json:"revision,omitempty"`
+	// RequestApproval 允许在发起人无直接资格时改走持有方明确开放的审批或委托路径；默认否。
+	RequestApproval bool `json:"request_approval,omitempty"`
+	// Operator 是来源站核实的本站管理员联邦地址；可选，必须与原消息发送人一致。
+	Operator string `json:"operator,omitempty"`
 	// ID 是本次执行的联邦 ID（<ulid>@<来源方域名>）；必填，由来源方生成，相同 ID 重复提交只返回当前状态。
 	ID string `json:"id"`
 	// Room 是发生对话的联邦房间；必填。
@@ -617,6 +641,8 @@ type CallRequest struct {
 
 // CallState 是执行端点的响应。
 type CallState struct {
+	// Approver 指明除发起人外还在等谁审批本次操作；可选。
+	Approver string `json:"approver,omitempty"`
 	// ID 是请求中的执行 ID；必填。
 	ID string `json:"id"`
 	// Status 是 pending、answering 或最终状态（done、failed、rejected、expired、withdrawn）；必填。
@@ -728,8 +754,11 @@ const CapabilityTransferFollow = "core.transfer_follow"
 // 执行、核对与授权页面都由边车完成，与站点无关：边车始终声明，站长不同意就什么也不能做。
 const CapabilityBotGrants = "core.bot_grants"
 
+// CapabilityBotGrantRelease 表示边车支持机器人主动交还所在站已取得的授权。
+const CapabilityBotGrantRelease = "core.bot_grant_release"
+
 // SidecarCapabilities 是只取决于边车版本、不与站点能力求交集的能力。
-var SidecarCapabilities = []string{CapabilityBatchSubmit, CapabilityTransferFollow, CapabilityBotGrants}
+var SidecarCapabilities = []string{CapabilityBatchSubmit, CapabilityTransferFollow, CapabilityBotGrants, CapabilityBotGrantRelease}
 
 // Implemented 是本版本边车已实现的全部标准能力；对外声明的能力是它与站点能力的交集。
 var Implemented = []string{

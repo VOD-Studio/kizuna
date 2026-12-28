@@ -46,7 +46,7 @@ const (
 	CapabilityExtBotCommands = "ext.bot.commands"
 	// CapabilityExtCard 表示站点能显示卡片并让用户点击答复（ADR-0019）。
 	CapabilityExtCard = "ext.card"
-	// CapabilityExtBotFunctions 表示站点登记了可供其他站点机器人申请的功能（ADR-0019）；边车只在本机使用它，不对外声明。
+	// CapabilityExtBotFunctions 表示站点声明了对端机器人的功能清单，须与 ext.card 一起声明；边车只在本机使用它，不对外声明。
 	CapabilityExtBotFunctions = "ext.bot.functions"
 )
 

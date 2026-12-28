@@ -691,8 +691,10 @@ paths:
       tags: [queries]
       summary: 列出站点开放给对端机器人的功能
       description: |
-        声明 `ext.bot.functions` 的站点必须实现，并须同时声明 `ext.card`。对端机器人只能申请清单里的功能，站长同意后才能使用（ADR-0019）；群管理功能由边车自带，不必列出。
-        边车按 `parameters`、`risk`、`scope` 与 `ask` 计算版本，其中任何一项变化后，已有授权不再包含该功能。
+        声明 `ext.bot.functions` 的站点必须实现，并须同时声明 `ext.card`。不同时声明这两项能力时不开放任何功能。
+        `builtins` 列出站点支持并允许申请的内置功能，`items` 列出自定义功能。`builtins: []` 或旧站不返回该字段都表示不开放内置功能。
+        只有已开放的内置功能可列入 `approval` 或 `delegation`。允许委托不等于已经委托，持有方须在授权时另行同意。
+        边车按 `parameters`、`risk`、`scope`、`ask` 与审批和委托策略计算版本。这些定义变化后，已有授权不再包含该功能；显示分类不影响授权。
       responses:
         "200":
           description: 功能清单
@@ -709,8 +711,8 @@ paths:
       tags: [queries]
       summary: 说明一次执行会做什么
       description: |
-        发出确认卡片之前调用，返回卡片的标题、图片与明细。不得产生任何改动。
-        站点以 `actor_local_user_id` 的身份核对权限，不允许时返回 `403`，卡片不会发出。返回的内容对房间全体成员可见。
+        自定义功能发出确认卡片之前调用，返回卡片的标题、图片与明细。不得产生任何改动。
+        站点须校验 `actor_local_user_id` 为本站真人用户，并以其身份核对权限，不允许时返回 `403`，卡片不会发出。返回的内容对房间全体成员可见。
       parameters:
         - $ref: "#/components/parameters/BotFunctionName"
       requestBody:
@@ -741,7 +743,7 @@ paths:
       tags: [write-on-behalf]
       summary: 以确认者的账号执行一项功能
       description: |
-        叫机器人做事的本站用户在卡片上确认后调用。站点须再次以 `actor_local_user_id` 的身份核对权限，并按 `call_id` 幂等：重复请求返回首次的结果，不得重复执行。
+        叫机器人做事的本站真人用户在卡片上确认自定义功能后调用。站点须再次核对 `actor_local_user_id` 的身份和权限，并按 `call_id` 幂等：重复请求返回首次的结果，不得重复执行。
         做不成时返回 `200` 与 `status: failed`，`note` 写给成员看。没有响应或 `5xx` 时边车按退避重试，10 分钟后放弃。
       parameters:
         - $ref: "#/components/parameters/BotFunctionName"
@@ -2517,6 +2519,9 @@ components:
             $ref: "#/components/schemas/CardAction"
         answerers:
           $ref: "#/components/schemas/CardAnswerers"
+        require_origin_admin:
+          type: boolean
+          description: 仅委托操作确认携带；为 true 时，机器人来源站须在答复时复核答复者仍为该站管理员。站点原样保存此字段。
         requested_by:
           type: string
           description: 发起人的联邦地址；权限申请没有说明发起人时省略。
@@ -2569,6 +2574,9 @@ components:
             $ref: "#/components/schemas/CardAction"
         answerers:
           $ref: "#/components/schemas/CardAnswerers"
+        require_origin_admin:
+          type: boolean
+          description: 仅委托操作确认携带；为 true 时，机器人来源站须在答复时复核答复者仍为该站管理员。站点原样保存此字段。
         requested_by:
           type: string
           description: 发起人的联邦地址；权限申请没有说明发起人时省略。
@@ -2800,6 +2808,15 @@ components:
           $ref: "#/components/schemas/FunctionScope"
         ask:
           $ref: "#/components/schemas/FunctionAsk"
+        category:
+          type: string
+          description: 供界面分组的文本，最多 64 字节，不影响授权。
+        approval:
+          type: boolean
+          description: 可申请单次审批；仅由边车根据内置功能清单设置，站点登记自定义功能时省略。
+        delegation:
+          type: boolean
+          description: 可另行同意委托给机器人来源站管理员；仅由边车根据内置功能清单设置，站点登记自定义功能时省略。
         revision:
           type: string
           description: 由边车计算，站点省略。
@@ -2859,12 +2876,33 @@ components:
       description: 站点开放的功能清单。
       required: [items]
       properties:
+        builtins:
+          type: array
+          uniqueItems: true
+          description: 显式开放的内置功能名。空数组或旧站省略均表示不开放。
+          items:
+            type: string
+            enum: [member.kick, member.mute, message.redact, room.update, room.pins]
         items:
           type: array
           maxItems: 100
-          description: 没有时为空数组。
+          description: 自定义功能；没有时为空数组。
           items:
             $ref: "#/components/schemas/BotFunction"
+        approval:
+          type: array
+          uniqueItems: true
+          description: 允许非群管理员申请单次审批的内置功能名，必须是 builtins 的子集；省略为无。
+          items:
+            type: string
+            enum: [member.kick, member.mute, message.redact, room.update, room.pins]
+        delegation:
+          type: array
+          uniqueItems: true
+          description: 允许持有方授权时另行同意委托给机器人来源站管理员的内置功能名，必须是 builtins 的子集；省略为无。
+          items:
+            type: string
+            enum: [member.kick, member.mute, message.redact, room.update, room.pins]
 
     BotFunctionCall:
       type: object

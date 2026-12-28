@@ -140,6 +140,9 @@ func caseCapabilitiesDeclareV1(ctx context.Context, env *Env) error {
 	if len(caps.Capabilities) == 0 {
 		return fmt.Errorf("capabilities list is empty; expected at least %q", adapterv1.CapabilityCoreText)
 	}
+	if slices.Contains(caps.Capabilities, adapterv1.CapabilityExtBotFunctions) && !slices.Contains(caps.Capabilities, adapterv1.CapabilityExtCard) {
+		return fmt.Errorf("%s requires %s", adapterv1.CapabilityExtBotFunctions, adapterv1.CapabilityExtCard)
+	}
 	return nil
 }
 

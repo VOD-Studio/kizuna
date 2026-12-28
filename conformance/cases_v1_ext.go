@@ -417,6 +417,9 @@ func caseBotFunctions(ctx context.Context, env *Env) error {
 	if len(list.Items) > adapterv1.MaxBotFunctions {
 		return fmt.Errorf("functions exceed %d items", adapterv1.MaxBotFunctions)
 	}
+	if err := checkBotFunctionPolicy(list, raw.Body); err != nil {
+		return err
+	}
 	seen := map[string]bool{}
 	for _, f := range list.Items {
 		reserved := strings.HasPrefix(f.Name, "member.") || strings.HasPrefix(f.Name, "message.") || strings.HasPrefix(f.Name, "room.")
@@ -426,6 +429,9 @@ func caseBotFunctions(ctx context.Context, env *Env) error {
 		seen[f.Name] = true
 		if f.Title == "" || len(f.Title) > adapterv1.MaxBotFunctionTitleBytes || len(f.Description) > adapterv1.MaxBotFunctionDescriptionBytes {
 			return fmt.Errorf("function %s has an empty title, or its title or description is too long", f.Name)
+		}
+		if len(f.Category) > adapterv1.MaxBotFunctionCategoryBytes || f.Approval || f.Delegation {
+			return fmt.Errorf("function %s has an overlong category or declares a built-in policy", f.Name)
 		}
 		if f.Risk != adapterv1.FunctionRiskConfirm && f.Risk != adapterv1.FunctionRiskDanger {
 			return fmt.Errorf("function %s has risk %q, want confirm or danger", f.Name, f.Risk)
@@ -454,6 +460,36 @@ func caseBotFunctions(ctx context.Context, env *Env) error {
 	return assertNoOutboxEvents(ctx, env, outboxBefore, "unknown bot function")
 }
 
+func checkBotFunctionPolicy(list adapterv1.BotFunctionListResponse, body []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
+		return err
+	}
+	builtins := []string{
+		adapterv1.BotFunctionMemberKick, adapterv1.BotFunctionMemberMute, adapterv1.BotFunctionMessageRedact,
+		adapterv1.BotFunctionRoomUpdate, adapterv1.BotFunctionRoomPins,
+	}
+	for _, entry := range []struct {
+		name   string
+		values []string
+		allow  []string
+	}{
+		{"builtins", list.Builtins, builtins},
+		{"approval", list.Approval, list.Builtins},
+		{"delegation", list.Delegation, list.Builtins},
+	} {
+		if string(fields[entry.name]) == "null" {
+			return fmt.Errorf("%s must be an array when present", entry.name)
+		}
+		for i, name := range entry.values {
+			if !slices.Contains(entry.allow, name) || slices.Contains(entry.values[:i], name) {
+				return fmt.Errorf("%s contains unavailable or duplicate built-in function %q", entry.name, name)
+			}
+		}
+	}
+	return nil
+}
+
 func caseCardCreateAndResult(ctx context.Context, env *Env) error {
 	shadow, room, err := setupShadowAndMirrorRoom(ctx, env, "card")
 	if err != nil {
@@ -463,9 +499,9 @@ func caseCardCreateAndResult(ctx context.Context, env *Env) error {
 	if err != nil {
 		return err
 	}
-	cardID := fmt.Sprintf("01J9Z8CD%s00@site-b.example", strings.ToUpper(env.RunID))
 	expires := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
-	card := adapterv1.CardContent{
+	const answerer = "owner@site-b.example"
+	grant := adapterv1.CardContent{
 		Version: adapterv1.CardVersion, Kind: adapterv1.CardKindGrant, Title: "Helper 想要 1 项权限",
 		Blocks: []adapterv1.CardBlock{
 			{Type: adapterv1.CardBlockText, Text: "帮忙整理置顶", From: shadow.FederationID},
@@ -475,19 +511,45 @@ func caseCardCreateAndResult(ctx context.Context, env *Env) error {
 		Actions:   []adapterv1.CardAction{{ID: adapterv1.CardApprove, Text: "同意"}, {ID: adapterv1.CardReject, Text: "不同意"}},
 		Answerers: adapterv1.CardAnswerers{SiteAdmin: "site-b.example"}, ExpiresAt: expires,
 	}
+	if err := checkCardRoundTrip(ctx, env, room.LocalRoomID, shadow.FederationID, "01J9Z8CD", 1, grant,
+		adapterv1.CardResult{Status: adapterv1.CardApproved, AnsweredBy: answerer, ExpiresAt: &expires,
+			Values: map[string]json.RawMessage{adapterv1.CardValueFunctions: json.RawMessage(`["room.pins"]`)}},
+	); err != nil {
+		return err
+	}
+	confirm := adapterv1.CardContent{
+		Version: adapterv1.CardVersion, Kind: adapterv1.CardKindConfirm, Title: "确认置顶消息",
+		Blocks:             []adapterv1.CardBlock{{Type: adapterv1.CardBlockText, Text: "更换置顶消息"}},
+		Actions:            grant.Actions,
+		Answerers:          adapterv1.CardAnswerers{Users: []string{answerer}},
+		RequireOriginAdmin: true,
+		ExpiresAt:          expires,
+		Function:           "置顶消息",
+	}
+	if err := checkCardRoundTrip(ctx, env, room.LocalRoomID, shadow.FederationID, "01J9Z8CE", 4, confirm,
+		adapterv1.CardResult{Status: adapterv1.CardDone, AnsweredBy: answerer},
+	); err != nil {
+		return err
+	}
+	return assertNoOutboxEvents(ctx, env, outboxBefore, "cards and their results")
+}
+
+func checkCardRoundTrip(ctx context.Context, env *Env, room, sender, idPrefix string, seq int64, card adapterv1.CardContent, result adapterv1.CardResult) error {
+	idPrefix += strings.ToUpper(env.RunID)
+	cardID := idPrefix + "00@site-b.example"
 	content, err := json.Marshal(card)
 	if err != nil {
 		return err
 	}
 	req := adapterv1.WriteMessageRequest{
-		FederationID: cardID, Seq: 1, SenderFederationID: shadow.FederationID, EventType: adapterv1.EventExtCardCreate,
+		FederationID: cardID, Seq: seq, SenderFederationID: sender, EventType: adapterv1.EventExtCardCreate,
 		Content: content, FallbackText: "[卡片] " + card.Title, OriginTS: time.Now().UnixMilli(),
 	}
-	first, _, err := env.Client.WriteRoomMessage(ctx, room.LocalRoomID, req)
+	first, _, err := env.Client.WriteRoomMessage(ctx, room, req)
 	if err != nil {
 		return err
 	}
-	again, _, err := env.Client.WriteRoomMessage(ctx, room.LocalRoomID, req)
+	again, _, err := env.Client.WriteRoomMessage(ctx, room, req)
 	if err != nil {
 		return err
 	}
@@ -495,22 +557,19 @@ func caseCardCreateAndResult(ctx context.Context, env *Env) error {
 		return fmt.Errorf("writing the same card twice created another message %s", again.LocalMessageID)
 	}
 
-	for i, r := range []adapterv1.CardResult{
-		{Status: adapterv1.CardAnswering, AnsweredBy: "owner@site-b.example"},
-		{Status: adapterv1.CardApproved, AnsweredBy: "owner@site-b.example", ExpiresAt: &expires, Values: map[string]json.RawMessage{adapterv1.CardValueFunctions: json.RawMessage(`["room.pins"]`)}},
-	} {
+	for i, r := range []adapterv1.CardResult{{Status: adapterv1.CardAnswering, AnsweredBy: result.AnsweredBy}, result} {
 		state, err := json.Marshal(adapterv1.CardState{CardContent: card, Result: &r})
 		if err != nil {
 			return err
 		}
-		if _, _, err := env.Client.EditRoomMessage(ctx, room.LocalRoomID, cardID, adapterv1.EditMessageRequest{
-			EditFederationID: fmt.Sprintf("01J9Z8CD%s0%d@site-b.example", strings.ToUpper(env.RunID), i+1), SenderFederationID: shadow.FederationID,
-			Seq: int64(i + 2), Content: state, FallbackText: "[卡片] " + string(r.Status),
+		if _, _, err := env.Client.EditRoomMessage(ctx, room, cardID, adapterv1.EditMessageRequest{
+			EditFederationID: fmt.Sprintf("%s0%d@site-b.example", idPrefix, i+1), SenderFederationID: sender,
+			Seq: seq + int64(i) + 1, Content: state, FallbackText: "[卡片] " + string(r.Status),
 		}); err != nil {
 			return err
 		}
 	}
-	list, _, err := env.Client.ListRoomMessages(ctx, room.LocalRoomID, cardID)
+	list, _, err := env.Client.ListRoomMessages(ctx, room, cardID)
 	if err != nil {
 		return err
 	}
@@ -521,11 +580,12 @@ func caseCardCreateAndResult(ctx context.Context, env *Env) error {
 	if err := json.Unmarshal(list.Items[0].Content, &got); err != nil {
 		return fmt.Errorf("card content is not readable: %w", err)
 	}
-	if got.Title != card.Title || len(got.Blocks) != len(card.Blocks) || len(got.Actions) != len(card.Actions) || got.Result == nil ||
-		got.Result.Status != adapterv1.CardApproved || got.Result.ExpiresAt == nil || !got.Result.ExpiresAt.Equal(expires) {
+	if got.Title != card.Title || len(got.Blocks) != len(card.Blocks) || len(got.Actions) != len(card.Actions) ||
+		got.RequireOriginAdmin != card.RequireOriginAdmin || got.Result == nil || got.Result.Status != result.Status ||
+		(result.ExpiresAt != nil && (got.Result.ExpiresAt == nil || !got.Result.ExpiresAt.Equal(*result.ExpiresAt))) {
 		return fmt.Errorf("card did not keep its content and result: %s", list.Items[0].Content)
 	}
-	return assertNoOutboxEvents(ctx, env, outboxBefore, "card and its result")
+	return nil
 }
 
 func caseMentionsWriteAndEdit(ctx context.Context, env *Env) error {
