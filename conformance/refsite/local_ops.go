@@ -305,6 +305,49 @@ func (s *Site) SetLocalProfileSilent(localUserID, displayName, avatarMediaID, bi
 	return nil
 }
 
+// SetLocalUserBadges 更新本地用户的展示身份徽标；emit 为 true 时同时写入 kizuna.user.profile 发件箱事件。
+func (s *Site) SetLocalUserBadges(localUserID string, badges []adapterv1.ProfileBadge, emit bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	st, ok := s.users[localUserID]
+	if !ok || st.user.IsShadow {
+		return errors.New("local user not found")
+	}
+	now := time.Now().UTC()
+	st.user.Badges = slices.Clone(badges)
+	st.updatedAt = now
+	if !emit {
+		return nil
+	}
+	rawBadges := slices.Clone(badges)
+	if rawBadges == nil {
+		rawBadges = []adapterv1.ProfileBadge{}
+	}
+	payload, _ := json.Marshal(struct {
+		DisplayName   string                   `json:"display_name"`
+		AvatarMediaID string                   `json:"avatar_media_id,omitempty"`
+		Bio           string                   `json:"bio,omitempty"`
+		IsBot         bool                     `json:"is_bot,omitempty"`
+		Badges        []adapterv1.ProfileBadge `json:"badges"`
+	}{
+		DisplayName:   st.user.DisplayName,
+		AvatarMediaID: st.user.AvatarMediaID,
+		Bio:           st.user.Bio,
+		IsBot:         st.user.IsBot,
+		Badges:        rawBadges,
+	})
+	s.appendOutboxLocked(context.Background(), adapterv1.OutboxEvent{
+		EventType:        adapterv1.EventUserProfile,
+		LocalRoomID:      "",
+		ActorLocalUserID: localUserID,
+		OccurredAt:       now,
+		Payload:          payload,
+		FallbackText:     st.user.DisplayName + " 更新了个人资料",
+	})
+	return nil
+}
+
 // LocalUpdateProfile 更新本地用户资料并写入 kizuna.user.profile 发件箱事件。
 func (s *Site) LocalUpdateProfile(localUserID, displayName, avatarMediaID, bio string) error {
 	s.mu.Lock()
@@ -324,6 +367,7 @@ func (s *Site) LocalUpdateProfile(localUserID, displayName, avatarMediaID, bio s
 		DisplayName:   displayName,
 		AvatarMediaID: avatarMediaID,
 		Bio:           bio,
+		Badges:        slices.Clone(st.user.Badges),
 	})
 	s.appendOutboxLocked(context.Background(), adapterv1.OutboxEvent{
 		EventType:        adapterv1.EventUserProfile,
@@ -353,6 +397,7 @@ func (s *Site) LocalDeleteUser(localUserID, placeholder string) error {
 	st.user.AvatarURL = ""
 	st.user.AvatarMediaID = ""
 	st.user.Bio = ""
+	st.user.Badges = nil
 	st.user.CanLogin = false
 	st.anonymized = true
 	st.updatedAt = now

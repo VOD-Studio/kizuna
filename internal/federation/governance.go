@@ -444,6 +444,50 @@ func (e *Engine) UnfederateRoom(ctx context.Context, localRoomID, actorLocalUser
 	return room, nil
 }
 
+// normalizeProfileBadges 过滤非法或超限的站点身份徽标，保证跨站传输与展示安全可控。
+func normalizeProfileBadges(in []adapterv1.ProfileBadge) []adapterv1.ProfileBadge {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]adapterv1.ProfileBadge, 0, min(len(in), adapterv1.MaxProfileBadges))
+	seen := make(map[string]struct{}, min(len(in), adapterv1.MaxProfileBadges))
+	for _, item := range in {
+		label := strings.TrimSpace(item.Label)
+		if label == "" || len(label) > adapterv1.MaxProfileBadgeLabelBytes {
+			continue
+		}
+		bad := false
+		for _, r := range label {
+			if r < 0x20 || r == 0x7f {
+				bad = true
+				break
+			}
+		}
+		if bad {
+			continue
+		}
+		if _, dup := seen[label]; dup {
+			continue
+		}
+		seen[label] = struct{}{}
+		tone := item.Tone
+		switch tone {
+		case "", adapterv1.ProfileBadgeToneNeutral, adapterv1.ProfileBadgeToneAccent,
+			adapterv1.ProfileBadgeToneWarning, adapterv1.ProfileBadgeToneDanger:
+		default:
+			tone = ""
+		}
+		out = append(out, adapterv1.ProfileBadge{Label: label, Tone: tone})
+		if len(out) >= adapterv1.MaxProfileBadges {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // localUserLifecycle 处理本地用户资料变更（kizuna.user.profile）与账号注销（kizuna.user.deleted），
 // 写入用户级投递队列并向所有共享房间的白名单对端推送。
 func (e *Engine) localUserLifecycle(ctx context.Context, ev adapterv1.OutboxEvent) error {
@@ -467,11 +511,20 @@ func (e *Engine) localUserLifecycle(ctx context.Context, ev adapterv1.OutboxEven
 			}
 			p.AvatarMediaID = id
 		}
-		if !p.IsBot {
+		var rawFields map[string]json.RawMessage
+		_ = json.Unmarshal(ev.Payload, &rawFields)
+		_, hasBadgesField := rawFields["badges"]
+		if !p.IsBot || !hasBadgesField {
 			if u, uerr := e.site.GetLocalUser(ctx, ev.ActorLocalUserID); uerr == nil && !u.IsShadow {
-				p.IsBot = u.IsBot
+				if !p.IsBot {
+					p.IsBot = u.IsBot
+				}
+				if !hasBadgesField {
+					p.Badges = u.Badges
+				}
 			}
 		}
+		p.Badges = normalizeProfileBadges(p.Badges)
 		content = mustJSON(p)
 		if strings.TrimSpace(fb) == "" {
 			fb = p.DisplayName + " 更新了个人资料"
@@ -557,6 +610,7 @@ func (e *Engine) handleRemoteUserEvent(ctx context.Context, origin string, ev pr
 		if err := json.Unmarshal(ev.Content, &p); err != nil || strings.TrimSpace(p.DisplayName) == "" {
 			return protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "invalid user.profile content"), nil
 		}
+		badges := normalizeProfileBadges(p.Badges)
 		avatarURL := e.signMediaURL(p.AvatarMediaID)
 		shadow, err := e.site.UpsertShadowUser(ctx, adapterv1.UpsertShadowUserRequest{
 			FederationID:  ev.Sender,
@@ -565,6 +619,7 @@ func (e *Engine) handleRemoteUserEvent(ctx context.Context, origin string, ev pr
 			AvatarMediaID: p.AvatarMediaID,
 			Bio:           p.Bio,
 			IsBot:         p.IsBot,
+			Badges:        badges,
 		})
 		if err != nil {
 			if site.IsRetryable(err) {
@@ -580,6 +635,7 @@ func (e *Engine) handleRemoteUserEvent(ctx context.Context, origin string, ev pr
 				AvatarURL:     avatarURL,
 				AvatarMediaID: p.AvatarMediaID,
 				IsBot:         p.IsBot,
+				Badges:        badges,
 				Anonymized:    false,
 				ProfileStale:  false,
 				NextRefreshAt: e.nextProfileRefresh(now),

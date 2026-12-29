@@ -32,6 +32,7 @@ func (s *Site) handleUpsertShadowUser(w http.ResponseWriter, r *http.Request) {
 			st.user.AvatarMediaID = req.AvatarMediaID
 			st.user.Bio = req.Bio
 			st.user.IsBot = req.IsBot
+			st.user.Badges = slices.Clone(req.Badges)
 		}
 		st.updatedAt = now
 		writeJSON(w, http.StatusOK, s.shadowUserViewLocked(st))
@@ -48,6 +49,7 @@ func (s *Site) handleUpsertShadowUser(w http.ResponseWriter, r *http.Request) {
 			Bio:           req.Bio,
 			IsShadow:      true,
 			IsBot:         req.IsBot,
+			Badges:        slices.Clone(req.Badges),
 			CanLogin:      false,
 			FederationID:  req.FederationID,
 			Privacy: adapterv1.UserPrivacySettings{
@@ -132,6 +134,7 @@ func (s *Site) handleAnonymizeShadowUser(w http.ResponseWriter, r *http.Request)
 		st.user.AvatarURL = ""
 		st.user.AvatarMediaID = ""
 		st.user.Bio = ""
+		st.user.Badges = nil
 		st.anonymized = true
 		st.updatedAt = time.Now().UTC()
 		s.anonymizedEvts[req.EventFederationID] = true

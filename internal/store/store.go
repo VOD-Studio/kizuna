@@ -9,6 +9,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	adapterv1 "github.com/VOD-Studio/kizuna/adapter/v1"
 )
 
 // ErrNotFound 表示查询的记录不存在。
@@ -185,6 +187,8 @@ type UserMapping struct {
 	AvatarMediaID string
 	// IsBot 标记该远端用户是否为机器人成员。
 	IsBot bool
+	// Badges 缓存该远端用户在来源站点上的展示身份标签。
+	Badges []adapterv1.ProfileBadge
 	// Anonymized 标记该远端账号已注销匿名化，定时与手动刷新均须跳过。
 	Anonymized bool
 	// ProfileStale 表示资料是回退值或被标记为立即重拉，需要后台重新拉取。

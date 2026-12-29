@@ -144,7 +144,7 @@ func (e *Engine) RebuildMappings(ctx context.Context) (RebuildReport, error) {
 			}
 			if err := tx.UpsertUserMapping(ctx, store.UserMapping{
 				FederationID: u.FederationID, LocalUserID: u.LocalUserID, DisplayName: u.DisplayName,
-				AvatarURL: u.AvatarURL, AvatarMediaID: u.AvatarMediaID, IsBot: u.IsBot, Anonymized: u.Anonymized,
+				AvatarURL: u.AvatarURL, AvatarMediaID: u.AvatarMediaID, IsBot: u.IsBot, Badges: normalizeProfileBadges(u.Badges), Anonymized: u.Anonymized,
 				ProfileStale: !u.Anonymized, NextRefreshAt: nextRefresh, UpdatedAt: now,
 			}); err != nil {
 				return err

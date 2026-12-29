@@ -404,6 +404,7 @@ func (e *Engine) ensureShadowWithBot(ctx context.Context, user string, hintIsBot
 				AvatarURL:     cached.AvatarURL,
 				AvatarMediaID: cached.AvatarMediaID,
 				IsBot:         true,
+				Badges:        cached.Badges,
 			}); uerr == nil {
 				cached.LocalUserID = shadow.LocalUserID
 				cached.IsBot = true
@@ -421,6 +422,7 @@ func (e *Engine) ensureShadowWithBot(ctx context.Context, user string, hintIsBot
 		return permanent("INVALID_EVENT", "invalid user %q", user)
 	}
 	display, bio, avatarMediaID, avatarURL, isBot, stale := name, "", "", "", hintIsBot, true
+	var badges []adapterv1.ProfileBadge
 	stopRefresh := false
 	pctx, cancel := context.WithTimeout(ctx, profileTimeout)
 	p, err := e.remote.Profile(pctx, user)
@@ -428,6 +430,7 @@ func (e *Engine) ensureShadowWithBot(ctx context.Context, user string, hintIsBot
 	switch {
 	case err == nil && p.DisplayName != "":
 		display, bio, avatarMediaID, avatarURL, isBot, stale = p.DisplayName, p.Bio, p.AvatarMediaID, e.signMediaURL(p.AvatarMediaID), p.IsBot || hintIsBot, false
+		badges = normalizeProfileBadges(p.Badges)
 	case err != nil && s2s.AsError(err).Code == protocol.CodePeerNotAllowed:
 		stale, stopRefresh = false, true
 	case err != nil:
@@ -440,6 +443,7 @@ func (e *Engine) ensureShadowWithBot(ctx context.Context, user string, hintIsBot
 		AvatarMediaID: avatarMediaID,
 		Bio:           bio,
 		IsBot:         isBot,
+		Badges:        badges,
 	})
 	if err != nil {
 		if site.IsRetryable(err) {
@@ -455,6 +459,7 @@ func (e *Engine) ensureShadowWithBot(ctx context.Context, user string, hintIsBot
 		AvatarURL:     avatarURL,
 		AvatarMediaID: avatarMediaID,
 		IsBot:         isBot,
+		Badges:        badges,
 		ProfileStale:  stale,
 		UpdatedAt:     now,
 	}
@@ -515,6 +520,7 @@ func (e *Engine) RefreshProfiles(ctx context.Context, federationID string) (Prof
 		if strings.TrimSpace(p.DisplayName) == "" {
 			return ProfileRefreshReport{Requested: 1, Failed: 1}, fmt.Errorf("remote server returned empty display_name for %s", federationID)
 		}
+		badges := normalizeProfileBadges(p.Badges)
 		avatarURL := e.signMediaURL(p.AvatarMediaID)
 		shadow, err := e.site.UpsertShadowUser(ctx, adapterv1.UpsertShadowUserRequest{
 			FederationID:  federationID,
@@ -523,6 +529,7 @@ func (e *Engine) RefreshProfiles(ctx context.Context, federationID string) (Prof
 			AvatarMediaID: p.AvatarMediaID,
 			Bio:           p.Bio,
 			IsBot:         p.IsBot,
+			Badges:        badges,
 		})
 		if err != nil {
 			return ProfileRefreshReport{Requested: 1, Failed: 1}, err
@@ -536,6 +543,7 @@ func (e *Engine) RefreshProfiles(ctx context.Context, federationID string) (Prof
 				AvatarURL:       avatarURL,
 				AvatarMediaID:   p.AvatarMediaID,
 				IsBot:           p.IsBot,
+				Badges:          badges,
 				Anonymized:      false,
 				ProfileStale:    false,
 				RefreshAttempts: 0,
@@ -614,6 +622,7 @@ func (e *Engine) refreshOneProfile(ctx context.Context, u store.UserMapping) boo
 	progressed := false
 	now := e.now()
 	if err == nil && p.DisplayName != "" {
+		badges := normalizeProfileBadges(p.Badges)
 		avatarURL := e.signMediaURL(p.AvatarMediaID)
 		var shadow adapterv1.ShadowUser
 		shadow, err = e.site.UpsertShadowUser(ctx, adapterv1.UpsertShadowUserRequest{
@@ -623,6 +632,7 @@ func (e *Engine) refreshOneProfile(ctx context.Context, u store.UserMapping) boo
 			AvatarMediaID: p.AvatarMediaID,
 			Bio:           p.Bio,
 			IsBot:         p.IsBot,
+			Badges:        badges,
 		})
 		if err == nil {
 			u.LocalUserID = shadow.LocalUserID
@@ -630,6 +640,7 @@ func (e *Engine) refreshOneProfile(ctx context.Context, u store.UserMapping) boo
 			u.AvatarURL = avatarURL
 			u.AvatarMediaID = p.AvatarMediaID
 			u.IsBot = p.IsBot
+			u.Badges = badges
 			u.ProfileStale = false
 			u.RefreshAttempts = 0
 			u.NextRefreshAt = e.nextProfileRefresh(now)
