@@ -466,8 +466,8 @@ func checkBotFunctionPolicy(list adapterv1.BotFunctionListResponse, body []byte)
 		return err
 	}
 	builtins := []string{
-		adapterv1.BotFunctionMemberKick, adapterv1.BotFunctionMemberMute, adapterv1.BotFunctionMessageRedact,
-		adapterv1.BotFunctionRoomUpdate, adapterv1.BotFunctionRoomPins,
+		adapterv1.BotFunctionMemberKick, adapterv1.BotFunctionMemberMute, adapterv1.BotFunctionMemberInvite,
+		adapterv1.BotFunctionMessageRedact, adapterv1.BotFunctionRoomUpdate, adapterv1.BotFunctionRoomPins,
 	}
 	for _, entry := range []struct {
 		name   string
@@ -477,6 +477,7 @@ func checkBotFunctionPolicy(list adapterv1.BotFunctionListResponse, body []byte)
 		{"builtins", list.Builtins, builtins},
 		{"approval", list.Approval, list.Builtins},
 		{"delegation", list.Delegation, list.Builtins},
+		{"automation", list.Automation, list.Builtins},
 	} {
 		if string(fields[entry.name]) == "null" {
 			return fmt.Errorf("%s must be an array when present", entry.name)

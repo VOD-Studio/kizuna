@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	grantColumns       = `bot, room_id, function, revision, display_name, decided_by, card_id, expires_at, updated_at, delegated, grant_id`
+	grantColumns       = `bot, room_id, function, revision, display_name, decided_by, card_id, expires_at, updated_at, delegated, automated, grant_id`
 	grantTicketColumns = `bot, room_id, display_name, functions, reason, requested_by, card_id, status, created_at, expires_at, updated_at`
 	botCallColumns     = `call_id, bot, room_id, function, arguments, message_id, asked_by, card_id, status, summary, note, created_at, updated_at, grant_id, authority, confirmation_id`
 	cardColumns        = `card_id, room_id, bot, content, status, action, answered_by, answer_values, expires_at, next_at, created_at, updated_at`
@@ -41,7 +41,7 @@ func scanGrant(row scanner) (store.Grant, error) {
 		g                store.Grant
 		expires, updated int64
 	)
-	if err := row.Scan(&g.Bot, &g.RoomID, &g.Function, &g.Revision, &g.DisplayName, &g.DecidedBy, &g.CardID, &expires, &updated, &g.Delegated, &g.ID); err != nil {
+	if err := row.Scan(&g.Bot, &g.RoomID, &g.Function, &g.Revision, &g.DisplayName, &g.DecidedBy, &g.CardID, &expires, &updated, &g.Delegated, &g.Automated, &g.ID); err != nil {
 		return store.Grant{}, notFound(err)
 	}
 	g.ExpiresAt, g.UpdatedAt = fromMillis(expires), fromMillis(updated)
@@ -89,8 +89,8 @@ func scanCard(row scanner) (store.Card, error) {
 }
 
 func (t *txn) PutGrant(ctx context.Context, g store.Grant) error {
-	_, err := t.tx.ExecContext(ctx, `INSERT OR REPLACE INTO bot_grants (`+grantColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, hex(randomblob(16)))`,
-		g.Bot, g.RoomID, g.Function, g.Revision, g.DisplayName, g.DecidedBy, g.CardID, millis(g.ExpiresAt), millis(g.UpdatedAt), g.Delegated)
+	_, err := t.tx.ExecContext(ctx, `INSERT OR REPLACE INTO bot_grants (`+grantColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, hex(randomblob(16)))`,
+		g.Bot, g.RoomID, g.Function, g.Revision, g.DisplayName, g.DecidedBy, g.CardID, millis(g.ExpiresAt), millis(g.UpdatedAt), g.Delegated, g.Automated)
 	return err
 }
 
@@ -143,6 +143,13 @@ func (t *txn) GetBotCallByCard(ctx context.Context, cardID string) (store.BotCal
 func (t *txn) CountBotCalls(ctx context.Context, messageID string) (direct, cards int, err error) {
 	err = t.tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(card_id = ''), 0), COALESCE(SUM(card_id <> ''), 0) FROM bot_calls WHERE message_id = ?`, messageID).Scan(&direct, &cards)
 	return direct, cards, err
+}
+
+func (t *txn) CountRecentAutoCalls(ctx context.Context, roomID, bot, function string, since time.Time) (int, error) {
+	var count int
+	err := t.tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM bot_calls WHERE room_id = ? AND bot = ? AND function = ? AND authority = 'auto' AND created_at >= ?`,
+		roomID, bot, function, millis(since)).Scan(&count)
+	return count, err
 }
 
 func (t *txn) ListBotCalls(ctx context.Context, bot string, limit int) ([]store.BotCall, error) {

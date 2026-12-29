@@ -602,6 +602,8 @@ type GrantedFunction struct {
 	RoomGranted bool `json:"room_granted,omitempty"`
 	// Delegated 表示适用范围内至少一项有效授权明确允许来源站管理员指挥。
 	Delegated bool `json:"delegated,omitempty"`
+	// Automated 表示适用范围内至少一项有效授权明确允许按自动守护规则免确认执行。
+	Automated bool `json:"automated,omitempty"`
 	// Name 是功能名；必填。
 	Name string `json:"name"`
 	// ExpiresAt 是授权到期时间；可选，省略表示直到被收回。
@@ -620,14 +622,28 @@ type GrantState struct {
 	Request *GrantTicket `json:"request,omitempty"`
 }
 
+// CallRequest.Trigger 的合法取值；空串表示群内消息触发。
+const (
+	// CallTriggerDirect 表示发话人在机器人来源站私聊指令卡片上确认后发起的调用。
+	CallTriggerDirect = "direct"
+	// CallTriggerAuto 表示命中预先约定的事件守护规则（如被禁言自动解禁、被踢自动邀请）时发起的调用。
+	CallTriggerAuto = "auto"
+)
+
 // CallRequest 是执行端点（POST /_kizuna/v1/bots/{user}/calls）的请求体。
 type CallRequest struct {
-	// Revision 是来源方所见的功能版本；旧版可省略，申请单次审批或委托时必填。
+	// Revision 是来源方所见的功能版本；旧版可省略，申请单次审批、委托、私聊直发或自动规则时必填。
 	Revision string `json:"revision,omitempty"`
 	// RequestApproval 允许在发起人无直接资格时改走持有方明确开放的审批或委托路径；默认否。
 	RequestApproval bool `json:"request_approval,omitempty"`
-	// Operator 是来源站核实的本站管理员联邦地址；可选，必须与原消息发送人一致。
+	// Operator 是来源站核实的本站管理员联邦地址；可选，必须与原消息发送人或 Actor 一致。
 	Operator string `json:"operator,omitempty"`
+	// Actor 是来源站核实的私聊发话人或守护规则受益人联邦地址；仅 Trigger 非空时使用。
+	Actor string `json:"actor,omitempty"`
+	// Trigger 区分群内消息触发（空）、私聊卡片直发（direct）与事件守护自动恢复（auto）。
+	Trigger string `json:"trigger,omitempty"`
+	// TriggerEventID 当 Trigger == CallTriggerAuto 时指向持有方房间日志中的真实禁言或踢出事件联邦 ID。
+	TriggerEventID string `json:"trigger_event_id,omitempty"`
 	// ID 是本次执行的联邦 ID（<ulid>@<来源方域名>）；必填，由来源方生成，相同 ID 重复提交只返回当前状态。
 	ID string `json:"id"`
 	// Room 是发生对话的联邦房间；必填。
@@ -636,8 +652,8 @@ type CallRequest struct {
 	Function string `json:"function"`
 	// Arguments 是参数；可选，没有参数时省略或为空对象，最多 32 KiB。
 	Arguments json.RawMessage `json:"arguments,omitempty"`
-	// MessageID 是叫机器人做事的消息的联邦 ID；必填，由持有方按自己的房间日志核对。
-	MessageID string `json:"message_id"`
+	// MessageID 是叫机器人做事的消息的联邦 ID；Trigger 为空时必填，由持有方按自己的房间日志核对。
+	MessageID string `json:"message_id,omitempty"`
 }
 
 // CallState 是执行端点的响应。

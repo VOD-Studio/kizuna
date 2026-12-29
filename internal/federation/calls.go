@@ -98,7 +98,7 @@ func (e *Engine) CallBotFunction(ctx context.Context, origin, bot string, req pr
 	if _, domain, err := fedid.ParseULIDRef(req.ID); err != nil || domain != origin {
 		return invalid("call id must be a ULID of the bot's server")
 	}
-	if req.Room == "" || req.MessageID == "" || len(req.Arguments) > protocol.MaxCallArgumentsBytes {
+	if req.Room == "" || (req.Trigger == "" && req.MessageID == "") || len(req.Arguments) > protocol.MaxCallArgumentsBytes {
 		return invalid("room and message_id are required and arguments must not exceed %d bytes", protocol.MaxCallArgumentsBytes)
 	}
 	if len(req.Arguments) == 0 {
@@ -117,7 +117,7 @@ func (e *Engine) CallBotFunction(ctx context.Context, origin, bot string, req pr
 	if !ok {
 		return invalid("unknown function %q", req.Function)
 	}
-	if req.Revision != f.Revision && (req.Revision != "" || req.RequestApproval || req.Operator != "") {
+	if req.Revision != f.Revision && (req.Revision != "" || req.RequestApproval || req.Operator != "" || req.Trigger != "") {
 		return none, protocol.Errorf(http.StatusConflict, protocol.CodePermissionDenied, false, "function %s changed; refresh its revision before calling", f.Name)
 	}
 	args, err := parseArguments(f, req.Arguments)
@@ -128,7 +128,12 @@ func (e *Engine) CallBotFunction(ctx context.Context, origin, bot string, req pr
 	var call botCall
 	if err := e.store.View(ctx, func(tx store.Tx) error {
 		var err error
-		if call, err = e.authorizeCall(ctx, tx, bot, req, f, e.now()); err != nil || !isBuiltin(f.Name) {
+		if req.Trigger != "" {
+			call, err = e.authorizeTriggerCall(ctx, tx, bot, req, f, args, e.now())
+		} else {
+			call, err = e.authorizeCall(ctx, tx, bot, req, f, e.now())
+		}
+		if err != nil || !isBuiltin(f.Name) {
 			return err
 		}
 		if _, content, err := builtinEvent(f.Name, call.room, args, e.now()); err != nil {
@@ -136,7 +141,8 @@ func (e *Engine) CallBotFunction(ctx context.Context, origin, bot string, req pr
 		} else if f.Name == fnKick || f.Name == fnMute {
 			var p adapterv1.GovernanceMemberPayload
 			if json.Unmarshal(content, &p) == nil && p.TargetFederationID != "" {
-				if target, err := tx.GetMember(ctx, call.room.ID, p.TargetFederationID); err == nil && target.Active &&
+				selfUnmute := f.Name == fnMute && !p.Muted && p.TargetFederationID == call.asker.UserID
+				if target, err := tx.GetMember(ctx, call.room.ID, p.TargetFederationID); err == nil && target.Active && !selfUnmute &&
 					((target.Role == string(adapterv1.MemberRoleOwner) && call.asker.Role != string(adapterv1.MemberRoleOwner)) ||
 						(call.authority != "" && isRoomAdmin(target.Role))) {
 					return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "not allowed to moderate this room administrator")
@@ -173,7 +179,11 @@ func (e *Engine) existingCall(ctx context.Context, bot string, req protocol.Call
 		}
 		// 答复后保存的是实际采用的参数，不再与请求比较。
 		answered := c.CardID != "" && c.Status != string(adapterv1.CardPending)
-		if c.Bot != bot || c.RoomID != req.Room || c.Function != req.Function || c.MessageID != req.MessageID ||
+		expectedMsg := req.MessageID
+		if req.Trigger == protocol.CallTriggerAuto {
+			expectedMsg = req.TriggerEventID
+		}
+		if c.Bot != bot || c.RoomID != req.Room || c.Function != req.Function || c.MessageID != expectedMsg ||
 			(!answered && !sameJSON(c.Arguments, req.Arguments)) {
 			return protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "call %s was made with different content", req.ID)
 		}
@@ -388,7 +398,7 @@ func (e *Engine) proposeCall(ctx context.Context, call botCall, req protocol.Cal
 	now := e.now()
 	asker := e.displayName(ctx, call.asker.UserID)
 	err := e.store.Update(ctx, func(tx store.Tx) error {
-		checked, err := e.reauthorize(ctx, tx, call, req, now)
+		checked, err := e.reauthorize(ctx, tx, call, req, args, now)
 		if err != nil {
 			return err
 		}
@@ -439,7 +449,7 @@ func (e *Engine) performDirect(ctx context.Context, call botCall, req protocol.C
 	)
 	now := e.now()
 	err := e.store.Update(ctx, func(tx store.Tx) error {
-		checked, err := e.reauthorize(ctx, tx, call, req, now)
+		checked, err := e.reauthorize(ctx, tx, call, req, args, now)
 		if err != nil {
 			return err
 		}

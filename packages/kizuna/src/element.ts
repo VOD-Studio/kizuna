@@ -27,6 +27,7 @@ const ICONS: Record<string, string> = {
   'message.redact': 'M9 7l-4.500 4.500L9 16M5 11.500h9a4.500 4.500 0 0 1 0 9h-2',
   'member.kick': 'M13 4.500H7a1.500 1.500 0 0 0-1.500 1.500v12A1.500 1.500 0 0 0 7 19.500h6M10.500 12H20M16.500 8.500L20 12l-3.500 3.500',
   'member.mute': 'M5 9.500v5h3l4.500 4v-13L8 9.500zM16.500 9.500l4 5M20.500 9.500l-4 5',
+  'member.invite': 'M15 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2M8 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M19 8v6M16 11h6',
   'room.pins': 'M9 4h6l-1 6 3 3.500H7L10 10zM12 13.500V20',
   'room.update': 'M5 19h3.500L19 8.500 15.500 5 5 15.500zM13 7.500l3.500 3.500',
   other: 'M13 3.500L6 13.500h5L10 20.500l8-11h-5.500z',
@@ -248,14 +249,40 @@ export class KizunaCard extends Base {
       return a ? [this.#button(a.text, id === 'approve' ? 'go yes' : 'go', id, () => submit(id))] : [];
     });
     const rest = body.filter((b) => !(b.type === 'text' && b.from));
-    const delegates = card.kind === 'grant' ? rest.filter((b) => this.#isDelegate(b)) : [];
+    const delegates = card.kind === 'grant' ? rest.filter((b) => this.#isSwitchGroup(b, 'delegate.')) : [];
+    const autos = card.kind === 'grant' ? rest.filter((b) => this.#isSwitchGroup(b, 'auto.')) : [];
     let renderedDelegates = false;
+    let renderedAutos = false;
     const contentBlocks: Child[] = [];
     for (const b of rest) {
-      if (delegates.length > 0 && this.#isDelegate(b)) {
+      if (delegates.length > 0 && this.#isSwitchGroup(b, 'delegate.')) {
         if (!renderedDelegates) {
           renderedDelegates = true;
-          contentBlocks.push(this.#delegates(card, delegates));
+          const host = this.#bot ? domainOf(this.#bot) : '';
+          contentBlocks.push(
+            this.#switchGroup(
+              card,
+              delegates,
+              'delegate.',
+              host ? `另允许 ${host} 站长在非群管时指挥` : '另允许来源站站长在非群管时指挥',
+              '仅限已勾选功能，执行前仍须本人确认',
+            ),
+          );
+        }
+        continue;
+      }
+      if (autos.length > 0 && this.#isSwitchGroup(b, 'auto.')) {
+        if (!renderedAutos) {
+          renderedAutos = true;
+          contentBlocks.push(
+            this.#switchGroup(
+              card,
+              autos,
+              'auto.',
+              '另允许按自动守护规则免确认执行',
+              '仅限已勾选功能，且仅响应真实禁言/踢出事件并受频控保护',
+            ),
+          );
         }
         continue;
       }
@@ -273,12 +300,12 @@ export class KizunaCard extends Base {
     ];
   }
 
-  #isDelegate(b: CardBlock): boolean {
-    return b.type === 'switch' && !!b.id?.startsWith('delegate.');
+  #isSwitchGroup(b: CardBlock, prefix: string): boolean {
+    return b.type === 'switch' && !!b.id?.startsWith(prefix);
   }
 
-  #delegateName(card: CardState, b: CardBlock): string {
-    const fnId = (b.id ?? '').slice('delegate.'.length);
+  #switchFnName(card: CardState, b: CardBlock, prefix: string): string {
+    const fnId = (b.id ?? '').slice(prefix.length);
     const option = card.blocks
       .find((x) => x.type === 'checks' && x.id === 'functions')
       ?.options?.find((o) => o.id === fnId);
@@ -288,14 +315,12 @@ export class KizunaCard extends Base {
     return b.label || fnId;
   }
 
-  #delegates(card: CardState, blocks: CardBlock[]): HTMLElement {
-    const host = this.#bot ? domainOf(this.#bot) : '';
-    const title = host ? `另允许 ${host} 站长在非群管时指挥` : '另允许来源站站长在非群管时指挥';
+  #switchGroup(card: CardState, blocks: CardBlock[], prefix: string, title: string, caption: string): HTMLElement {
     const picked = () => (Array.isArray(this.#values.functions) ? (this.#values.functions as string[]) : null);
     const rows = blocks.map((b) => {
       const id = b.id ?? '';
-      const fnId = id.slice('delegate.'.length);
-      const label = this.#delegateName(card, b);
+      const fnId = id.slice(prefix.length);
+      const label = this.#switchFnName(card, b, prefix);
       const selected = picked();
       const off = selected != null && !selected.includes(fnId);
       const node = el(
@@ -322,7 +347,7 @@ export class KizunaCard extends Base {
     return el(
       'div',
       { class: 'delegates', role: 'group', 'aria-label': title },
-      el('p', { class: 'delegates-head' }, title, el('small', {}, '仅限已勾选功能，执行前仍须本人确认')),
+      el('p', { class: 'delegates-head' }, title, el('small', {}, caption)),
       el('div', { class: 'delegates-list' }, ...rows),
     );
   }

@@ -220,11 +220,13 @@ export function cardView(card: CardState, bot: string, viewer: CardViewer | null
       const single = given.length === 1;
       const delegated = result?.values?.functions;
       const delegatedNames = Array.isArray(delegated) ? functionNames(card, delegated.filter((id) => result?.values?.[`delegate.${id}`] === true)) : [];
+      const automatedNames = Array.isArray(delegated) ? functionNames(card, delegated.filter((id) => result?.values?.[`auto.${id}`] === true)) : [];
       const delegation = delegatedNames.length ? `已委托 ${domainOf(bot)} 站长指挥：${delegatedNames.join('、')}` : '';
+      const automation = automatedNames.length ? `已允许自动守护规则执行：${automatedNames.join('、')}` : '';
       const late = !!plan && !!result?.at && Date.parse(result.at) >= Date.parse(plan.until);
       return line({
         title: late ? '权限已获批，原操作已过期' : single ? `已授予${place}「${given[0]}」权限` : `已授予${place} ${given.length} 项权限`,
-        sub: join(late ? `${undone}。仍需要的话，${glue(`请${asker}`, '重新')} @${name}` : plan && fn ? `不等于已${fn}，看后续消息` : single ? '' : given.join('、'), delegation),
+        sub: join(late ? `${undone}。仍需要的话，${glue(`请${asker}`, '重新')} @${name}` : plan && fn ? `不等于已${fn}，看后续消息` : single ? '' : given.join('、'), delegation, automation),
         mark: 'ok', footLeft: did('授权'), footRight: until ? `权限有效至 ${moment(until, now)}` : '长期有效', extra: answerer ? 'revoke' : undefined,
       });
     }

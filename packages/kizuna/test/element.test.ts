@@ -175,3 +175,20 @@ it('委托开关归入独立分组并用简洁功能名展示，取消勾选功�
     'delegate.member.kick': false,
   });
 });
+
+it('自动守护开关独立分组并与勾选功能联动', async () => {
+  const base = grant();
+  const card = grant({
+    blocks: [
+      ...base.blocks,
+      { type: 'switch', id: 'auto.member.kick', label: '另允许按预先约定的自动守护规则免确认执行「请人离开」（仅限已勾选功能）', value: false },
+    ],
+  });
+  const { node, $, click } = await mount(card, OWNER);
+  expect($('[data-key="auto.member.kick"] span')!.textContent).toBe('请人离开');
+  const got: CardAnswerDetail[] = [];
+  node.addEventListener('kizuna-answer', (e) => void got.push(e.detail));
+  click('auto.member.kick');
+  click('approve');
+  expect(got[0].values).toMatchObject({ 'auto.member.kick': true });
+});

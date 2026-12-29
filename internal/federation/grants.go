@@ -64,8 +64,8 @@ func validGrant(g store.Grant, f adapterv1.BotFunction, roomID string, now time.
 
 // 单群与全站授权可以重叠，委托的期限和范围不能借用另一份授权。
 type applicableGrants struct {
-	best, delegated *store.Grant
-	room            bool
+	best, delegated, automated, delegatedAutomated *store.Grant
+	room                                           bool
 }
 
 func selectGrants(grants []store.Grant, f adapterv1.BotFunction, roomID string, now time.Time) applicableGrants {
@@ -86,6 +86,12 @@ func selectGrants(grants []store.Grant, f adapterv1.BotFunction, roomID string, 
 		}
 		if f.Delegation && g.Delegated && later(out.delegated) {
 			out.delegated = g
+		}
+		if f.Automation && g.Automated && later(out.automated) {
+			out.automated = g
+		}
+		if f.Delegation && g.Delegated && f.Automation && g.Automated && later(out.delegatedAutomated) {
+			out.delegatedAutomated = g
 		}
 	}
 	return out
@@ -167,7 +173,7 @@ func grantState(ctx context.Context, tx store.Tx, functions []adapterv1.BotFunct
 			}
 			out.Granted = append(out.Granted, protocol.GrantedFunction{
 				Name: f.Name, ExpiresAt: optionalTime(g.ExpiresAt), Scope: scope,
-				RoomGranted: matches.room, Delegated: matches.delegated != nil,
+				RoomGranted: matches.room, Delegated: matches.delegated != nil, Automated: matches.automated != nil,
 			})
 		}
 	}
@@ -305,6 +311,14 @@ func (e *Engine) grantCard(t store.GrantTicket, name string, functions []adapter
 			})
 		}
 	}
+	for _, f := range functions {
+		if f.Automation && isBuiltin(f.Name) {
+			c.Blocks = append(c.Blocks, adapterv1.CardBlock{
+				Type: adapterv1.CardBlockSwitch, ID: "auto." + f.Name, Value: mustJSON(false),
+				Label: "另允许按预先约定的自动守护规则免确认执行「" + f.Title + "」（仅限已勾选功能）",
+			})
+		}
+	}
 	return c
 }
 
@@ -403,7 +417,7 @@ func (e *Engine) RequestBotGrants(ctx context.Context, origin, bot string, req p
 		t.RoomID = req.Room
 	}
 	for _, f := range wanted {
-		t.Functions = append(t.Functions, store.GrantFunction{Name: f.Name, Revision: f.Revision, Delegation: f.Delegation})
+		t.Functions = append(t.Functions, store.GrantFunction{Name: f.Name, Revision: f.Revision, Delegation: f.Delegation, Automation: f.Automation})
 	}
 	if req.Continue != nil && (req.Scope != protocol.GrantScopeRoom || len(wanted) != 1 || !now.Before(req.Continue.Until) || req.Continue.Until.Sub(now) > callWindow) {
 		return none, protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "continue needs a single function in a room and a deadline within %s", callWindow)
@@ -595,6 +609,7 @@ func (e *Engine) grantTicket(ctx context.Context, tx store.Tx, t store.GrantTick
 			Bot: t.Bot, RoomID: t.RoomID, Function: f.Name, Revision: f.Revision, DisplayName: t.DisplayName,
 			DecidedBy: by, CardID: t.CardID, ExpiresAt: expires, UpdatedAt: now,
 			Delegated: f.Delegation && isBuiltin(f.Name) && string(values["delegate."+f.Name]) == "true",
+			Automated: f.Automation && isBuiltin(f.Name) && string(values["auto."+f.Name]) == "true",
 		}); err != nil {
 			return time.Time{}, err
 		}

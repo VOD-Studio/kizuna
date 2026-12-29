@@ -1,6 +1,6 @@
 {
   "name": "@violetjs/kizuna",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "A web component for Kizuna chat cards. Let people grant bot permissions and confirm individual actions in a conversation.",
   "license": "MIT",
   "type": "module",

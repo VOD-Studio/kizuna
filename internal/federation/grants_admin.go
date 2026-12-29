@@ -38,6 +38,7 @@ type BotGrantScope struct {
 // BotGrantedItem 是一项授权。
 type BotGrantedItem struct {
 	Delegated bool   `json:"delegated,omitempty"`
+	Automated bool   `json:"automated,omitempty"`
 	Name      string `json:"name"`
 	// Active 为 false 表示已到期，或功能在同意之后有变化、需要重新申请。
 	Active    bool       `json:"active"`
@@ -142,7 +143,7 @@ func (e *Engine) ListBotGrants(ctx context.Context) ([]adapterv1.BotFunction, []
 			}
 			scope := &b.Grants[len(b.Grants)-1]
 			scope.Functions = append(scope.Functions, BotGrantedItem{
-				Name: g.Function, Active: active, Delegated: active && g.Delegated && f.Delegation,
+				Name: g.Function, Active: active, Delegated: active && g.Delegated && f.Delegation, Automated: active && g.Automated && f.Automation,
 				ExpiresAt: optionalTime(g.ExpiresAt), DecidedBy: g.DecidedBy, UpdatedAt: g.UpdatedAt,
 			})
 		}
