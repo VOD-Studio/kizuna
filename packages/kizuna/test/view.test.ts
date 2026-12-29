@@ -72,9 +72,9 @@ describe('权限申请', () => {
 
 describe('执行确认', () => {
   it('单次审批不能由发起人替自己批准，批准动作也不是执行完成', () => {
-    const approval = muteConfirm({ answerers: { users: [OWNER.user], site_admin: 'site-b.example' } });
-    expect(see(approval, ASKER)).toMatchObject({ layout: 'line', tag: '单次审批', sub: '等群主或对方站长审批，还没有执行' });
-    expect(see(approval, OWNER)).toMatchObject({ layout: 'open', left: '批准后仍须发起人确认' });
+    const approval = muteConfirm({ title: '仅批准这一次：禁言「路过」？', answerers: { users: [OWNER.user], site_admin: 'site-b.example' } });
+    expect(see(approval, ASKER)).toMatchObject({ layout: 'line', tag: '单次审批', title: '仅批准这一次：禁言「路过」', sub: '等群主或对方站长审批，还没有执行' });
+    expect(see(approval, OWNER)).toMatchObject({ layout: 'open', title: '仅批准这一次：禁言「路过」？', left: '批准后仍须发起人确认' });
     expect(canAnswer({ ...approval, requested_by: OWNER.user }, OWNER)).toBe(false);
     expect(see({ ...approval, result: { status: 'answering' } }, ASKER)).toMatchObject({ sub: '本人确认后才能执行' });
   });

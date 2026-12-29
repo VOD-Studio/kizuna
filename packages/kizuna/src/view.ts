@@ -143,7 +143,7 @@ export function cardView(card: CardState, bot: string, viewer: CardViewer | null
         return line({ tag: '单次审批', title: '已答复，等待最终结果', sub: '本人确认后才能执行', mark: 'wait', footLeft: asked });
       }
       return line({
-        tag: '单次审批', layout: answerer ? 'open' : 'line', title: card.title,
+        tag: '单次审批', layout: answerer ? 'open' : 'line', title: answerer ? card.title : card.title.replace(/[？?]$/, ''),
         sub: answerer ? `${glue(asker, '发起')}，不会授予长期权限` : `等${judge}审批，还没有执行`,
         footLeft: '批准后仍须发起人确认', footRight: `${moment(card.expires_at, now)} 前`,
       });

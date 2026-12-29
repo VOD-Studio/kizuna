@@ -1,6 +1,6 @@
 import { STYLE } from './style.js';
 import type { CardAnswer, CardBlock, CardState, CardValue, CardViewer, ResolveUser } from './types.js';
-import { canAnswer, cardView, defaults, invalid, lead, moment, person, supported, type CardView, type Mark } from './view.js';
+import { canAnswer, cardView, defaults, domainOf, invalid, lead, moment, person, supported, type CardView, type Mark } from './view.js';
 
 /** 三个事件共用的附加能力：把请求的 Promise 交给组件，失败时按钮恢复并显示原因。 */
 export interface CardEventDetail {
@@ -247,16 +247,93 @@ export class KizunaCard extends Base {
       const a = card.actions.find((x) => x.id === id);
       return a ? [this.#button(a.text, id === 'approve' ? 'go yes' : 'go', id, () => submit(id))] : [];
     });
+    const rest = body.filter((b) => !(b.type === 'text' && b.from));
+    const delegates = card.kind === 'grant' ? rest.filter((b) => this.#isDelegate(b)) : [];
+    let renderedDelegates = false;
+    const contentBlocks: Child[] = [];
+    for (const b of rest) {
+      if (delegates.length > 0 && this.#isDelegate(b)) {
+        if (!renderedDelegates) {
+          renderedDelegates = true;
+          contentBlocks.push(this.#delegates(card, delegates));
+        }
+        continue;
+      }
+      contentBlocks.push(this.#block(card, b));
+    }
     return [
       cover,
       text,
       ...body.filter((b) => b.type === 'text' && b.from).map((b) => this.#block(card, b)),
       v.note && el('p', { class: 'note' }, v.note),
-      ...body.filter((b) => !(b.type === 'text' && b.from)).map((b) => this.#block(card, b)),
+      ...contentBlocks,
       error,
       el('div', { class: 'acts' }, ...buttons),
       v.extra === 'withdraw' && el('div', { class: 'acts one' }, this.#button('撤回申请', 'go', 'withdraw', () => this.#send('kizuna-withdraw'))),
     ];
+  }
+
+  #isDelegate(b: CardBlock): boolean {
+    return b.type === 'switch' && !!b.id?.startsWith('delegate.');
+  }
+
+  #delegateName(card: CardState, b: CardBlock): string {
+    const fnId = (b.id ?? '').slice('delegate.'.length);
+    const option = card.blocks
+      .find((x) => x.type === 'checks' && x.id === 'functions')
+      ?.options?.find((o) => o.id === fnId);
+    if (option?.text) return option.text;
+    const quoted = b.label?.match(/「([^」]+)」/);
+    if (quoted?.[1]) return quoted[1];
+    return b.label || fnId;
+  }
+
+  #delegates(card: CardState, blocks: CardBlock[]): HTMLElement {
+    const host = this.#bot ? domainOf(this.#bot) : '';
+    const title = host ? `另允许 ${host} 站长在非群管时指挥` : '另允许来源站站长在非群管时指挥';
+    const picked = () => (Array.isArray(this.#values.functions) ? (this.#values.functions as string[]) : null);
+    const rows = blocks.map((b) => {
+      const id = b.id ?? '';
+      const fnId = id.slice('delegate.'.length);
+      const label = this.#delegateName(card, b);
+      const selected = picked();
+      const off = selected != null && !selected.includes(fnId);
+      const node = el(
+        'button',
+        {
+          type: 'button',
+          class: off ? 'switch off' : 'switch',
+          role: 'switch',
+          'aria-checked': String(!!this.#values[id]),
+          'aria-label': b.label || label,
+          'data-key': id,
+          'data-delegate-for': fnId,
+        },
+        el('span', {}, label),
+        el('i'),
+      );
+      node.disabled = this.#busy;
+      node.addEventListener('click', () => {
+        this.#values[id] = !this.#values[id];
+        node.setAttribute('aria-checked', String(!!this.#values[id]));
+      });
+      return node;
+    });
+    return el(
+      'div',
+      { class: 'delegates', role: 'group', 'aria-label': title },
+      el('p', { class: 'delegates-head' }, title, el('small', {}, '仅限已勾选功能，执行前仍须本人确认')),
+      el('div', { class: 'delegates-list' }, ...rows),
+    );
+  }
+
+  #syncDelegates(): void {
+    const picked = Array.isArray(this.#values.functions) ? (this.#values.functions as string[]) : null;
+    if (!picked || !this.#body) return;
+    for (const row of this.#body.querySelectorAll<HTMLElement>('[data-delegate-for]')) {
+      const fnId = row.getAttribute('data-delegate-for') ?? '';
+      row.classList.toggle('off', !picked.includes(fnId));
+    }
   }
 
   /** 只申请一项功能时标题已经写明，不再让人勾选；提交时仍带上它。 */
@@ -300,6 +377,7 @@ export class KizunaCard extends Base {
             // 按选项的顺序保存，答复内容不受点击先后影响。
             set((b.options ?? []).map((x) => x.id).filter((x) => (x === o.id ? !on() : now.includes(x))));
             node.setAttribute('aria-checked', String(on()));
+            if (id === 'functions') this.#syncDelegates();
           });
           return node;
         }));
@@ -332,7 +410,7 @@ export class KizunaCard extends Base {
         return el('div', { class: 'pick' }, el('span', { 'aria-hidden': 'true' }, b.label), el('div', { role: 'radiogroup', 'aria-label': b.label }, ...nodes));
       }
       case 'switch': {
-        const node = lock(el('button', { type: 'button', class: 'switch', role: 'switch', 'aria-checked': String(!!this.#values[id]), 'data-key': id }, b.label, el('i')));
+        const node = lock(el('button', { type: 'button', class: 'switch', role: 'switch', 'aria-checked': String(!!this.#values[id]), 'data-key': id }, el('span', {}, b.label), el('i')));
         node.addEventListener('click', () => {
           set(!this.#values[id]);
           node.setAttribute('aria-checked', String(!!this.#values[id]));
