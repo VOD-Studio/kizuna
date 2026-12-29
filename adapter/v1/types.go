@@ -77,6 +77,33 @@ type PushEventsResponse struct {
 	AcceptedIDs []string `json:"accepted_ids"`
 }
 
+// 站点身份徽标的上限（UTF-8 字节数或条数）；超出条数、空文案或超长项由边车丢弃。
+const (
+	// MaxProfileBadges 是单个用户资料最多携带的站点身份徽标数量。
+	MaxProfileBadges = 4
+	// MaxProfileBadgeLabelBytes 是单个站点身份徽标文案的最大 UTF-8 字节数。
+	MaxProfileBadgeLabelBytes = 32
+)
+
+// ProfileBadgeTone 表示站点身份徽标的展示色调提示；缺省按 neutral 渲染。
+type ProfileBadgeTone string
+
+const (
+	ProfileBadgeToneNeutral ProfileBadgeTone = "neutral"
+	ProfileBadgeToneAccent  ProfileBadgeTone = "accent"
+	ProfileBadgeToneWarning ProfileBadgeTone = "warning"
+	ProfileBadgeToneDanger  ProfileBadgeTone = "danger"
+)
+
+// ProfileBadge 表示用户在其所属站点上的身份标签（文案由来源站点自定义）。
+// 仅用于界面展示，严禁作为跨站鉴权或房间管理权限依据。
+type ProfileBadge struct {
+	// Label 是展示文案，纯文本；必填，1–32 UTF-8 字节，由来源站点提供。
+	Label string `json:"label"`
+	// Tone 是可选的展示色调提示（neutral/accent/warning/danger）；可选，缺省按 neutral 渲染。
+	Tone ProfileBadgeTone `json:"tone,omitempty"`
+}
+
 // UpsertShadowUserRequest 是边车请求站点创建或更新远端影子用户的载荷。
 type UpsertShadowUserRequest struct {
 	// FederationID 是远端用户联邦地址（name@domain）；必填，由边车提供，站点必须持久化并按其幂等。
@@ -91,6 +118,8 @@ type UpsertShadowUserRequest struct {
 	Bio string `json:"bio,omitempty"`
 	// IsBot 指示该远端用户是否为机器人成员；可选，由边车提供。
 	IsBot bool `json:"is_bot,omitempty"`
+	// Badges 是该用户在来源站点上的展示身份标签；可选，最多 4 个，仅作界面展示。
+	Badges []ProfileBadge `json:"badges,omitempty"`
 }
 
 // 机器人命令清单的上限（均为 UTF-8 字节数或条数）；超出名称与条数上限的项由边车丢弃，过长的说明与来源由边车截断。
@@ -143,6 +172,8 @@ type ShadowUser struct {
 	Bio string `json:"bio,omitempty"`
 	// IsBot 指示该影子用户是否为机器人成员；可选，由站点维护。
 	IsBot bool `json:"is_bot,omitempty"`
+	// Badges 是该影子用户在来源站点上的展示身份标签；可选，匿名化后必须清空。
+	Badges []ProfileBadge `json:"badges,omitempty"`
 	// CanLogin 表示是否允许登录；必填，影子用户必须恒为 false。
 	CanLogin bool `json:"can_login"`
 	// Anonymized 表示该影子用户是否已执行注销匿名化；必填，由站点维护。
@@ -592,6 +623,8 @@ type LocalUser struct {
 	IsShadow bool `json:"is_shadow"`
 	// IsBot 指示该用户是否为机器人成员；可选，由站点返回。
 	IsBot bool `json:"is_bot,omitempty"`
+	// Badges 是该用户在本站上的展示身份标签（如站长、管理员、版主等，文案由站点自定义）；可选，最多 4 个，仅作界面展示。
+	Badges []ProfileBadge `json:"badges,omitempty"`
 	// CanLogin 指示该用户是否允许登录；必填，当 IsShadow 为 true 时必须恒为 false。
 	CanLogin bool `json:"can_login"`
 	// IsSiteAdmin 指示该用户是否为站长，可以同意其他站点机器人的权限申请（ADR-0019）；可选，启用 ext.card 的站点须据实返回。
@@ -984,6 +1017,8 @@ type UserProfilePayload struct {
 	Bio string `json:"bio,omitempty"`
 	// IsBot 指示该用户是否为机器人成员；可选，由来源方提供。
 	IsBot bool `json:"is_bot,omitempty"`
+	// Badges 是该用户在来源站点上的展示身份标签；可选，最多 4 个，仅作界面展示。
+	Badges []ProfileBadge `json:"badges,omitempty"`
 }
 
 // RoomUpdatePayload 是 kizuna.room.update 的负载，携带群资料全量快照。

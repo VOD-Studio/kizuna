@@ -60,7 +60,8 @@ description: Use when integrating an existing chat site backend (any language) w
   - `POST /rooms/{room_id}/ephemeral`（推送给在线前端并返回 `204`，不落盘、不写发件箱）
 - **阶段 D — 治理、注销与退联邦**（追加 `core.governance`）
   - 成员变更支持 `kick`、`mute`（含 `muted_until`）、`unmute`、`role`，且在站点发言入口拦截 `!active` 或有效禁言中的成员
-  - `POST /shadow-users/{federation_id}/anonymize`（昵称置「已注销用户」、清空头像与简介，历史消息保留）
+  - `POST /shadow-users/{federation_id}/anonymize`（昵称置「已注销用户」、清空头像、简介与 `badges`，历史消息保留）
+  - 站点可在 `GET /users/{local_user_id}` 与 `kizuna.user.profile` 携带自定义展示标签 `badges`（最多 4 个，每条 1–32 字节），对端经 `PUT /shadow-users` 持久化并仅作展示，不作为跨站鉴权依据
   - `DELETE /rooms/{room_id}/federation`（带 `actor_local_user_id` 写发件箱；不带则视为边车代执行归档，镜像房间置 `read_only: true` 且不写发件箱）
 - **阶段 E — 房间状态快照与机器人准入**（按实现追加 `core.room.profile`、`core.room.access`、`ext.pin`、`ext.directory`、`core.bot`、`ext.bot.commands`）
   - `PUT /rooms/{room_id}/state`（按 `seq` 单调应用群资料 `profile`、准入策略 `access` 与置顶列表 `pins` 全量快照，重放旧 `seq` 绝不回滚，严禁回流发件箱）

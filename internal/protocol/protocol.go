@@ -327,12 +327,13 @@ type BackfillResponse struct {
 
 // Profile 是用户公开资料。
 type Profile struct {
-	FederationID  string    `json:"federation_id"`
-	DisplayName   string    `json:"display_name"`
-	AvatarMediaID string    `json:"avatar_media_id,omitempty"`
-	Bio           string    `json:"bio,omitempty"`
-	IsBot         bool      `json:"is_bot,omitempty"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	FederationID  string                   `json:"federation_id"`
+	DisplayName   string                   `json:"display_name"`
+	AvatarMediaID string                   `json:"avatar_media_id,omitempty"`
+	Bio           string                   `json:"bio,omitempty"`
+	IsBot         bool                     `json:"is_bot,omitempty"`
+	Badges        []adapterv1.ProfileBadge `json:"badges,omitempty"`
+	UpdatedAt     time.Time                `json:"updated_at"`
 }
 
 // EphemeralEvent 是瞬态通道（POST /_kizuna/v1/ephemeral）的事件体，不分配 seq、不重试也不补发。
