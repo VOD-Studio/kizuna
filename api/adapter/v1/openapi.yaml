@@ -1465,6 +1465,24 @@ components:
           items:
             type: string
 
+    ProfileBadgeTone:
+      type: string
+      enum: [neutral, accent, warning, danger]
+      description: 站点身份徽标的展示色调提示；缺省按 `neutral` 渲染。
+
+    ProfileBadge:
+      type: object
+      description: 用户在其所属站点上的身份标签（文案由来源站点自定义）；仅用于界面展示，严禁作为跨站鉴权依据。
+      required: [label]
+      properties:
+        label:
+          type: string
+          minLength: 1
+          maxLength: 32
+          description: 展示文案，纯文本，最多 32 UTF-8 字节。
+        tone:
+          $ref: "#/components/schemas/ProfileBadgeTone"
+
     UpsertShadowUserRequest:
       type: object
       description: 幂等创建或更新影子用户的请求。
@@ -1488,6 +1506,12 @@ components:
         is_bot:
           type: boolean
           description: 指示该远端用户是否为机器人成员。
+        badges:
+          type: array
+          maxItems: 4
+          description: 该用户在来源站点上的展示身份标签；仅作界面展示。
+          items:
+            $ref: "#/components/schemas/ProfileBadge"
 
     BotCommand:
       type: object
@@ -1565,6 +1589,12 @@ components:
         is_bot:
           type: boolean
           description: 指示该影子用户是否为机器人成员。
+        badges:
+          type: array
+          maxItems: 4
+          description: 该影子用户在来源站点上的展示身份标签；匿名化后必须清空。
+          items:
+            $ref: "#/components/schemas/ProfileBadge"
         can_login:
           type: boolean
           description: 是否允许登录；影子用户必须恒为 `false`。
@@ -2289,6 +2319,12 @@ components:
         is_bot:
           type: boolean
           description: 是否为机器人成员。
+        badges:
+          type: array
+          maxItems: 4
+          description: 该用户在本站上的展示身份标签（文案由站点自定义）；仅作界面展示。
+          items:
+            $ref: "#/components/schemas/ProfileBadge"
         is_site_admin:
           type: boolean
           description: 是否为站点管理员；声明 `ext.card` 的站点必须如实返回，站长据此可以答复对端机器人的权限申请。影子用户恒为 `false`。
@@ -3363,6 +3399,12 @@ components:
         is_bot:
           type: boolean
           description: 指示该用户是否为机器人成员。
+        badges:
+          type: array
+          maxItems: 4
+          description: 该用户在来源站点上的展示身份标签（文案由来源站点自定义）；仅作界面展示。
+          items:
+            $ref: "#/components/schemas/ProfileBadge"
 
     RoomUpdatePayload:
       type: object

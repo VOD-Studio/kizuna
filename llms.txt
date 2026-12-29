@@ -38,7 +38,7 @@
 |---|---|---|
 | `GET /capabilities` | 声明版本与能力 | `adapter_version: "v1"`，列出已实现能力及 `supports_push` |
 | `GET /outbox` | 长轮询拉取发件箱 | 支持 `after`、`limit`（1–200）、`wait`（0–30s），空批返回 `events: []` |
-| `PUT /shadow-users` | 创建/更新影子用户 | 按 `federation_id` 幂等返回稳定 `local_user_id`，`can_login: false`；可选接收 `avatar_media_id` |
+| `PUT /shadow-users` | 创建/更新影子用户 | 按 `federation_id` 幂等返回稳定 `local_user_id`，`can_login: false`；可选接收 `avatar_media_id` 与展示用站点身份标签 `badges`（最多 4 个，仅展示不鉴权） |
 | `GET /shadow-users` / `GET /shadow-users/{federation_id}` | 查询与分页重建 | 供边车丢库后按游标重建映射 |
 | `PUT /mirror-rooms` | 创建/更新镜像房间 | 按 `federation_room_id` 幂等返回稳定 `local_room_id` |
 | `GET /mirror-rooms` / `GET /mirror-rooms/{federation_room_id}` | 查询与分页重建 | 供边车丢库后重建镜像房间映射 |

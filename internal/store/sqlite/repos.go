@@ -510,16 +510,20 @@ func (t *txn) GetRoomIDByLocal(ctx context.Context, localRoomID string) (string,
 func (t *txn) GetUserMapping(ctx context.Context, federationID string) (store.UserMapping, error) {
 	var (
 		u                        store.UserMapping
+		badgesRaw                string
 		isBot, stale, anonymized int
 		next, updateAt           int64
 	)
-	err := t.tx.QueryRowContext(ctx, `SELECT federation_id, local_user_id, display_name, avatar_url, avatar_media_id, is_bot, anonymized, profile_stale, refresh_attempts, next_refresh_at, updated_at
+	err := t.tx.QueryRowContext(ctx, `SELECT federation_id, local_user_id, display_name, avatar_url, avatar_media_id, is_bot, badges_json, anonymized, profile_stale, refresh_attempts, next_refresh_at, updated_at
 		FROM user_map WHERE federation_id = ?`, federationID).
-		Scan(&u.FederationID, &u.LocalUserID, &u.DisplayName, &u.AvatarURL, &u.AvatarMediaID, &isBot, &anonymized, &stale, &u.RefreshAttempts, &next, &updateAt)
+		Scan(&u.FederationID, &u.LocalUserID, &u.DisplayName, &u.AvatarURL, &u.AvatarMediaID, &isBot, &badgesRaw, &anonymized, &stale, &u.RefreshAttempts, &next, &updateAt)
 	if err != nil {
 		return store.UserMapping{}, notFound(err)
 	}
 	u.IsBot = isBot == 1
+	if badgesRaw != "" {
+		_ = json.Unmarshal([]byte(badgesRaw), &u.Badges)
+	}
 	u.Anonymized = anonymized == 1
 	u.ProfileStale = stale == 1
 	u.NextRefreshAt = fromMillis(next)
@@ -528,13 +532,19 @@ func (t *txn) GetUserMapping(ctx context.Context, federationID string) (store.Us
 }
 
 func (t *txn) UpsertUserMapping(ctx context.Context, u store.UserMapping) error {
-	_, err := t.tx.ExecContext(ctx, `INSERT INTO user_map (federation_id, local_user_id, display_name, avatar_url, avatar_media_id, is_bot, anonymized, profile_stale, refresh_attempts, next_refresh_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	badgesRaw := ""
+	if len(u.Badges) > 0 {
+		if b, err := json.Marshal(u.Badges); err == nil {
+			badgesRaw = string(b)
+		}
+	}
+	_, err := t.tx.ExecContext(ctx, `INSERT INTO user_map (federation_id, local_user_id, display_name, avatar_url, avatar_media_id, is_bot, badges_json, anonymized, profile_stale, refresh_attempts, next_refresh_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (federation_id) DO UPDATE SET local_user_id = excluded.local_user_id, display_name = excluded.display_name,
-			avatar_url = excluded.avatar_url, avatar_media_id = excluded.avatar_media_id, is_bot = excluded.is_bot, anonymized = excluded.anonymized,
+			avatar_url = excluded.avatar_url, avatar_media_id = excluded.avatar_media_id, is_bot = excluded.is_bot, badges_json = excluded.badges_json, anonymized = excluded.anonymized,
 			profile_stale = excluded.profile_stale, refresh_attempts = excluded.refresh_attempts,
 			next_refresh_at = excluded.next_refresh_at, updated_at = excluded.updated_at`,
-		u.FederationID, u.LocalUserID, u.DisplayName, u.AvatarURL, u.AvatarMediaID, boolInt(u.IsBot), boolInt(u.Anonymized), boolInt(u.ProfileStale), u.RefreshAttempts, millis(u.NextRefreshAt), millis(u.UpdatedAt))
+		u.FederationID, u.LocalUserID, u.DisplayName, u.AvatarURL, u.AvatarMediaID, boolInt(u.IsBot), badgesRaw, boolInt(u.Anonymized), boolInt(u.ProfileStale), u.RefreshAttempts, millis(u.NextRefreshAt), millis(u.UpdatedAt))
 	return err
 }
 

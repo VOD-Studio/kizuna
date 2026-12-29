@@ -133,7 +133,7 @@ func (e *Engine) Profile(ctx context.Context, origin, user string) (protocol.Pro
 		}
 		return protocol.Profile{
 			FederationID: user, DisplayName: u.DisplayName, AvatarMediaID: avatarMediaID,
-			Bio: u.Bio, IsBot: true, UpdatedAt: e.now().Truncate(time.Second),
+			Bio: u.Bio, IsBot: true, Badges: normalizeProfileBadges(u.Badges), UpdatedAt: e.now().Truncate(time.Second),
 		}, nil
 	}
 	u, err := e.site.GetLocalUser(ctx, name)
@@ -154,7 +154,7 @@ func (e *Engine) Profile(ctx context.Context, origin, user string) (protocol.Pro
 			avatarMediaID = qualified
 		}
 	}
-	return protocol.Profile{FederationID: user, DisplayName: u.DisplayName, AvatarMediaID: avatarMediaID, Bio: u.Bio, IsBot: u.IsBot, UpdatedAt: e.now().Truncate(time.Second)}, nil
+	return protocol.Profile{FederationID: user, DisplayName: u.DisplayName, AvatarMediaID: avatarMediaID, Bio: u.Bio, IsBot: u.IsBot, Badges: normalizeProfileBadges(u.Badges), UpdatedAt: e.now().Truncate(time.Second)}, nil
 }
 
 // protocolError 把事务中的错误转换为协议错误；非协议错误记录日志并返回不暴露细节的内部错误。

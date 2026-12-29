@@ -126,6 +126,7 @@ func caseGovernanceUserDeleted(ctx context.Context, env *Env) error {
 		DisplayName:  "Alice Active",
 		AvatarURL:    "http://127.0.0.1:8449/local/v1/media/avatar@site-b.example?exp=9999999999&sig=x",
 		Bio:          "hello",
+		Badges:       []adapterv1.ProfileBadge{{Label: "管理员", Tone: adapterv1.ProfileBadgeToneAccent}},
 	})
 	if err != nil {
 		return err
@@ -158,7 +159,7 @@ func caseGovernanceUserDeleted(ctx context.Context, env *Env) error {
 	if err != nil {
 		return err
 	}
-	if !anon.Anonymized || anon.DisplayName != "已注销用户" || anon.AvatarURL != "" {
+	if !anon.Anonymized || anon.DisplayName != "已注销用户" || anon.AvatarURL != "" || len(anon.Badges) != 0 {
 		return fmt.Errorf("anonymized shadow user mismatch: %+v", anon)
 	}
 	// 幂等重复调用仍保持匿名状态。
@@ -166,7 +167,7 @@ func caseGovernanceUserDeleted(ctx context.Context, env *Env) error {
 	if err != nil {
 		return err
 	}
-	if !again.Anonymized || again.DisplayName != "已注销用户" || again.AvatarURL != "" {
+	if !again.Anonymized || again.DisplayName != "已注销用户" || again.AvatarURL != "" || len(again.Badges) != 0 {
 		return fmt.Errorf("idempotent anonymize mismatch: %+v", again)
 	}
 

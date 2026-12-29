@@ -619,6 +619,7 @@ func (s *Site) shadowUserViewLocked(st *localUserState) adapterv1.ShadowUser {
 		AvatarMediaID: st.user.AvatarMediaID,
 		Bio:           st.user.Bio,
 		IsBot:         st.user.IsBot,
+		Badges:        slices.Clone(st.user.Badges),
 		CanLogin:      false,
 		Anonymized:    st.anonymized,
 		UpdatedAt:     st.updatedAt,

@@ -240,6 +240,12 @@ func TestGoTypesMatchOpenAPISchemas(t *testing.T) {
 			string(adapterv1.MediaKindVoice),
 			string(adapterv1.MediaKindFile),
 		},
+		"ProfileBadgeTone": {
+			string(adapterv1.ProfileBadgeToneNeutral),
+			string(adapterv1.ProfileBadgeToneAccent),
+			string(adapterv1.ProfileBadgeToneWarning),
+			string(adapterv1.ProfileBadgeToneDanger),
+		},
 		"ErrorCode": {
 			string(adapterv1.ErrorCodeInvalidRequest),
 			string(adapterv1.ErrorCodeUnauthorized),
@@ -264,6 +270,7 @@ func TestGoTypesMatchOpenAPISchemas(t *testing.T) {
 		"PushEventsResponse":         reflect.TypeFor[adapterv1.PushEventsResponse](),
 		"BotCommand":                 reflect.TypeFor[adapterv1.BotCommand](),
 		"BotCommandListResponse":     reflect.TypeFor[adapterv1.BotCommandListResponse](),
+		"ProfileBadge":               reflect.TypeFor[adapterv1.ProfileBadge](),
 		"UpsertShadowUserRequest":    reflect.TypeFor[adapterv1.UpsertShadowUserRequest](),
 		"ShadowUser":                 reflect.TypeFor[adapterv1.ShadowUser](),
 		"ShadowUserListResponse":     reflect.TypeFor[adapterv1.ShadowUserListResponse](),
