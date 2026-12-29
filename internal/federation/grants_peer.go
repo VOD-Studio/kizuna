@@ -36,16 +36,20 @@ type PeerCall struct {
 	Revision string `json:"revision,omitempty"`
 	// RequestApproval 允许按持有方公布的规则申请单次审批或使用委托；默认否。
 	RequestApproval bool `json:"request_approval,omitempty"`
-	// OperatorLocalUserID 是要求使用委托的发话人本地编号；可选，边车复查本站管理员身份。
+	// OperatorLocalUserID 是发起委托、私聊直发或自动守护规则的本站用户本地编号；由边车核验本站身份。
 	OperatorLocalUserID string `json:"operator_local_user_id,omitempty"`
+	// Trigger 为空表示群内消息触发；"direct" 表示私聊确认卡片直发；"auto" 表示自动守护规则触发。
+	Trigger string `json:"trigger,omitempty"`
+	// TriggerEventID 当 Trigger == "auto" 时指向触发恢复的真实禁言/踢出联邦事件 ID。
+	TriggerEventID string `json:"trigger_event_id,omitempty"`
 	// ActorLocalUserID 是机器人的本地用户 ID。
 	ActorLocalUserID string `json:"actor_local_user_id"`
 	// ID 是本次执行的联邦 ID；可选，省略时生成。重试与查询状态时填写首次返回的值，不会重复执行。
 	ID        string          `json:"id,omitempty"`
 	Function  string          `json:"function"`
 	Arguments json.RawMessage `json:"arguments,omitempty"`
-	// MessageID 是叫机器人做事的消息的联邦 ID。
-	MessageID string `json:"message_id"`
+	// MessageID 是叫机器人做事的消息的联邦 ID；Trigger 非空时可省略。
+	MessageID string `json:"message_id,omitempty"`
 }
 
 // grantPeer 找出该向哪个对端查询或申请，以及对应的联邦房间。
@@ -133,7 +137,7 @@ func (e *Engine) WithdrawPeerGrants(ctx context.Context, localUserID, localRoomI
 	if perr != nil {
 		return protocol.GrantState{}, perr
 	}
-	state, err := e.remote.WithdrawBotGrants(ctx, owner, fedid.User(localUserID, e.domain), roomID)
+	state, err := e.remote.WithdrawBotGrants(ctx, owner, fedid.User(localUserID, e.domain), roomID, "")
 	return e.peerGrantResult(ctx, owner, state, err)
 }
 
@@ -184,7 +188,7 @@ func (e *Engine) WithdrawCard(ctx context.Context, cardID, actorLocalUserID stri
 		if state.Request == nil || state.Request.CardID != cardID {
 			continue
 		}
-		if _, err := e.remote.WithdrawBotGrants(ctx, owner, ev.Sender, scope); err != nil {
+		if _, err := e.remote.WithdrawBotGrants(ctx, owner, ev.Sender, scope, fedid.User(actorLocalUserID, e.domain)); err != nil {
 			return s2s.AsError(err)
 		}
 		return nil
@@ -216,20 +220,32 @@ func (e *Engine) CallPeerFunction(ctx context.Context, localRoomID string, c Pee
 	if c.ID == "" {
 		c.ID = fedid.NewEventID(e.domain, e.now())
 	}
-	var operator string
+	var operator, actor string
 	if c.OperatorLocalUserID != "" {
 		u, err := e.site.GetLocalUser(ctx, c.OperatorLocalUserID)
 		if err != nil {
 			return none, e.protocolError(siteError(err), "peer_call_operator")
 		}
-		if !u.IsSiteAdmin || u.IsShadow || u.IsBot {
-			return none, protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "operator must be a local site administrator")
+		if u.IsShadow || u.IsBot {
+			return none, protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "operator must be a local human user")
 		}
-		operator = fedid.User(c.OperatorLocalUserID, e.domain)
+		addr := fedid.User(c.OperatorLocalUserID, e.domain)
+		if c.Trigger != "" {
+			actor = addr
+			if u.IsSiteAdmin {
+				operator = addr
+			}
+		} else {
+			if !u.IsSiteAdmin {
+				return none, protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "operator must be a local site administrator")
+			}
+			operator = addr
+		}
 	}
 	state, err := e.remote.CallBotFunction(ctx, owner, fedid.User(c.ActorLocalUserID, e.domain), protocol.CallRequest{
 		ID: c.ID, Room: roomID, Function: c.Function, Arguments: c.Arguments, MessageID: c.MessageID,
-		Revision: c.Revision, RequestApproval: c.RequestApproval, Operator: operator,
+		Revision: c.Revision, RequestApproval: c.RequestApproval, Operator: operator, Actor: actor,
+		Trigger: c.Trigger, TriggerEventID: c.TriggerEventID,
 	})
 	if err != nil {
 		return none, s2s.AsError(err)

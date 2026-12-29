@@ -197,10 +197,17 @@ func (c *Client) RequestBotGrants(ctx context.Context, peer, bot string, req pro
 	return resp, err
 }
 
-// WithdrawBotGrants 撤回还没得到答复的申请。
-func (c *Client) WithdrawBotGrants(ctx context.Context, peer, bot, room string) (protocol.GrantState, error) {
+// WithdrawBotGrants 撤回还没得到答复的申请；by 非空时记录执行撤回的用户联邦地址。
+func (c *Client) WithdrawBotGrants(ctx context.Context, peer, bot, room, by string) (protocol.GrantState, error) {
 	var resp protocol.GrantState
-	err := c.do(ctx, peer, http.MethodDelete, grantPath(bot), grantQuery(room), nil, &resp)
+	q := grantQuery(room)
+	if by != "" {
+		if q == nil {
+			q = url.Values{}
+		}
+		q.Set("by", by)
+	}
+	err := c.do(ctx, peer, http.MethodDelete, grantPath(bot), q, nil, &resp)
 	return resp, err
 }
 

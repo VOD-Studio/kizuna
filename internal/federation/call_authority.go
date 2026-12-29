@@ -16,13 +16,21 @@ import (
 const (
 	authorityApproval  = "approval"
 	authorityDelegated = "delegated"
+	authorityDirect    = "direct"
+	authorityAuto      = "auto"
 	callApprover       = "群主或对方站长"
+	// autoTriggerWindow 限制自动守护规则只能响应 5 分钟内发生的真实禁言/踢出事件。
+	autoTriggerWindow = 5 * time.Minute
+	// autoCooldownWindow 与 maxAutoCallsPerWindow 防止互禁/互踢死循环。
+	autoCooldownWindow    = 10 * time.Minute
+	maxAutoCallsPerWindow = 3
 )
 
 var errGrantGone = errors.New("bot grant no longer valid")
 
 func (c botCall) direct() bool {
-	return c.authority == "" && c.function.Risk == adapterv1.FunctionRiskWrite
+	return (c.authority == "" && c.function.Risk == adapterv1.FunctionRiskWrite) ||
+		c.authority == authorityDirect || c.authority == authorityAuto
 }
 
 func activeCaller(ctx context.Context, tx store.Tx, room, sender string) (store.Member, error) {
@@ -80,9 +88,168 @@ func (e *Engine) authorizeCaller(ctx context.Context, tx store.Tx, call *botCall
 	return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, "%s does not satisfy %s for %s and has no applicable delegation or approval route", sender, f.Ask, f.Name)
 }
 
+// authorizeTriggerCall 核验私聊卡片直发（direct）与事件守护规则自动恢复（auto）。
+// 两者均须绑定来源站核实的人类发起人/受益人；auto 模式还必须命中持有方日志里真实且近期发生的禁言或踢出事件，并受防死循环频控保护。
+func (e *Engine) authorizeTriggerCall(ctx context.Context, tx store.Tx, bot string, req protocol.CallRequest, f adapterv1.BotFunction, args map[string]any, now time.Time) (botCall, error) {
+	none := botCall{}
+	deny := func(format string, a ...any) (botCall, error) {
+		return none, protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, format, a...)
+	}
+	if !isBuiltin(f.Name) {
+		return deny("triggered calls are only supported for builtin room functions")
+	}
+	room, err := e.checkGrantRoom(ctx, tx, bot, req.Room)
+	if err != nil {
+		return none, err
+	}
+	if req.Actor == "" || fedid.Domain(req.Actor) != fedid.Domain(bot) {
+		return deny("actor must be a verified user on the bot's server")
+	}
+	if req.Operator != "" && req.Operator != req.Actor {
+		return deny("operator must match actor")
+	}
+	grants, err := tx.ListGrants(ctx, bot)
+	if err != nil {
+		return none, err
+	}
+	matches := selectGrants(grants, f, room.ID, now)
+	if matches.best == nil {
+		return deny("%s has not been granted %s in %s", bot, f.Name, room.ID)
+	}
+	member, memErr := tx.GetMember(ctx, room.ID, req.Actor)
+	hasMember := memErr == nil && !member.IsBot
+	if memErr != nil && !errors.Is(memErr, store.ErrNotFound) {
+		return none, memErr
+	}
+	isOriginDelegated := req.Operator != "" && req.Operator == req.Actor
+
+	switch req.Trigger {
+	case protocol.CallTriggerDirect:
+		var chosen *store.Grant
+		switch {
+		case hasMember && (member.Active || f.Name == fnInvite) && e.canDirect(member, f):
+			chosen = matches.best
+		case isOriginDelegated && matches.delegated != nil:
+			chosen = matches.delegated
+		default:
+			return deny("%s lacks room admin or delegated permission for %s", req.Actor, f.Name)
+		}
+		if !hasMember {
+			member = store.Member{RoomID: room.ID, UserID: req.Actor, Domain: fedid.Domain(req.Actor), Role: string(adapterv1.MemberRoleMember), Active: true}
+		}
+		return botCall{
+			bot: bot, id: req.ID, function: f, room: room, asker: member,
+			messageID: req.MessageID, grantID: chosen.ID, authority: authorityDirect,
+		}, nil
+
+	case protocol.CallTriggerAuto:
+		target, _ := args["target"].(string)
+		if target == "" || target != req.Actor {
+			return deny("auto recovery target must match the protected actor")
+		}
+		if f.Name == fnMute {
+			if muted, _ := args["muted"].(bool); muted {
+				return deny("auto recovery only supports unmuting")
+			}
+		} else if f.Name != fnInvite {
+			return deny("auto recovery only supports unmute and invite")
+		}
+		if matches.automated == nil {
+			return deny("%s has not been granted automated execution for %s in %s", bot, f.Name, room.ID)
+		}
+		var chosen *store.Grant
+		switch {
+		case hasMember && e.canDirect(member, f):
+			chosen = matches.automated
+		case isOriginDelegated && matches.delegatedAutomated != nil:
+			chosen = matches.delegatedAutomated
+		default:
+			return deny("%s lacks room admin or delegated automated permission for %s", req.Actor, f.Name)
+		}
+		if err := e.verifyAutoTriggerEvent(ctx, tx, room.ID, bot, f.Name, target, req.TriggerEventID, now); err != nil {
+			return none, err
+		}
+		directCount, _, err := tx.CountBotCalls(ctx, req.TriggerEventID)
+		if err != nil {
+			return none, err
+		}
+		if directCount > 0 {
+			return none, protocol.Errorf(http.StatusConflict, protocol.CodePermissionDenied, false, "trigger event %s was already handled", req.TriggerEventID)
+		}
+		recent, err := tx.CountRecentAutoCalls(ctx, room.ID, bot, f.Name, now.Add(-autoCooldownWindow))
+		if err != nil {
+			return none, err
+		}
+		if recent >= maxAutoCallsPerWindow {
+			return none, protocol.Errorf(http.StatusTooManyRequests, protocol.CodeRateLimited, true, "automated recovery rate limit reached for %s", f.Name)
+		}
+		if !hasMember {
+			member = store.Member{RoomID: room.ID, UserID: req.Actor, Domain: fedid.Domain(req.Actor), Role: string(adapterv1.MemberRoleMember), Active: true}
+		}
+		return botCall{
+			bot: bot, id: req.ID, function: f, room: room, asker: member,
+			messageID: req.TriggerEventID, grantID: chosen.ID, authority: authorityAuto,
+		}, nil
+	default:
+		return none, protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "unknown trigger %q", req.Trigger)
+	}
+}
+
+// verifyAutoTriggerEvent 核实 triggerEventID 是本房间日志中近期真实发生的、针对 target 的禁言或踢出事件。
+func (e *Engine) verifyAutoTriggerEvent(ctx context.Context, tx store.Tx, roomID, bot, fnName, target, eventID string, now time.Time) error {
+	deny := func(format string, a ...any) error {
+		return protocol.Errorf(http.StatusForbidden, protocol.CodePermissionDenied, false, format, a...)
+	}
+	if eventID == "" {
+		return protocol.Errorf(http.StatusBadRequest, protocol.CodeInvalidRequest, false, "trigger_event_id is required for auto calls")
+	}
+	stored, err := tx.GetEventByID(ctx, eventID)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && stored.RoomID != roomID) {
+		return deny("trigger event %q not found in room %s", eventID, roomID)
+	}
+	if err != nil {
+		return err
+	}
+	ev, err := decodeEvent(stored)
+	if err != nil {
+		return err
+	}
+	if ev.Sender == bot {
+		return deny("cannot auto-trigger from the bot's own event")
+	}
+	if age := now.Sub(time.UnixMilli(ev.OriginTS)); age > autoTriggerWindow || age < -autoTriggerWindow {
+		return deny("trigger event %s is too old to auto-recover", eventID)
+	}
+	var p adapterv1.GovernanceMemberPayload
+	if json.Unmarshal(ev.Content, &p) != nil || p.TargetFederationID != target {
+		return deny("trigger event %s does not target %s", eventID, target)
+	}
+	switch fnName {
+	case fnMute:
+		if ev.Type != adapterv1.EventMemberMute || !p.Muted {
+			return deny("trigger event %s is not a mute event", eventID)
+		}
+	case fnInvite:
+		if ev.Type != adapterv1.EventMemberKick {
+			return deny("trigger event %s is not a kick event", eventID)
+		}
+	default:
+		return deny("unsupported auto function %s", fnName)
+	}
+	return nil
+}
+
 // 预览与写入之间不能从个人确认换成无确认执行，也不能悄悄换一份授权。
-func (e *Engine) reauthorize(ctx context.Context, tx store.Tx, call botCall, req protocol.CallRequest, now time.Time) (botCall, error) {
-	current, err := e.authorizeCall(ctx, tx, call.bot, req, call.function, now)
+func (e *Engine) reauthorize(ctx context.Context, tx store.Tx, call botCall, req protocol.CallRequest, args map[string]any, now time.Time) (botCall, error) {
+	var (
+		current botCall
+		err     error
+	)
+	if req.Trigger != "" {
+		current, err = e.authorizeTriggerCall(ctx, tx, call.bot, req, call.function, args, now)
+	} else {
+		current, err = e.authorizeCall(ctx, tx, call.bot, req, call.function, now)
+	}
 	if err == nil && (current.grantID != call.grantID || current.authority != call.authority) {
 		return botCall{}, protocol.Errorf(http.StatusConflict, protocol.CodePermissionDenied, false, "permission changed during preview; request again")
 	}

@@ -272,6 +272,7 @@ const (
 const (
 	BotFunctionMemberKick    = "member.kick"
 	BotFunctionMemberMute    = "member.mute"
+	BotFunctionMemberInvite  = "member.invite"
 	BotFunctionMessageRedact = "message.redact"
 	BotFunctionRoomUpdate    = "room.update"
 	BotFunctionRoomPins      = "room.pins"
@@ -306,6 +307,8 @@ type BotFunction struct {
 	Approval bool `json:"approval,omitempty"`
 	// Delegation 表示允许持有方授权时另行同意委托给机器人来源站管理员，不表示已经委托；仅由边车根据清单设置，省略为 false。
 	Delegation bool `json:"delegation,omitempty"`
+	// Automation 表示允许持有方授权时另行同意按事件守护规则免确认执行（仅内置恢复类功能）；仅由边车根据清单设置，省略为 false。
+	Automation bool `json:"automation,omitempty"`
 	// Revision 由边车按参数、风险、范围、调用资格和审批与委托策略计算，变化后已有授权不再包含该功能；站点登记时省略。
 	Revision string `json:"revision,omitempty"`
 }
@@ -346,6 +349,8 @@ type BotFunctionListResponse struct {
 	Approval []string `json:"approval,omitempty"`
 	// Delegation 允许持有方授权时另行同意委托给机器人来源站管理员；可选，名称必须来自 Builtins。
 	Delegation []string `json:"delegation,omitempty"`
+	// Automation 允许持有方授权时另行同意按自动守护规则免确认执行；可选，名称必须来自 Builtins。
+	Automation []string `json:"automation,omitempty"`
 }
 
 // BotFunctionCall 是预览与执行一项站点功能的请求体。站点须以 ActorLocalUserID 的身份核对权限并执行。

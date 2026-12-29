@@ -46,6 +46,13 @@ func (s *Site) SetBuiltinBotFunctions(builtins, approval, delegation []string) {
 	}
 }
 
+// SetBuiltinBotAutomation 更新允许事件触发自动执行的内置能力列表。
+func (s *Site) SetBuiltinBotAutomation(automation []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.botPolicy.Automation = slices.Clone(automation)
+}
+
 // AddBotFunction 登记一项开放给机器人的功能；同名的替换原来的。
 func (s *Site) AddBotFunction(f adapterv1.BotFunction, h BotFunctionHandler) {
 	s.mu.Lock()

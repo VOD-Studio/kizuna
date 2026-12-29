@@ -17,7 +17,10 @@ var STYLE = (
   --no: light-dark(#b3352b, #ff9f96);
   --off: light-dark(#8f889c, #8a8b95);
   display: block;
-  max-width: 320px;
+  width: 100%;
+  min-width: min(100%, 300px);
+  max-width: 380px;
+  font-family: var(--kizuna-font, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif);
   font-size: 15px;
   line-height: 24px;
   color: var(--ink);
@@ -40,29 +43,29 @@ button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
 }
 .paper { padding: 16px; border-radius: 17px; background: var(--pa); box-shadow: 0 1px 1px rgb(25 20 45 / .06), 0 10px 22px -12px rgb(25 20 45 / .22); }
 .foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 34px; padding: 7px 13px; font-size: 12px; line-height: 18px; color: var(--ft); }
-.foot span { min-width: 0; overflow-wrap: anywhere; }
+.foot span { min-width: 0; overflow-wrap: break-word; }
 .foot span:last-child { flex: none; }
 .cover { display: block; width: calc(100% + 20px); height: 116px; margin: -10px -10px 14px; border-radius: 11px; object-fit: cover; background: var(--fill); }
 .head { display: flex; align-items: center; gap: 12px; }
 .head > div { flex: 1; min-width: 0; }
-h3 { font-size: 18px; line-height: 26px; font-weight: 600; text-wrap: balance; overflow-wrap: anywhere; }
-.sub { margin-top: 1px; color: var(--mut); font-size: 14px; line-height: 22px; overflow-wrap: anywhere; }
+h3 { font-size: 17px; line-height: 25px; font-weight: 600; text-wrap: pretty; overflow-wrap: break-word; }
+.sub { margin-top: 3px; color: var(--mut); font-size: 14px; line-height: 21px; overflow-wrap: break-word; }
 .face { display: grid; place-items: center; flex: none; width: 52px; height: 52px; border-radius: 50%; object-fit: cover; background: var(--tint); color: var(--main); font-size: 19px; font-weight: 600; }
 .face.square { border-radius: 12px; }
 .tag { display: inline-flex; align-items: center; height: 24px; margin-bottom: 8px; padding: 0 9px; border-radius: 8px; background: var(--tint); color: var(--main); font-size: 13px; font-weight: 600; }
-.note { margin-top: 12px; padding: 10px 13px; border-radius: 13px; background: var(--fill); font-size: 14px; line-height: 22px; overflow-wrap: anywhere; }
-.say { margin-top: 12px; overflow-wrap: anywhere; }
+.note { margin-top: 12px; padding: 10px 13px; border-radius: 13px; background: var(--fill); font-size: 14px; line-height: 22px; overflow-wrap: break-word; }
+.say { margin-top: 12px; overflow-wrap: break-word; }
 .say small { display: block; font-size: 13px; line-height: 19px; color: var(--mut); }
 dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 16px; margin-top: 12px; font-size: 14px; }
 dt { max-width: 7em; color: var(--mut); }
-dd { overflow-wrap: anywhere; white-space: pre-wrap; }
+dd { overflow-wrap: break-word; white-space: pre-wrap; }
 dd.long, dt.long { grid-column: 1 / -1; max-width: none; }
 dd.long { max-height: 118px; padding-bottom: 20px; overflow-y: auto; scrollbar-width: thin; mask: linear-gradient(#000 calc(100% - 26px), #0003); }
 .group { margin-top: 10px; }
-.check { display: flex; align-items: center; gap: 11px; width: 100%; min-height: 48px; padding: 4px 0; text-align: left; }
+.check { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 46px; padding: 6px 0; text-align: left; }
 .check > i { display: grid; place-items: center; flex: none; width: 34px; height: 34px; border-radius: 11px; background: var(--tint); color: var(--main); }
-.check > b { flex: 1; min-width: 0; font-weight: 500; overflow-wrap: anywhere; }
-.check small { display: block; font-size: 13px; line-height: 19px; font-weight: 400; color: var(--mut); }
+.check > b { flex: 1; min-width: 0; font-weight: 500; overflow-wrap: break-word; }
+.check small { display: block; margin-top: 2px; font-size: 13px; line-height: 19px; font-weight: 400; color: var(--mut); }
 .box { display: grid; place-items: center; flex: none; width: 22px; height: 22px; border-radius: 7px; box-shadow: inset 0 0 0 1.5px var(--off); color: transparent; }
 [aria-checked="true"] > .box { background: var(--main); color: var(--on); box-shadow: none; }
 .check[aria-checked="false"] > i { opacity: .5; }
@@ -71,10 +74,22 @@ dd.long { max-height: 118px; padding-bottom: 20px; overflow-y: auto; scrollbar-w
 .pick button { flex: 1 0 auto; min-width: 25%; min-height: 38px; padding: 0 12px; border-radius: 19px; color: var(--ink); }
 .pick button[aria-checked="true"] { background: light-dark(var(--pa), color-mix(in srgb, var(--ink) 20%, var(--pa))); font-weight: 600; box-shadow: 0 1px 4px rgb(25 20 45 / .18); }
 .switch { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 44px; margin-top: 8px; text-align: left; }
+.switch > span { flex: 1; min-width: 0; font-size: 14px; line-height: 21px; overflow-wrap: break-word; }
 .switch > i { position: relative; flex: none; width: 44px; height: 26px; border-radius: 13px; background: var(--off); transition: background-color .15s; }
 .switch > i::before { content: ""; position: absolute; left: 3px; top: 3px; width: 20px; height: 20px; border-radius: 50%; background: var(--pa); transition: transform .2s; }
 .switch[aria-checked="true"] > i { background: var(--main); }
 .switch[aria-checked="true"] > i::before { transform: translateX(18px); }
+.delegates { margin-top: 14px; padding: 12px 14px 4px; border-radius: 14px; background: var(--fill); }
+.delegates-head { margin-bottom: 8px; font-size: 13px; line-height: 19px; font-weight: 600; color: var(--ink); overflow-wrap: break-word; }
+.delegates-head small { display: block; margin-top: 2px; font-size: 12px; line-height: 18px; font-weight: 400; color: var(--mut); }
+.delegates-list { border-top: 1px solid color-mix(in srgb, var(--ink) 8%, transparent); }
+.delegates .switch { min-height: 42px; margin-top: 0; padding: 6px 0; border-top: 1px solid color-mix(in srgb, var(--ink) 7%, transparent); }
+.delegates .switch:first-child { border-top: 0; }
+.delegates .switch > span { font-weight: 500; }
+.delegates .switch.off { opacity: .55; }
+.delegates .switch > i { width: 40px; height: 24px; border-radius: 12px; }
+.delegates .switch > i::before { width: 18px; height: 18px; }
+.delegates .switch[aria-checked="true"] > i::before { transform: translateX(16px); }
 .field { display: block; margin-top: 14px; font-size: 14px; color: var(--mut); }
 .field > span { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
 .field input, .field textarea { display: block; width: 100%; min-height: 44px; padding: 10px 13px; border-radius: 13px; background: var(--fill); font-size: 16px; line-height: 24px; color: var(--ink); }
@@ -88,15 +103,15 @@ dd.long { max-height: 118px; padding-bottom: 20px; overflow-y: auto; scrollbar-w
 .go.yes:hover { background: color-mix(in oklab, var(--main) 88%, var(--ink)); }
 .go:disabled { opacity: .55; cursor: default; }
 .acts.one { grid-template-columns: 1fr; margin: 12px 0 2px 4px; }
-.error { margin-top: 10px; font-size: 14px; line-height: 22px; color: var(--no); overflow-wrap: anywhere; }
+.error { margin-top: 10px; font-size: 14px; line-height: 22px; color: var(--no); overflow-wrap: break-word; }
 .error:empty { display: none; }
-.line .paper { padding: 10px 14px 10px 10px; }
-.line .head { align-items: flex-start; }
-.line .mark { margin-top: 8px; }
-.line .tag { display: block; height: auto; margin: 0; padding: 0; background: none; font-size: 12px; line-height: 18px; font-weight: 500; color: var(--mut); }
-.line .face { width: 44px; height: 44px; font-size: 17px; }
+.line .paper { padding: 12px 14px 12px 12px; }
+.line .head { align-items: center; gap: 12px; }
+.line .mark { margin-top: 0; }
+.line .tag { display: block; height: auto; margin: 0 0 2px; padding: 0; background: none; font-size: 12px; line-height: 18px; font-weight: 500; color: var(--mut); }
+.line .face { width: 44px; height: 44px; margin-top: 2px; font-size: 17px; }
 .line h3 { font-size: 15px; line-height: 22px; }
-.line .sub { margin: 0; font-size: 13px; line-height: 19px; }
+.line .sub { margin-top: 3px; font-size: 13px; line-height: 19px; }
 .dim .face { filter: grayscale(1); opacity: .6; }
 .mark { display: grid; place-items: center; flex: none; width: 28px; height: 28px; border-radius: 50%; background: var(--fill); color: var(--mut); }
 .mark.ok { background: color-mix(in srgb, var(--ok) 15%, var(--pa)); color: var(--ok); }
@@ -104,7 +119,7 @@ dd.long { max-height: 118px; padding-bottom: 20px; overflow-y: auto; scrollbar-w
 .mark.wait { background: none; }
 .mark.wait::before { content: ""; width: 20px; height: 20px; border-radius: 50%; border: 2.5px solid currentColor; border-top-color: transparent; animation: spin .7s linear infinite; }
 @keyframes spin { to { transform: rotate(1turn); } }
-.fallback { padding: 10px 14px; border-radius: 16px; background: var(--fill); overflow-wrap: anywhere; }
+.fallback { padding: 10px 14px; border-radius: 16px; background: var(--fill); overflow-wrap: break-word; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } .mark.wait::before { animation-duration: 2.4s; } }
 `
 );
@@ -201,7 +216,7 @@ function cardView(card, bot, viewer, resolve, now) {
       return line({
         tag: "单次审批",
         layout: answerer ? "open" : "line",
-        title: card.title,
+        title: answerer ? card.title : card.title.replace(/[？?]$/, ""),
         sub: answerer ? `${glue(asker2, "发起")}，不会授予长期权限` : `等${judge2}审批，还没有执行`,
         footLeft: "批准后仍须发起人确认",
         footRight: `${moment(card.expires_at, now)} 前`
@@ -285,11 +300,13 @@ function cardView(card, bot, viewer, resolve, now) {
       const single = given.length === 1;
       const delegated = result?.values?.functions;
       const delegatedNames = Array.isArray(delegated) ? functionNames(card, delegated.filter((id) => result?.values?.[`delegate.${id}`] === true)) : [];
+      const automatedNames = Array.isArray(delegated) ? functionNames(card, delegated.filter((id) => result?.values?.[`auto.${id}`] === true)) : [];
       const delegation = delegatedNames.length ? `已委托 ${domainOf(bot)} 站长指挥：${delegatedNames.join("、")}` : "";
+      const automation = automatedNames.length ? `已允许自动守护规则执行：${automatedNames.join("、")}` : "";
       const late = !!plan && !!result?.at && Date.parse(result.at) >= Date.parse(plan.until);
       return line({
         title: late ? "权限已获批，原操作已过期" : single ? `已授予${place}「${given[0]}」权限` : `已授予${place} ${given.length} 项权限`,
-        sub: join(late ? `${undone}。仍需要的话，${glue(`请${asker}`, "重新")} @${name}` : plan && fn ? `不等于已${fn}，看后续消息` : single ? "" : given.join("、"), delegation),
+        sub: join(late ? `${undone}。仍需要的话，${glue(`请${asker}`, "重新")} @${name}` : plan && fn ? `不等于已${fn}，看后续消息` : single ? "" : given.join("、"), delegation, automation),
         mark: "ok",
         footLeft: did("授权"),
         footRight: until ? `权限有效至 ${moment(until, now)}` : "长期有效",
@@ -303,7 +320,13 @@ function cardView(card, bot, viewer, resolve, now) {
     case "revoked":
       return line({ title: "权限已收回", sub: `${glue(name, "不能再")}${place && `在${place}`}${fn || "使用这些功能"}`, mark: "no", dim: true, footLeft: did("收回") });
     default:
-      return line({ title: "申请已撤回", sub: join("没有新增权限", undone && `也${undone}`), mark: "no", dim: true });
+      return line({
+        title: "申请已撤回",
+        sub: join("没有新增权限", undone && `也${undone}`),
+        mark: "no",
+        dim: true,
+        footLeft: by ? did("撤回") : card.requested_by ? glue(called(card.requested_by), "撤回") : asked
+      });
   }
 }
 
@@ -317,6 +340,7 @@ var ICONS = {
   "message.redact": "M9 7l-4.500 4.500L9 16M5 11.500h9a4.500 4.500 0 0 1 0 9h-2",
   "member.kick": "M13 4.500H7a1.500 1.500 0 0 0-1.500 1.500v12A1.500 1.500 0 0 0 7 19.500h6M10.500 12H20M16.500 8.500L20 12l-3.500 3.500",
   "member.mute": "M5 9.500v5h3l4.500 4v-13L8 9.500zM16.500 9.500l4 5M20.500 9.500l-4 5",
+  "member.invite": "M15 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2M8 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M19 8v6M16 11h6",
   "room.pins": "M9 4h6l-1 6 3 3.500H7L10 10zM12 13.500V20",
   "room.update": "M5 19h3.500L19 8.500 15.500 5 5 15.500zM13 7.500l3.500 3.500",
   other: "M13 3.500L6 13.500h5L10 20.500l8-11h-5.500z"
@@ -519,16 +543,111 @@ var KizunaCard = class extends Base {
       const a = card.actions.find((x) => x.id === id);
       return a ? [this.#button(a.text, id === "approve" ? "go yes" : "go", id, () => submit(id))] : [];
     });
+    const rest = body.filter((b) => !(b.type === "text" && b.from));
+    const delegates = card.kind === "grant" ? rest.filter((b) => this.#isSwitchGroup(b, "delegate.")) : [];
+    const autos = card.kind === "grant" ? rest.filter((b) => this.#isSwitchGroup(b, "auto.")) : [];
+    let renderedDelegates = false;
+    let renderedAutos = false;
+    const contentBlocks = [];
+    for (const b of rest) {
+      if (delegates.length > 0 && this.#isSwitchGroup(b, "delegate.")) {
+        if (!renderedDelegates) {
+          renderedDelegates = true;
+          const host = this.#bot ? domainOf(this.#bot) : "";
+          contentBlocks.push(
+            this.#switchGroup(
+              card,
+              delegates,
+              "delegate.",
+              host ? `另允许 ${host} 站长在非群管时指挥` : "另允许来源站站长在非群管时指挥",
+              "仅限已勾选功能，执行前仍须本人确认"
+            )
+          );
+        }
+        continue;
+      }
+      if (autos.length > 0 && this.#isSwitchGroup(b, "auto.")) {
+        if (!renderedAutos) {
+          renderedAutos = true;
+          contentBlocks.push(
+            this.#switchGroup(
+              card,
+              autos,
+              "auto.",
+              "另允许按自动守护规则免确认执行",
+              "仅限已勾选功能，且仅响应真实禁言/踢出事件并受频控保护"
+            )
+          );
+        }
+        continue;
+      }
+      contentBlocks.push(this.#block(card, b));
+    }
     return [
       cover,
       text,
       ...body.filter((b) => b.type === "text" && b.from).map((b) => this.#block(card, b)),
       v.note && el("p", { class: "note" }, v.note),
-      ...body.filter((b) => !(b.type === "text" && b.from)).map((b) => this.#block(card, b)),
+      ...contentBlocks,
       error,
       el("div", { class: "acts" }, ...buttons),
       v.extra === "withdraw" && el("div", { class: "acts one" }, this.#button("撤回申请", "go", "withdraw", () => this.#send("kizuna-withdraw")))
     ];
+  }
+  #isSwitchGroup(b, prefix) {
+    return b.type === "switch" && !!b.id?.startsWith(prefix);
+  }
+  #switchFnName(card, b, prefix) {
+    const fnId = (b.id ?? "").slice(prefix.length);
+    const option = card.blocks.find((x) => x.type === "checks" && x.id === "functions")?.options?.find((o) => o.id === fnId);
+    if (option?.text) return option.text;
+    const quoted = b.label?.match(/「([^」]+)」/);
+    if (quoted?.[1]) return quoted[1];
+    return b.label || fnId;
+  }
+  #switchGroup(card, blocks, prefix, title, caption) {
+    const picked = () => Array.isArray(this.#values.functions) ? this.#values.functions : null;
+    const rows = blocks.map((b) => {
+      const id = b.id ?? "";
+      const fnId = id.slice(prefix.length);
+      const label = this.#switchFnName(card, b, prefix);
+      const selected = picked();
+      const off = selected != null && !selected.includes(fnId);
+      const node = el(
+        "button",
+        {
+          type: "button",
+          class: off ? "switch off" : "switch",
+          role: "switch",
+          "aria-checked": String(!!this.#values[id]),
+          "aria-label": b.label || label,
+          "data-key": id,
+          "data-delegate-for": fnId
+        },
+        el("span", {}, label),
+        el("i")
+      );
+      node.disabled = this.#busy;
+      node.addEventListener("click", () => {
+        this.#values[id] = !this.#values[id];
+        node.setAttribute("aria-checked", String(!!this.#values[id]));
+      });
+      return node;
+    });
+    return el(
+      "div",
+      { class: "delegates", role: "group", "aria-label": title },
+      el("p", { class: "delegates-head" }, title, el("small", {}, caption)),
+      el("div", { class: "delegates-list" }, ...rows)
+    );
+  }
+  #syncDelegates() {
+    const picked = Array.isArray(this.#values.functions) ? this.#values.functions : null;
+    if (!picked || !this.#body) return;
+    for (const row of this.#body.querySelectorAll("[data-delegate-for]")) {
+      const fnId = row.getAttribute("data-delegate-for") ?? "";
+      row.classList.toggle("off", !picked.includes(fnId));
+    }
   }
   /** 只申请一项功能时标题已经写明，不再让人勾选；提交时仍带上它。 */
   #implied(card, b) {
@@ -573,6 +692,7 @@ var KizunaCard = class extends Base {
             const now = this.#values[id] ?? [];
             set((b.options ?? []).map((x) => x.id).filter((x) => x === o.id ? !on() : now.includes(x)));
             node.setAttribute("aria-checked", String(on()));
+            if (id === "functions") this.#syncDelegates();
           });
           return node;
         }));
@@ -605,7 +725,7 @@ var KizunaCard = class extends Base {
         return el("div", { class: "pick" }, el("span", { "aria-hidden": "true" }, b.label), el("div", { role: "radiogroup", "aria-label": b.label }, ...nodes));
       }
       case "switch": {
-        const node = lock(el("button", { type: "button", class: "switch", role: "switch", "aria-checked": String(!!this.#values[id]), "data-key": id }, b.label, el("i")));
+        const node = lock(el("button", { type: "button", class: "switch", role: "switch", "aria-checked": String(!!this.#values[id]), "data-key": id }, el("span", {}, b.label), el("i")));
         node.addEventListener("click", () => {
           set(!this.#values[id]);
           node.setAttribute("aria-checked", String(!!this.#values[id]));

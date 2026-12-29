@@ -27,6 +27,7 @@ import (
 const (
 	fnKick   = adapterv1.BotFunctionMemberKick
 	fnMute   = adapterv1.BotFunctionMemberMute
+	fnInvite = adapterv1.BotFunctionMemberInvite
 	fnRedact = adapterv1.BotFunctionMessageRedact
 	fnPins   = adapterv1.BotFunctionRoomPins
 	fnUpdate = adapterv1.BotFunctionRoomUpdate
@@ -84,6 +85,11 @@ var builtinFunctions = func() []adapterv1.BotFunction {
 			Risk: adapterv1.FunctionRiskConfirm, Scope: adapterv1.FunctionScopeRoom, Ask: adapterv1.FunctionAskRoomAdmin,
 		},
 		{
+			Name: fnInvite, Category: "成员管理", Title: "邀请成员", Description: "邀请成员加入或重新加入聊天室",
+			Parameters: object([]string{"target"}, map[string]adapterv1.ParameterSchema{"target": user, "reason": text("原因", 512)}),
+			Risk:       adapterv1.FunctionRiskConfirm, Scope: adapterv1.FunctionScopeRoom, Ask: adapterv1.FunctionAskRoomAdmin,
+		},
+		{
 			Name: fnRedact, Category: "消息管理", Title: "撤回消息", Description: "撤回聊天室里的消息",
 			Parameters: object([]string{"target"}, map[string]adapterv1.ParameterSchema{"target": message, "reason": text("原因", 512)}),
 			Risk:       adapterv1.FunctionRiskConfirm, Scope: adapterv1.FunctionScopeRoom, Ask: adapterv1.FunctionAskRoomAdmin,
@@ -115,7 +121,7 @@ func isBuiltin(name string) bool {
 func functionRevision(f adapterv1.BotFunction) string {
 	sum := sha256.Sum256(mustJSON(adapterv1.BotFunction{
 		Parameters: f.Parameters, Risk: f.Risk, Scope: f.Scope, Ask: f.Ask,
-		Approval: f.Approval, Delegation: f.Delegation,
+		Approval: f.Approval, Delegation: f.Delegation, Automation: f.Automation,
 	}))
 	return hex.EncodeToString(sum[:6])
 }
@@ -137,7 +143,8 @@ func (e *Engine) functions(ctx context.Context) ([]adapterv1.BotFunction, error)
 		}
 		f.Approval = slices.Contains(list.Approval, f.Name)
 		f.Delegation = slices.Contains(list.Delegation, f.Name)
-		if f.Approval || f.Delegation {
+		f.Automation = (f.Name == fnMute || f.Name == fnInvite) && slices.Contains(list.Automation, f.Name)
+		if f.Approval || f.Delegation || f.Automation {
 			f.Revision = functionRevision(f)
 		}
 		out = append(out, f)
@@ -154,7 +161,7 @@ func (e *Engine) functions(ctx context.Context) ([]adapterv1.BotFunction, error)
 		f.Title = singleLine(f.Title, adapterv1.MaxBotFunctionTitleBytes)
 		f.Description = singleLine(f.Description, adapterv1.MaxBotFunctionDescriptionBytes)
 		f.Category = singleLine(f.Category, adapterv1.MaxBotFunctionCategoryBytes)
-		f.Approval, f.Delegation = false, false
+		f.Approval, f.Delegation, f.Automation = false, false, false
 		f.Revision = functionRevision(f)
 		out = append(out, f)
 	}
@@ -400,6 +407,12 @@ func builtinEvent(name string, room store.Room, args map[string]any, now time.Ti
 			p.MutedUntil = optionalTime(until)
 		}
 		return adapterv1.EventMemberMute, mustJSON(p), nil
+	case fnInvite:
+		target, _ := args["target"].(string)
+		if _, _, err := fedid.ParseUser(target); err != nil {
+			return "", nil, fmt.Errorf("invalid invite target %q", target)
+		}
+		return adapterv1.EventRoomInvite, mustJSON(protocol.InviteContent{Target: target}), nil
 	case fnRedact:
 		return adapterv1.EventMessageRedact, raw, nil
 	case fnPins:
@@ -503,6 +516,11 @@ func (e *Engine) previewBuiltin(ctx context.Context, name string, args map[strin
 			until.Value, until.At = t.UTC().Format("2006-01-02 15:04")+" UTC", optionalTime(t.UTC())
 		}
 		out.Fields = append(out.Fields, until)
+	case fnInvite:
+		who := target()
+		out.function, out.subject = "邀请成员", "邀请"+who+"加入"
+		out.Title, out.Approve, out.done = out.subject+"？", "邀请加入", "已"+out.subject
+		field("原因", text("reason"))
 	case fnRedact:
 		out.Title, out.done = "撤回一条消息", "撤回了一条消息"
 	case fnPins:

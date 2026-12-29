@@ -143,7 +143,7 @@ export function cardView(card: CardState, bot: string, viewer: CardViewer | null
         return line({ tag: '单次审批', title: '已答复，等待最终结果', sub: '本人确认后才能执行', mark: 'wait', footLeft: asked });
       }
       return line({
-        tag: '单次审批', layout: answerer ? 'open' : 'line', title: card.title,
+        tag: '单次审批', layout: answerer ? 'open' : 'line', title: answerer ? card.title : card.title.replace(/[？?]$/, ''),
         sub: answerer ? `${glue(asker, '发起')}，不会授予长期权限` : `等${judge}审批，还没有执行`,
         footLeft: '批准后仍须发起人确认', footRight: `${moment(card.expires_at, now)} 前`,
       });
@@ -220,11 +220,13 @@ export function cardView(card: CardState, bot: string, viewer: CardViewer | null
       const single = given.length === 1;
       const delegated = result?.values?.functions;
       const delegatedNames = Array.isArray(delegated) ? functionNames(card, delegated.filter((id) => result?.values?.[`delegate.${id}`] === true)) : [];
+      const automatedNames = Array.isArray(delegated) ? functionNames(card, delegated.filter((id) => result?.values?.[`auto.${id}`] === true)) : [];
       const delegation = delegatedNames.length ? `已委托 ${domainOf(bot)} 站长指挥：${delegatedNames.join('、')}` : '';
+      const automation = automatedNames.length ? `已允许自动守护规则执行：${automatedNames.join('、')}` : '';
       const late = !!plan && !!result?.at && Date.parse(result.at) >= Date.parse(plan.until);
       return line({
         title: late ? '权限已获批，原操作已过期' : single ? `已授予${place}「${given[0]}」权限` : `已授予${place} ${given.length} 项权限`,
-        sub: join(late ? `${undone}。仍需要的话，${glue(`请${asker}`, '重新')} @${name}` : plan && fn ? `不等于已${fn}，看后续消息` : single ? '' : given.join('、'), delegation),
+        sub: join(late ? `${undone}。仍需要的话，${glue(`请${asker}`, '重新')} @${name}` : plan && fn ? `不等于已${fn}，看后续消息` : single ? '' : given.join('、'), delegation, automation),
         mark: 'ok', footLeft: did('授权'), footRight: until ? `权限有效至 ${moment(until, now)}` : '长期有效', extra: answerer ? 'revoke' : undefined,
       });
     }
@@ -235,6 +237,12 @@ export function cardView(card: CardState, bot: string, viewer: CardViewer | null
     case 'revoked':
       return line({ title: '权限已收回', sub: `${glue(name, '不能再')}${place && `在${place}`}${fn || '使用这些功能'}`, mark: 'no', dim: true, footLeft: did('收回') });
     default:
-      return line({ title: '申请已撤回', sub: join('没有新增权限', undone && `也${undone}`), mark: 'no', dim: true });
+      return line({
+        title: '申请已撤回',
+        sub: join('没有新增权限', undone && `也${undone}`),
+        mark: 'no',
+        dim: true,
+        footLeft: by ? did('撤回') : card.requested_by ? glue(called(card.requested_by), '撤回') : asked,
+      });
   }
 }

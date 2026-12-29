@@ -64,8 +64,9 @@ type BotGrantsLink struct {
 
 func (a *App) handleBotCall(w http.ResponseWriter, r *http.Request) {
 	var req federation.PeerCall
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ActorLocalUserID == "" || req.Function == "" || req.MessageID == "" {
-		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, "actor_local_user_id, function and message_id are required", false)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ActorLocalUserID == "" || req.Function == "" ||
+		(req.Trigger == "" && req.MessageID == "") || (req.Trigger != "" && req.OperatorLocalUserID == "") {
+		writeError(w, http.StatusBadRequest, adapterv1.ErrorCodeInvalidRequest, "actor_local_user_id, function and message_id (or trigger with operator_local_user_id) are required", false)
 		return
 	}
 	res, perr := a.engine.CallPeerFunction(r.Context(), r.PathValue("local_room_id"), req)

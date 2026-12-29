@@ -586,6 +586,8 @@ type Grant struct {
 	ID string
 	// Delegated 仅在答复者对该项另行同意委托时为真。
 	Delegated bool
+	// Automated 仅在答复者对该项另行同意自动守护免确认执行时为真。
+	Automated bool
 	// Bot 是机器人的联邦地址。
 	Bot string
 	// RoomID 是适用的房间；空串表示本站持有的全部房间。
@@ -607,7 +609,9 @@ type Grant struct {
 // GrantFunction 是申请中的一项功能与当时的版本。
 type GrantFunction struct {
 	// Delegation 记录申请时是否提供了委托选项，旧申请默认没有。
-	Delegation bool   `json:"delegation,omitempty"`
+	Delegation bool `json:"delegation,omitempty"`
+	// Automation 记录申请时是否提供了自动规则免确认选项，旧申请默认没有。
+	Automation bool   `json:"automation,omitempty"`
 	Name       string `json:"name"`
 	Revision   string `json:"revision"`
 }
@@ -700,6 +704,8 @@ type GrantRepo interface {
 	GetBotCallByCard(ctx context.Context, cardID string) (BotCall, error)
 	// CountBotCalls 返回凭某条消息直接执行的次数与发出的卡片数。
 	CountBotCalls(ctx context.Context, messageID string) (direct, cards int, err error)
+	// CountRecentAutoCalls 返回自 since 起某机器人在某房间对该功能按自动规则执行的次数，用于防死循环限流。
+	CountRecentAutoCalls(ctx context.Context, roomID, bot, function string, since time.Time) (int, error)
 	// ListBotCalls 按时间倒序返回机器人最近的执行记录。
 	ListBotCalls(ctx context.Context, bot string, limit int) ([]BotCall, error)
 	// ListCallBots 返回有执行记录的机器人。

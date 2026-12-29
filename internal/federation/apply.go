@@ -229,9 +229,9 @@ func (e *Engine) applyEvent(ctx context.Context, room store.Room, local string, 
 	return e.applyMessage(ctx, local, ev, info, known)
 }
 
-// originatedLocally 判断成员事件是否由本站发起且目标是本站用户：站点在产生发件箱事件时已经完成了该变更。
+// originatedLocally 判断成员事件是否由本站用户发起且目标是本站用户：站点在产生发件箱事件时已经完成了该变更。
 func (e *Engine) originatedLocally(ev protocol.Event, target string) bool {
-	return ev.Origin() == e.domain && fedid.Domain(target) == e.domain
+	return ev.Origin() == e.domain && fedid.Domain(ev.Sender) == e.domain && fedid.Domain(target) == e.domain
 }
 
 func (e *Engine) applyInvite(ctx context.Context, room store.Room, local string, ev protocol.Event) error {

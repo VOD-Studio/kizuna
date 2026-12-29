@@ -147,3 +147,48 @@ it('明细里的时间按查看者的时区显示', async () => {
   const { $ } = await mount(card, ASKER);
   expect($('dd')!.textContent).toMatch(/^\d\d:05$/);
 });
+
+it('委托开关归入独立分组并用简洁功能名展示，取消勾选功能时同步弱化', async () => {
+  const base = grant();
+  const card = grant({
+    blocks: [
+      ...base.blocks,
+      { type: 'switch', id: 'delegate.message.redact', label: '另允许 site-a.example 的站长在非群管时指挥「撤回消息」（仅限已勾选功能，仍须本人确认）', value: false },
+      { type: 'switch', id: 'delegate.member.kick', label: '另允许 site-a.example 的站长在非群管时指挥「请人离开」（仅限已勾选功能，仍须本人确认）', value: false },
+    ],
+  });
+  const { node, $, click } = await mount(card, OWNER);
+  expect($('.delegates-head')!.textContent).toContain('另允许 site-a.example 站长在非群管时指挥');
+  expect($('[data-key="delegate.message.redact"] span')!.textContent).toBe('撤回消息');
+  expect($('[data-key="delegate.member.kick"] span')!.textContent).toBe('请人离开');
+  const got: CardAnswerDetail[] = [];
+  node.addEventListener('kizuna-answer', (e) => void got.push(e.detail));
+  click('functions:member.kick');
+  expect($('[data-key="delegate.member.kick"]')!.classList.contains('off')).toBe(true);
+  expect($('[data-key="delegate.message.redact"]')!.classList.contains('off')).toBe(false);
+  click('delegate.message.redact');
+  click('approve');
+  expect(got[0].values).toEqual({
+    functions: ['message.redact'],
+    duration: '7d',
+    'delegate.message.redact': true,
+    'delegate.member.kick': false,
+  });
+});
+
+it('自动守护开关独立分组并与勾选功能联动', async () => {
+  const base = grant();
+  const card = grant({
+    blocks: [
+      ...base.blocks,
+      { type: 'switch', id: 'auto.member.kick', label: '另允许按预先约定的自动守护规则免确认执行「请人离开」（仅限已勾选功能）', value: false },
+    ],
+  });
+  const { node, $, click } = await mount(card, OWNER);
+  expect($('[data-key="auto.member.kick"] span')!.textContent).toBe('请人离开');
+  const got: CardAnswerDetail[] = [];
+  node.addEventListener('kizuna-answer', (e) => void got.push(e.detail));
+  click('auto.member.kick');
+  click('approve');
+  expect(got[0].values).toMatchObject({ 'auto.member.kick': true });
+});

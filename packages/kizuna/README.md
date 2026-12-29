@@ -119,7 +119,7 @@ All three events bubble across the shadow boundary and expose `detail.waitUntil(
 
 ## Styling
 
-The element follows `color-scheme` and is at most **320px** wide. Add `wide` to remove the cap or set `theme="light"` or `theme="dark"` to override the inherited scheme.
+The element follows `color-scheme` and is at most **380px** wide. Add `wide` to remove the cap or set `theme="light"` or `theme="dark"` to override the inherited scheme.
 
 ```css
 kizuna-card {

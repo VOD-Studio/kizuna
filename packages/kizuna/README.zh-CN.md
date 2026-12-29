@@ -119,7 +119,7 @@ function connectAnswer(card, cardId) {
 
 ## 外观
 
-卡片跟随 `color-scheme`，默认最大宽度为 **320px**。添加 `wide` 取消宽度上限，或用 `theme="light"`、`theme="dark"` 单独指定明暗主题。
+卡片跟随 `color-scheme`，默认最大宽度为 **380px**。添加 `wide` 取消宽度上限，或用 `theme="light"`、`theme="dark"` 单独指定明暗主题。
 
 ```css
 kizuna-card {
