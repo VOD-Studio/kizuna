@@ -106,7 +106,7 @@ func TestE2EBotDirectInviteAndUnmute(t *testing.T) {
 	eventually(t, "spammer muted on A", func() error {
 		m, err := r.a.member(r.home, r.member)
 		if err != nil || !m.Muted {
-			return fmt.Errorf("member = %+v, err = %v", m, err)
+			return fmt.Errorf("member = %+v, err = %w", m, err)
 		}
 		return nil
 	})
@@ -122,7 +122,7 @@ func TestE2EBotDirectInviteAndUnmute(t *testing.T) {
 	eventually(t, "spammer unmuted on A", func() error {
 		m, err := r.a.member(r.home, r.member)
 		if err != nil || m.Muted {
-			return fmt.Errorf("member = %+v, err = %v", m, err)
+			return fmt.Errorf("member = %+v, err = %w", m, err)
 		}
 		return nil
 	})
