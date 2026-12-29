@@ -35,7 +35,7 @@ type Handler interface {
 	BotCommands(ctx context.Context, origin, room, user string) (protocol.BotCommandsResponse, *protocol.Error)
 	BotGrants(ctx context.Context, origin, bot, room string) (protocol.GrantState, *protocol.Error)
 	RequestBotGrants(ctx context.Context, origin, bot string, req protocol.GrantRequest) (protocol.GrantState, *protocol.Error)
-	WithdrawBotGrants(ctx context.Context, origin, bot, room string) (protocol.GrantState, *protocol.Error)
+	WithdrawBotGrants(ctx context.Context, origin, bot, room, by string) (protocol.GrantState, *protocol.Error)
 	ReleaseBotGrants(ctx context.Context, origin, bot string, req protocol.GrantReleaseRequest) (protocol.GrantState, *protocol.Error)
 	CallBotFunction(ctx context.Context, origin, bot string, req protocol.CallRequest) (protocol.CallState, *protocol.Error)
 	// PeeringCapacity 在抓取申请方公钥之前检查是否还能受理对接申请。
@@ -326,7 +326,7 @@ func (s *Server) handleRequestBotGrants(w http.ResponseWriter, r *http.Request, 
 }
 
 func (s *Server) handleWithdrawBotGrants(w http.ResponseWriter, r *http.Request, origin string, _ []byte) {
-	writeGrantState(w)(s.handler.WithdrawBotGrants(r.Context(), origin, r.PathValue("user"), r.URL.Query().Get("room")))
+	writeGrantState(w)(s.handler.WithdrawBotGrants(r.Context(), origin, r.PathValue("user"), r.URL.Query().Get("room"), r.URL.Query().Get("by")))
 }
 
 func (s *Server) handleReleaseBotGrants(w http.ResponseWriter, r *http.Request, origin string, body []byte) {

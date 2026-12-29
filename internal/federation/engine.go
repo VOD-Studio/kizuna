@@ -73,7 +73,7 @@ type Remote interface {
 	BotCommands(ctx context.Context, peer, room, user string) (protocol.BotCommandsResponse, error)
 	BotGrants(ctx context.Context, peer, bot, room string) (protocol.GrantState, error)
 	RequestBotGrants(ctx context.Context, peer, bot string, req protocol.GrantRequest) (protocol.GrantState, error)
-	WithdrawBotGrants(ctx context.Context, peer, bot, room string) (protocol.GrantState, error)
+	WithdrawBotGrants(ctx context.Context, peer, bot, room, by string) (protocol.GrantState, error)
 	ReleaseBotGrants(ctx context.Context, peer, bot string, req protocol.GrantReleaseRequest) (protocol.GrantState, error)
 	CallBotFunction(ctx context.Context, peer, bot string, req protocol.CallRequest) (protocol.CallState, error)
 	PeeringRequest(ctx context.Context, peer string, req protocol.PeeringRequest) (protocol.PeeringResponse, error)

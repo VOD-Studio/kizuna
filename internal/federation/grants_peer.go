@@ -137,7 +137,7 @@ func (e *Engine) WithdrawPeerGrants(ctx context.Context, localUserID, localRoomI
 	if perr != nil {
 		return protocol.GrantState{}, perr
 	}
-	state, err := e.remote.WithdrawBotGrants(ctx, owner, fedid.User(localUserID, e.domain), roomID)
+	state, err := e.remote.WithdrawBotGrants(ctx, owner, fedid.User(localUserID, e.domain), roomID, "")
 	return e.peerGrantResult(ctx, owner, state, err)
 }
 
@@ -188,7 +188,7 @@ func (e *Engine) WithdrawCard(ctx context.Context, cardID, actorLocalUserID stri
 		if state.Request == nil || state.Request.CardID != cardID {
 			continue
 		}
-		if _, err := e.remote.WithdrawBotGrants(ctx, owner, ev.Sender, scope); err != nil {
+		if _, err := e.remote.WithdrawBotGrants(ctx, owner, ev.Sender, scope, fedid.User(actorLocalUserID, e.domain)); err != nil {
 			return s2s.AsError(err)
 		}
 		return nil

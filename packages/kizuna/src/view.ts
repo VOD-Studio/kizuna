@@ -237,6 +237,12 @@ export function cardView(card: CardState, bot: string, viewer: CardViewer | null
     case 'revoked':
       return line({ title: '权限已收回', sub: `${glue(name, '不能再')}${place && `在${place}`}${fn || '使用这些功能'}`, mark: 'no', dim: true, footLeft: did('收回') });
     default:
-      return line({ title: '申请已撤回', sub: join('没有新增权限', undone && `也${undone}`), mark: 'no', dim: true });
+      return line({
+        title: '申请已撤回',
+        sub: join('没有新增权限', undone && `也${undone}`),
+        mark: 'no',
+        dim: true,
+        footLeft: by ? did('撤回') : card.requested_by ? glue(called(card.requested_by), '撤回') : asked,
+      });
   }
 }

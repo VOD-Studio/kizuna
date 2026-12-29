@@ -469,7 +469,7 @@ func (e *Engine) RequestBotGrants(ctx context.Context, origin, bot string, req p
 			return protocol.Errorf(http.StatusServiceUnavailable, protocol.CodeServiceUnavailable, true, "too many pending grant requests")
 		}
 		if prev.Status == protocol.GrantPending {
-			old, err := e.withdrawTicket(ctx, tx, prev, now)
+			old, err := e.withdrawTicket(ctx, tx, prev, "", now)
 			if err != nil {
 				return err
 			}
@@ -528,7 +528,7 @@ func (e *Engine) botName(ctx context.Context, bot, claimed string) string {
 }
 
 // withdrawTicket 撤回一份待答复的申请及其卡片，返回需要唤醒投递的服务器。
-func (e *Engine) withdrawTicket(ctx context.Context, tx store.Tx, t store.GrantTicket, now time.Time) ([]store.RoomServer, error) {
+func (e *Engine) withdrawTicket(ctx context.Context, tx store.Tx, t store.GrantTicket, by string, now time.Time) ([]store.RoomServer, error) {
 	if t.CardID != "" {
 		card, err := tx.GetCard(ctx, t.CardID)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -540,7 +540,7 @@ func (e *Engine) withdrawTicket(ctx context.Context, tx store.Tx, t store.GrantT
 				return nil, err
 			}
 			if room.Role == store.RoleOwner && room.State != store.RoomArchived {
-				if err := e.closeCard(ctx, tx, &room, card, adapterv1.CardResult{Status: adapterv1.CardWithdrawn}, now); err != nil {
+				if err := e.closeCard(ctx, tx, &room, card, adapterv1.CardResult{Status: adapterv1.CardWithdrawn, AnsweredBy: by}, now); err != nil {
 					return nil, err
 				}
 				return tx.ListRoomServers(ctx, room.ID)
@@ -552,10 +552,13 @@ func (e *Engine) withdrawTicket(ctx context.Context, tx store.Tx, t store.GrantT
 }
 
 // WithdrawBotGrants 实现撤回申请端点；没有待答复的申请时不做任何事。
-func (e *Engine) WithdrawBotGrants(ctx context.Context, origin, bot, roomID string) (protocol.GrantState, *protocol.Error) {
+func (e *Engine) WithdrawBotGrants(ctx context.Context, origin, bot, roomID, by string) (protocol.GrantState, *protocol.Error) {
 	none := protocol.GrantState{}
 	if perr := checkGrantOrigin(origin, bot); perr != nil {
 		return none, perr
+	}
+	if by != "" && fedid.Domain(by) != origin {
+		by = ""
 	}
 	functions, err := e.functions(ctx)
 	if err != nil {
@@ -573,7 +576,7 @@ func (e *Engine) WithdrawBotGrants(ctx context.Context, origin, bot, roomID stri
 			return err
 		}
 		if err == nil && t.Status == protocol.GrantPending {
-			if servers, err = e.withdrawTicket(ctx, tx, t, now); err != nil {
+			if servers, err = e.withdrawTicket(ctx, tx, t, by, now); err != nil {
 				return err
 			}
 		}

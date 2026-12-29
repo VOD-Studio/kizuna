@@ -16,7 +16,10 @@ export const STYLE = /* css */ `
   --no: light-dark(#b3352b, #ff9f96);
   --off: light-dark(#8f889c, #8a8b95);
   display: block;
+  width: 100%;
+  min-width: min(100%, 300px);
   max-width: 380px;
+  font-family: var(--kizuna-font, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif);
   font-size: 15px;
   line-height: 24px;
   color: var(--ink);
@@ -102,8 +105,8 @@ dd.long { max-height: 118px; padding-bottom: 20px; overflow-y: auto; scrollbar-w
 .error { margin-top: 10px; font-size: 14px; line-height: 22px; color: var(--no); overflow-wrap: break-word; }
 .error:empty { display: none; }
 .line .paper { padding: 12px 14px 12px 12px; }
-.line .head { align-items: flex-start; gap: 12px; }
-.line .mark { margin-top: 8px; }
+.line .head { align-items: center; gap: 12px; }
+.line .mark { margin-top: 0; }
 .line .tag { display: block; height: auto; margin: 0 0 2px; padding: 0; background: none; font-size: 12px; line-height: 18px; font-weight: 500; color: var(--mut); }
 .line .face { width: 44px; height: 44px; margin-top: 2px; font-size: 17px; }
 .line h3 { font-size: 15px; line-height: 22px; }

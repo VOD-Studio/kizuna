@@ -59,7 +59,8 @@ describe('权限申请', () => {
 
   it('没有获准的都说明没有新增权限，也没有执行', () => {
     expect(see(grantEnded('rejected'), OTHER)).toMatchObject({ title: '没有授权', sub: '没有禁言，24 小时后可再申请', left: 'lin 答复', right: clock(3) });
-    expect(see(grantEnded('withdrawn'), OTHER)).toMatchObject({ title: '申请已撤回', sub: '没有新增权限，也没有禁言' });
+    expect(see(grantEnded('withdrawn'), OTHER)).toMatchObject({ title: '申请已撤回', sub: '没有新增权限，也没有禁言', left: 'lin 撤回' });
+    expect(see(grantEnded('withdrawn'), LIN)).toMatchObject({ title: '申请已撤回', left: '你撤回' });
     expect(see(grantEnded('expired'), OTHER)).toMatchObject({ title: '申请无人答复，已过期', sub: '没有新增权限，也没有禁言' });
     expect(see(grantEnded('revoked'), OTHER)).toMatchObject({ title: '权限已收回', sub: '小助手不能再在本群禁言' });
     expect(see(grant({ result: { status: 'withdrawn' } }), OTHER).sub).toBe('没有新增权限');
