@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.4.0](https://github.com/VOD-Studio/kizuna/compare/v0.3.0...v0.4.0) (2026-12-29)
+
+
+### ⚠ BREAKING CHANGES
+
+* **conformance:** adapter/v1 的 LocalUser、ShadowUser、UpsertShadowUserRequest、UserProfilePayload 新增切片字段 Badges，不再支持 Go 结构体直接 == 比较（HTTP/JSON 线协议向后兼容）。
+
+### 新功能
+
+* **federation:** 实现跨站用户站点身份徽标同步与规范化 ([4161eb6](https://github.com/VOD-Studio/kizuna/commit/4161eb6b4938b6de680c09c61f69917a0f64d627))
+* **protocol:** 在用户资料契约中新增站点身份徽标字段 ([223830c](https://github.com/VOD-Studio/kizuna/commit/223830c9e1918ca06b64a9d3d83a441504683a17))
+
+
+### 测试
+
+* **conformance:** 验证影子用户匿名化清空站点身份徽标 ([4eace8d](https://github.com/VOD-Studio/kizuna/commit/4eace8d4d80e1e4765c9a857265f0b5b43c01c4c))
+
 ## [0.3.0](https://github.com/VOD-Studio/kizuna/compare/v0.2.2...v0.3.0) (2026-12-28)
 
 
