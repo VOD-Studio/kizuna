@@ -2921,7 +2921,7 @@ components:
           description: 显式开放的内置功能名。空数组或旧站省略均表示不开放。
           items:
             type: string
-            enum: [member.kick, member.mute, member.invite, message.redact, room.update, room.pins]
+            x-extensible-enum: [member.kick, member.mute, member.invite, message.redact, room.update, room.pins]
         items:
           type: array
           maxItems: 100
@@ -2934,21 +2934,21 @@ components:
           description: 允许非群管理员申请单次审批的内置功能名，必须是 builtins 的子集；省略为无。
           items:
             type: string
-            enum: [member.kick, member.mute, member.invite, message.redact, room.update, room.pins]
+            x-extensible-enum: [member.kick, member.mute, member.invite, message.redact, room.update, room.pins]
         delegation:
           type: array
           uniqueItems: true
           description: 允许持有方授权时另行同意委托给机器人来源站管理员的内置功能名，必须是 builtins 的子集；省略为无。
           items:
             type: string
-            enum: [member.kick, member.mute, member.invite, message.redact, room.update, room.pins]
+            x-extensible-enum: [member.kick, member.mute, member.invite, message.redact, room.update, room.pins]
         automation:
           type: array
           uniqueItems: true
           description: 允许持有方授权时另行同意由事件触发自动执行的内置功能名，必须是 builtins 的子集；省略为无。
           items:
             type: string
-            enum: [member.kick, member.mute, member.invite, message.redact, room.update, room.pins]
+            x-extensible-enum: [member.kick, member.mute, member.invite, message.redact, room.update, room.pins]
 
     BotFunctionCall:
       type: object
