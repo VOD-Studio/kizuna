@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.4.1](https://github.com/VOD-Studio/kizuna/compare/v0.4.0...v0.4.1) (2026-12-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* **openapi:** 仅将 OpenAPI 封闭枚举改为 x-extensible-enum（HTTP/JSON 线协议向后兼容），避免后续新增内置能力触发误报。
+* **test:** 适配接口 GET /bot-functions 的 builtins/approval/delegation 新增 member.invite 枚举值
+
+### 新功能
+
+* **federation:** 新增 member.invite 能力与受控自动守护授权机制 ([860be35](https://github.com/VOD-Studio/kizuna/commit/860be35675aee07dcc722049099215583871238b))
+
+
+### 问题修复
+
+* **card:** 优化联邦卡片宽度换行与委托开关分组 ([ef25906](https://github.com/VOD-Studio/kizuna/commit/ef25906cd2842919938f9ed7a84838fa5af666d9))
+* **card:** 修复撤回状态卡宽度塌缩、字体继承与撤回人展示 ([d5a9aa0](https://github.com/VOD-Studio/kizuna/commit/d5a9aa051ef43b3dba4f23e8d1f052a8826e86b2))
+* **store:** 将自动守护迁移编号顺延为 0016 避免与 0015 冲突 ([dcf930d](https://github.com/VOD-Studio/kizuna/commit/dcf930d1f5c9b78653aee9337a261276a0388cb4))
+* **test:** 使用 %w 包装自动化测试错误并标明适配接口新增枚举变更 ([86669d8](https://github.com/VOD-Studio/kizuna/commit/86669d8dc0e74a9fb5bcf0b991a55a62c74c7333))
+
+
+### 维护
+
+* **openapi:** 将内置功能名契约改为可扩展枚举 ([d5e17e9](https://github.com/VOD-Studio/kizuna/commit/d5e17e9c36456f8872aa812b7560ca7275f62304))
+* **release:** 修正下一版本号为 0.4.1 ([457f4d3](https://github.com/VOD-Studio/kizuna/commit/457f4d3e1f0a57ad469459fe832c6af7a4e0c96d))
+
 ## [0.4.0](https://github.com/VOD-Studio/kizuna/compare/v0.3.0...v0.4.0) (2026-12-29)
 
 
